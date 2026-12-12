@@ -15,6 +15,7 @@ cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
+cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
 cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broker en localhost:1883)
 cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
@@ -58,6 +59,9 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64 | TLS                    |
 | `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset` | TLS                         |
 | `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg` | TLS             |
+| `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
+| `http response` | con la feature `http`: código de estado del nodo o de `msg.statusCode`, cabeceras del nodo y de `msg.headers`, `msg.cookies`; objetos como JSON y bytes tal cual | |
+| `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https` | `tls-config`, proxy, autenticación básica/digest/bearer |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64 | suscripción dinámica (`msg.action`), MQTT 5 |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON  | propiedades de MQTT 5                       |
 | `mqtt-broker` | MQTT 3.1.1, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; una conexión compartida por todos sus nodos | TLS, websockets, MQTT 5, conexión manual |
@@ -356,6 +360,56 @@ cargo test --features mssql --test mssql -- --ignored
   su parada y después se cortan temporizadores y tareas pendientes. Los
   mensajes que estuvieran en camino se pierden.
 
+## Los nodos HTTP
+
+`http in`, `http response` y `http request` usan los mismos campos que los del
+núcleo de Node-RED (versión 4), así que un API dibujado allí funciona sin
+cambios. Van detrás de la feature `http`, que no está entre las de por
+defecto:
+
+```sh
+cargo run --features http -- examples/http.json
+```
+
+Como en Node-RED, los `http in` comparten un único servidor, que solo
+se abre si el flujo tiene alguno; escucha en `0.0.0.0:1880` (el puerto del
+editor de Node-RED) o donde diga `--http`:
+
+```sh
+cargo run --features http -- --http 8080 examples/http.json             # todas las interfaces, puerto 8080
+cargo run --features http -- --http 127.0.0.1:8080 examples/http.json   # solo local
+```
+
+Para pedir URL `https` con `http request` hay que compilar con la feature
+`https` (rustls; ya incluye `http` y suma unos 4,5 MB más al binario):
+
+```sh
+cargo run --features https -- examples/http.json
+```
+
+Diferencias con Node-RED:
+
+- `msg.res` no es el objeto de Express sino `{"_res": "<id>"}`, el id de la
+  petición que espera respuesta. Se puede copiar y pasar por un `function`
+  como cualquier otro valor; el `http response` lo usa para contestar.
+  `msg.req` es un objeto con `method`, `url`, `originalUrl`, `path`,
+  `hostname`, `ip`, `protocol`, `headers`, `params`, `query`, `cookies` y
+  `body`, sin los métodos de Express.
+- Si nadie contesta una petición en 120 s, el cliente recibe un 503 (en
+  Node-RED la conexión queda abierta hasta que la corta Node.js).
+- La consulta se lee como `a=1&a=2` → `["1", "2"]`, pero sin la sintaxis
+  anidada de `qs` (`a[b]=1`).
+- Las respuestas no llevan `X-Powered-By` ni `ETag`, y no hay ruta para
+  `OPTIONS`/CORS (`httpNodeCors`) ni `httpNodeMiddleware`.
+- Un `http request` hace sus peticiones de una en una, en orden de llegada;
+  Node-RED las lanza a la vez.
+- `msg.headers["x-node-red-request-node"]` es un resumen calculado de otra
+  forma que en Node-RED, pero cumple la misma función: si las cabeceras de una
+  respuesta llegan sin tocar a otro nodo HTTP, se descartan.
+- Las credenciales de la autenticación del nodo viven en `flows_cred.json`,
+  que ferrored no lee: con `authType` el despliegue falla. Pon la cabecera
+  `Authorization` a mano o el usuario en la URL.
+
 ## TCP y MQTT
 
 Se configuran con los mismos campos que en Node-RED, así que los flujos se
@@ -461,10 +515,8 @@ buenos ejemplos.
 ## Ideas para seguir
 
 - Portar a tests los casos de los specs de Node-RED, nodo a nodo.
-- `http in` / `http response` con `axum`.
 - TLS para TCP y MQTT, MQTT 5 y suscripción dinámica en `mqtt in`.
 
-- `http in` / `http response` con `axum`, y MQTT con `rumqttc`.
 - OPC UA: eventos, métodos y estructuras propias (ExtensionObject).
 - `link in` / `link out` y subflujos.
 - API HTTP de administración compatible con la de Node-RED, para desplegar

@@ -13,6 +13,11 @@ opcua = ["dep:async-opcua"]
 # Nodos de SQL Server (MSSQL-CN y MSSQL), con tiberius y un pool bb8:
 # `cargo build --features mssql`.
 mssql = ["dep:tiberius", "dep:bb8", "dep:futures-util", "tokio-util/compat"]
+# Nodos HTTP (http in, http response y http request), con hyper y reqwest:
+# `cargo build --features http`.
+http = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:reqwest", "dep:form_urlencoded", "dep:percent-encoding"]
+# Además, URL https en el nodo http request (rustls): `cargo build --features https`.
+https = ["http", "reqwest/rustls"]
 
 [dependencies]
 anyhow = "1"
@@ -25,8 +30,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 croner = { version = "5", default-features = false, features = ["chrono", "std"] }
 fastrand = "2"
 futures-util = { version = "0.3", default-features = false, optional = true }
+form_urlencoded = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 indexmap = "2"
+percent-encoding = { version = "2", optional = true }
 regex = "1"
+reqwest = { version = "0.13", default-features = false, optional = true }
 rhai = { version = "1.27", features = ["sync"] }
 rquickjs = { version = "0.15.0", features = ["array-buffer", "futures", "parallel"] }
 rumqttc = { version = "0.25", default-features = false }
