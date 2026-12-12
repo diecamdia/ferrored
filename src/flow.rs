@@ -1,7 +1,8 @@
 //! Lectura del formato `flows.json` de Node-RED.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -28,6 +29,9 @@ pub struct NodeConfig {
     pub d: bool,
     #[serde(flatten)]
     pub props: Map<String, Value>,
+    /// Todos los nodos del flujo, para resolver nodos de configuración.
+    #[serde(skip)]
+    all: Arc<HashMap<String, NodeConfig>>,
 }
 
 impl NodeConfig {
@@ -37,6 +41,12 @@ impl NodeConfig {
         } else {
             self.name.clone()
         }
+    }
+
+    /// Otro nodo del mismo flujo, normalmente uno de configuración
+    /// (`mqtt-broker`, `tls-config`…) al que este hace referencia por id.
+    pub fn config_node(&self, id: &str) -> Option<&NodeConfig> {
+        self.all.get(id)
     }
 
     /// Deserializa la configuración propia del tipo de nodo.
@@ -58,13 +68,18 @@ impl Flow {
     pub fn from_json(json: &str) -> Result<Self> {
         let entries: Vec<Value> =
             serde_json::from_str(json).context("flows.json debe ser un array JSON de nodos")?;
-        let nodes = entries
+        let mut nodes: Vec<NodeConfig> = entries
             .into_iter()
             .enumerate()
             .map(|(i, entry)| {
                 serde_json::from_value(entry).with_context(|| format!("entrada nº {i} de flows.json"))
             })
             .collect::<Result<_>>()?;
+        let all: Arc<HashMap<String, NodeConfig>> =
+            Arc::new(nodes.iter().map(|n| (n.id.clone(), n.clone())).collect());
+        for node in &mut nodes {
+            node.all = all.clone();
+        }
         Ok(Flow { nodes })
     }
 
