@@ -7,6 +7,7 @@ mod delay;
 mod function;
 mod inject;
 mod relay;
+mod rhai;
 mod switch;
 
 use crate::runtime::Registry;
@@ -18,6 +19,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("switch", switch::build);
     registry.register("delay", delay::build);
     registry.register("function", function::build);
+    registry.register("rhai", rhai::build);
     for kind in ["junction", "catch", "status", "complete"] {
         registry.register(kind, relay::build);
     }
