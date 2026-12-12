@@ -367,18 +367,25 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     )?;
 
     let scopes = (setup.node, setup.flow, setup.global);
-    let pick = move |scope: &str| match scope {
-        "flow" => scopes.1.clone(),
-        "global" => scopes.2.clone(),
-        _ => scopes.0.clone(),
+    let pick = move |ctx: &Ctx<'js>, scope: &str, store: Option<String>| {
+        let context = match scope {
+            "flow" => &scopes.1,
+            "global" => &scopes.2,
+            _ => &scopes.0,
+        };
+        context
+            .store(store.as_deref())
+            .map_err(|e| Exception::throw_message(ctx, &format!("{e:#}")))
     };
     host.set(
         "ctxGet",
         JsFunction::new(ctx.clone(), {
             let pick = pick.clone();
-            move |ctx: Ctx<'js>, scope: String, key: String| match pick(&scope).get(&key) {
-                Some(value) => to_js(&ctx, &value),
-                None => Ok(JsValue::new_undefined(ctx)),
+            move |ctx: Ctx<'js>, scope: String, store: Option<String>, key: String| {
+                match pick(&ctx, &scope, store)?.get(&key) {
+                    Some(value) => to_js(&ctx, &value),
+                    None => Ok(JsValue::new_undefined(ctx)),
+                }
             }
         })?,
     )?;
@@ -386,8 +393,8 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
         "ctxSet",
         JsFunction::new(ctx.clone(), {
             let pick = pick.clone();
-            move |ctx: Ctx<'js>, scope: String, key: String, value: JsValue<'js>| {
-                let context = pick(&scope);
+            move |ctx: Ctx<'js>, scope: String, store: Option<String>, key: String, value: JsValue<'js>| {
+                let context = pick(&ctx, &scope, store)?;
                 match from_js(&ctx, value)? {
                     Some(value) => context
                         .set(&key, value)
@@ -402,7 +409,9 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     )?;
     host.set(
         "ctxKeys",
-        JsFunction::new(ctx.clone(), move |scope: String| pick(&scope).keys())?,
+        JsFunction::new(ctx.clone(), move |ctx: Ctx<'js>, scope: String, store: Option<String>| {
+            pick(&ctx, &scope, store).map(|context| context.keys())
+        })?,
     )?;
 
     // Copia profunda: ida y vuelta por el tipo de Rust.
