@@ -193,7 +193,7 @@ async fn skips_disabled_unknown_and_subflow_nodes() {
         once("deshabilitado", "tab", true),
         once("en-pestaña-apagada", "apagada", false),
         once("en-subflujo", "plantilla", false),
-        {"id": "raro", "type": "mqtt in", "z": "tab", "topic": "a/b", "wires": [["out"]]},
+        {"id": "raro", "type": "serial in", "z": "tab", "serial": "s1", "wires": [["out"]]},
         {"id": "out", "type": "sink", "z": "tab", "wires": []}
     ]));
 
@@ -213,13 +213,13 @@ async fn invalid_config_fails_the_deploy() {
 
     let unsupported = deploy(json!([
         {"id": "ch", "type": "change", "name": "mi cambio", "wires": [[]],
-         "rules": [{"t": "set", "p": "contador", "pt": "flow", "to": "1", "tot": "num"}]}
+         "rules": [{"t": "set", "p": "contador", "pt": "msg", "to": "$now()", "tot": "jsonata"}]}
     ]));
     let error = format!("{:#}", unsupported.unwrap_err());
     assert!(error.contains("mi cambio") && error.contains("regla nº 1"), "{error}");
 
     assert!(deploy(json!([{"id": "sw", "type": "switch", "rules": [{"t": "jsonata_exp", "v": "1"}]}])).is_err());
     assert!(deploy(json!([{"id": "d", "type": "delay", "pauseType": "rate"}])).is_err());
-    assert!(deploy(json!([{"id": "i", "type": "inject", "crontab": "0 9 * * *"}])).is_err());
+    assert!(deploy(json!([{"id": "i", "type": "inject", "crontab": "0 25 * * *"}])).is_err());
     assert!(Flow::from_json("{\"no\": \"es un array\"}").is_err());
 }

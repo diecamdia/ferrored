@@ -101,23 +101,69 @@
     }
   };
 
-  // Contexto: se leen y se guardan copias de los valores.
+  // Contexto: se leen y se guardan copias de los valores. Como en Node-RED:
+  // get(clave | [claves], almacén?, callback?), set(clave | [claves],
+  // valor | [valores], almacén?, callback?) y keys(almacén?, callback?).
+  // Los almacenes responden al momento: la callback se llama antes de volver.
+  const splitArgs = (args) => {
+    let cb;
+    if (args.length && typeof args[args.length - 1] === "function") {
+      cb = args.pop();
+    }
+    const name = args.length ? args[0] : undefined;
+    if (name !== undefined && name !== null && typeof name !== "string") {
+      throw new Error("el nombre del almacén debe ser un texto");
+    }
+    return [name ?? null, cb];
+  };
+  const checkKey = (key) => {
+    if (typeof key !== "string") {
+      throw new Error("la clave del contexto debe ser un texto");
+    }
+    return key;
+  };
+  const answer = (cb, run) => {
+    if (!cb) return run();
+    let results;
+    try {
+      results = run();
+    } catch (err) {
+      cb(err);
+      return;
+    }
+    cb(undefined, ...results);
+  };
   const store = (scope) => ({
-    get(key) {
-      if (arguments.length !== 1 || typeof key !== "string") {
-        throw new Error("solo se admite get(clave), con la clave como texto");
-      }
-      return host.ctxGet(scope, key);
+    get(key, ...rest) {
+      const [name, cb] = splitArgs(rest);
+      const many = Array.isArray(key);
+      const read = () => {
+        const values = (many ? key : [key]).map((k) => host.ctxGet(scope, name, checkKey(k)));
+        return values;
+      };
+      if (cb) return answer(cb, read);
+      const values = read();
+      return many ? values : values[0];
     },
-    set(key, value) {
-      if (arguments.length !== 2 || typeof key !== "string") {
-        throw new Error("solo se admite set(clave, valor), con la clave como texto");
-      }
-      // Guardar `undefined` borra la clave.
-      host.ctxSet(scope, key, value);
+    set(key, value, ...rest) {
+      const [name, cb] = splitArgs(rest);
+      const write = () => {
+        if (Array.isArray(key)) {
+          const values = Array.isArray(value) ? value : [];
+          key.forEach((k, i) => host.ctxSet(scope, name, checkKey(k), values[i]));
+        } else {
+          // Guardar `undefined` borra la clave.
+          host.ctxSet(scope, name, checkKey(key), value);
+        }
+        return [];
+      };
+      if (cb) return answer(cb, write);
+      write();
     },
-    keys() {
-      return host.ctxKeys(scope);
+    keys(...rest) {
+      const [name, cb] = splitArgs(rest);
+      if (cb) return answer(cb, () => [host.ctxKeys(scope, name)]);
+      return host.ctxKeys(scope, name);
     },
   });
   const flow = store("flow");

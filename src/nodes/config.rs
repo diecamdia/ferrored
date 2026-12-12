@@ -1,7 +1,5 @@
-//! Nodos de configuración (un broker, un endpoint…): no procesan mensajes,
-//! solo guardan datos que leen otros nodos con [`NodeConfig::config_node`].
-//! Se registran con este constructor para que no salga el aviso de tipo no
-//! soportado.
+//! Nodos de configuración (`mqtt-broker`, `tls-config`…): no procesan
+//! mensajes; otros nodos leen sus datos con `NodeConfig::config_node`.
 
 use anyhow::Result;
 use async_trait::async_trait;

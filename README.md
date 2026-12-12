@@ -14,13 +14,17 @@ cargo run -- examples/hola.json      # inject, switch, change, delay, debug
 cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
+cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
+cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broker en localhost:1883)
+cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
+cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
 cargo run -- examples/opcua.json     # en otra terminal, un cliente
 ```
 
 La salida de los nodos `debug` va a stdout y los avisos del runtime, a stderr.
-Ctrl-C para parar.
+Ctrl-C (o SIGTERM) para parar.
 
 ```sh
 cargo test
@@ -39,9 +43,9 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 
 | Nodo       | Soportado                                                                 | Pendiente                                   |
 |------------|---------------------------------------------------------------------------|---------------------------------------------|
-| `inject`   | una vez al arrancar, repetición por intervalo, propiedades extra           | cron, contexto `flow`/`global`, JSONata     |
+| `inject`   | una vez al arrancar, intervalo, cron (intervalo entre horas, hora fija, cualquier expresión), propiedades extra | JSONata                                     |
 | `debug`    | mensaje completo o una propiedad, activo/inactivo                          | JSONata, estado en el editor                |
-| `change`   | fijar, buscar y reemplazar (texto o regex), borrar, mover                  | contexto `flow`/`global`, JSONata           |
+| `change`   | fijar, buscar y reemplazar (texto, regex u otra propiedad), borrar, mover; sobre `msg`, `flow` y `global` | JSONata                                     |
 | `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
@@ -50,11 +54,18 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
 | `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
 | `junction` | completo                                                                   |                                             |
+| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64 | TLS                    |
+| `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset` | TLS                         |
+| `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg` | TLS             |
+| `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64 | suscripción dinámica (`msg.action`), MQTT 5 |
+| `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON  | propiedades de MQTT 5                       |
+| `mqtt-broker` | MQTT 3.1.1, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; una conexión compartida por todos sus nodos | TLS, websockets, MQTT 5, conexión manual |
 | `OpcUa-Client` | leer, escribir, suscribirse, anular la suscripción, explorar: ver [más abajo](#los-nodos-opc-ua) | eventos, métodos, lecturas y escrituras múltiples, historiales, `br=` |
 | `OpcUa-Item` | completo                                                                 |                                             |
 | `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo o usuario y contraseña      | certificado de usuario                      |
 
-Tipos de valor admitidos: `str`, `num`, `bool`, `json`, `bin`, `date`, `msg`, `env`.
+Tipos de valor admitidos: `str`, `num`, `bool`, `json`, `bin`, `date`, `msg`,
+`env`, `flow` y `global` (también con almacén: `#:(file)::clave`).
 
 Lo que no está soportado se detecta al desplegar, no a medias:
 
@@ -78,7 +89,7 @@ Disponible dentro de la función:
 | `node.error(error, msg)` | con `msg`, lo reciben los nodos `catch`; sin él, va al log |
 | `node.status(...)` | lo reciben los nodos `status` |
 | `node.id`, `node.name`, `node.outputCount` | |
-| `context`, `flow`, `global` | `get(clave)`, `set(clave, valor)`, `keys()`; la clave admite rutas (`a.b[0]`) |
+| `context`, `flow`, `global` | `get(clave)`, `set(clave, valor)`, `keys()`, como en Node-RED: con almacén (`get(clave, "file")`), varias claves a la vez (`get(["a", "b"])`) o callback (`get(clave, (err, valor) => …)`); la clave admite rutas (`a.b[0]`) |
 | `env.get(nombre)` | variables de entorno del proceso |
 | `setTimeout`, `setInterval` y sus `clear…` | siguen vivos entre mensaje y mensaje |
 | `RED.util.cloneMessage` | |
@@ -99,7 +110,7 @@ Diferencias con Node-RED que conviene conocer:
   funciones se omiten, `Date` pasa a texto y `NaN` a `null`. Una estructura
   circular o un `BigInt` son un error.
 - **El contexto devuelve copias.** Modificar un objeto leído con `get` no
-  cambia lo guardado hasta hacer `set`. Vive en memoria y se pierde al parar.
+  cambia lo guardado hasta hacer `set`. Ver [Contexto](#contexto).
 - **No hay `require`, `Buffer`, `fetch` ni módulos de npm.** Usarlos lanza un
   `ReferenceError` normal.
 - **`node.done()` no hace nada**: el mensaje se da por completado cuando la
@@ -128,7 +139,8 @@ msg.payload = msg.payload * 2;
 ```
 
 - Ve `msg`, `node` (`send`, `log`, `warn`, `error`, `status`, `id`, `name`,
-  `outputCount`), `context`, `flow`, `global` (`get`, `set`, `keys`) y
+  `outputCount`), `context`, `flow`, `global` (`get`, `set`, `keys`, con el
+  almacén como último argumento opcional: `flow.get("n", "file")`) y
   `env.get`. Guardar `()` en el contexto borra la clave.
 - Lo que devuelve (con `return` o como última expresión) se envía igual que
   en `function`; `()` hace el papel de `null`.
@@ -140,6 +152,52 @@ msg.payload = msg.payload * 2;
 
 En la prueba de carga (`cargo run --release --example carga -- 10000 rhai`)
 va entre 2 y 4 veces más rápido que `function` con el mismo trabajo.
+
+## Contexto
+
+Como en Node-RED, cada nodo tiene su contexto propio (`context`), los nodos
+de una misma pestaña comparten el de flujo (`flow`) y todos comparten el
+`global`. Se usa desde `function`, `rhai`, `change` (fijar, mover, borrar y
+reemplazar en `flow.` y `global.`), `switch` (como propiedad a evaluar o como
+valor de una regla) e `inject` (como valor de una propiedad).
+
+**Almacenes.** Sin opciones, todo vive en memoria y se pierde al parar. Con
+`--contexto fichero.json` el almacén predeterminado pasa a ser `file`, que
+guarda en ese fichero cada 30 s y al parar (Ctrl-C o SIGTERM), y lo vuelve a
+cargar al arrancar; `memory` sigue disponible para lo que no haga falta
+guardar. Para elegir almacén se usa la sintaxis de Node-RED:
+`#:(memory)::clave` en `change`, `switch` e `inject`, y el argumento extra en
+`function` y `rhai`. Los bytes se guardan como `{"type": "Buffer", "data":
+[...]}` y se recuperan como bytes.
+
+Desde Rust se pueden añadir almacenes propios implementando el trait
+`ContextStorage` y pasándolos con `Runtime::start_with_context`.
+
+Diferencias con Node-RED:
+
+- Node-RED ejecuta todo en un solo hilo, así que un `get` seguido de un `set`
+  nunca se cruza con otro nodo. Aquí los nodos van en paralelo: un nodo
+  procesa sus mensajes de uno en uno, pero dos nodos distintos que
+  incrementen la misma clave de `flow` o `global` a la vez pueden pisarse.
+- No hay subflujos, así que tampoco `$parent.`.
+
+## Programar inject
+
+`inject` entiende los tres modos de repetición del editor de Node-RED:
+
+| En el editor | En flows.json |
+|---|---|
+| intervalo | `"repeat": "30"` (segundos) |
+| intervalo entre horas | `"crontab": "*/10 9-17 * * 1,2,3,4,5"` |
+| a una hora concreta | `"crontab": "30 08 * * 1,2,3,4,5"` |
+
+El `crontab` admite cualquier expresión cron de 5 campos, o de 6 con los
+segundos delante (`*/5 * * * * *`), y se evalúa con la hora local del
+sistema (con [croner](https://crates.io/crates/croner)). Si hay `repeat` y
+`crontab` a la vez, manda `repeat`, como en Node-RED. Con «inyectar una vez
+al arrancar», ese primer disparo va antes y la repetición empieza después.
+Si el reloj del sistema cambia o el equipo se suspende, no se repiten ni se
+recuperan los disparos perdidos: se sigue con el siguiente.
 
 ## Los nodos OPC UA
 
@@ -203,14 +261,31 @@ Los valores que llegan del servidor se convierten así:
   vuelve a fallar en el mismo nodo a través de un `catch` se corta a la
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
-  nodos `status`. De los nodos incluidos, lo publican `function`, `rhai` y
-  `OpcUa-Client`.
+  nodos `status`. De los nodos incluidos, lo publican `function`, `rhai`,
+  los de TCP y MQTT, y `OpcUa-Client`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
   ocurre al encolar el mensaje, no al soltarlo.
 - **Parada.** Con Ctrl-C los nodos dejan de recibir mensajes, cada uno ejecuta
   su parada y después se cortan temporizadores y tareas pendientes. Los
   mensajes que estuvieran en camino se pierden.
+
+## TCP y MQTT
+
+Se configuran con los mismos campos que en Node-RED, así que los flujos se
+dibujan allí y se exportan sin cambios. Algunas diferencias:
+
+- `tcp request` abre una conexión por petición (salvo en «mantener
+  conectado») y atiende las peticiones a un mismo destino de una en una.
+- Lo que se escribe en un socket o se publica: los bytes van tal cual, el
+  texto en UTF-8 y los objetos como JSON (en `tcp out` Node-RED escribiría
+  `[object Object]`).
+- En `tcp in` la división por líneas trabaja sobre bytes, así que un carácter
+  UTF-8 partido entre dos paquetes no se rompe.
+- Las credenciales del broker, que Node-RED guarda aparte en
+  `flows_cred.json`, se pueden poner en el propio nodo:
+  `"credentials": {"user": "…", "password": "…"}`.
+- Los tests de MQTT arrancan un broker `rumqttd` dentro del propio test.
 
 ## Cómo está hecho
 
@@ -292,13 +367,17 @@ Los nodos que generan mensajes por su cuenta (temporizadores, sockets…)
 implementan también `start` y lanzan sus tareas con `ctx.spawn`, que las
 cancela al parar el runtime. Si necesitan cerrar algo con orden, implementan
 `stop`. Para avisar de errores y de su estado tienen `ctx.error` y
-`ctx.status`. `src/nodes/inject.rs` y `src/nodes/delay.rs` son
+`ctx.status`. Un nodo de configuración (como `mqtt-broker`) se lee con
+`cfg.config_node(id)` y lo que compartan varios nodos de un despliegue (una
+conexión, un registro de sesiones) se pide con `ctx.shared(clave, init)`. `src/nodes/inject.rs` y `src/nodes/delay.rs` son
 buenos ejemplos.
 
 ## Ideas para seguir
 
-- Usar el contexto `flow`/`global` también desde `change`, `switch` e `inject`.
 - Portar a tests los casos de los specs de Node-RED, nodo a nodo.
+- `http in` / `http response` con `axum`.
+- TLS para TCP y MQTT, MQTT 5 y suscripción dinámica en `mqtt in`.
+
 - `http in` / `http response` con `axum`, y MQTT con `rumqttc`.
 - OPC UA: eventos, métodos y estructuras propias (ExtensionObject).
 - `link in` / `link out` y subflujos.
