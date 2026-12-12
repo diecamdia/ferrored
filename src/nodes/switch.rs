@@ -8,6 +8,7 @@ use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::context::Scopes;
 use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::msg::Msg;
@@ -143,22 +144,23 @@ fn typed(raw: &Value, kind: Option<&str>) -> Result<TypedValue> {
 impl Op {
     /// `a` es el valor de la propiedad evaluada; `matched_before` indica si
     /// alguna regla anterior ya se cumplió (para `else`).
-    fn matches(&self, a: &Variant, msg: &Msg, matched_before: bool) -> bool {
+    fn matches(&self, a: &Variant, msg: &Msg, scopes: &Scopes, matched_before: bool) -> Result<bool> {
         use Ordering::{Equal, Greater, Less};
-        let cmp = |b: &TypedValue| compare(a, &b.eval(msg));
-        match self {
-            Op::Eq(b) => loose_eq(a, &b.eval(msg)),
-            Op::Neq(b) => !loose_eq(a, &b.eval(msg)),
-            Op::Lt(b) => cmp(b) == Some(Less),
-            Op::Lte(b) => matches!(cmp(b), Some(Less | Equal)),
-            Op::Gt(b) => cmp(b) == Some(Greater),
-            Op::Gte(b) => matches!(cmp(b), Some(Greater | Equal)),
+        let eval = |b: &TypedValue| b.eval(msg, scopes);
+        let cmp = |b: &TypedValue| eval(b).map(|b| compare(a, &b));
+        Ok(match self {
+            Op::Eq(b) => loose_eq(a, &eval(b)?),
+            Op::Neq(b) => !loose_eq(a, &eval(b)?),
+            Op::Lt(b) => cmp(b)? == Some(Less),
+            Op::Lte(b) => matches!(cmp(b)?, Some(Less | Equal)),
+            Op::Gt(b) => cmp(b)? == Some(Greater),
+            Op::Gte(b) => matches!(cmp(b)?, Some(Greater | Equal)),
             // Como en Node-RED, los límites valen en cualquier orden.
-            Op::Between(b, c) => match (cmp(b), cmp(c)) {
+            Op::Between(b, c) => match (cmp(b)?, cmp(c)?) {
                 (Some(low), Some(high)) => low != high || low == Equal,
                 _ => false,
             },
-            Op::Contains(b) => to_js_string(a).contains(&to_js_string(&b.eval(msg))),
+            Op::Contains(b) => to_js_string(a).contains(&to_js_string(&eval(b)?)),
             Op::Regex(re) => re.is_match(&to_js_string(a)),
             Op::True => a == &Variant::Bool(true),
             Op::False => a == &Variant::Bool(false),
@@ -179,11 +181,12 @@ impl Op {
                     .is_some_and(|s| serde_json::from_str::<Value>(s).is_ok()),
                 _ => false,
             },
-            Op::HasKey(key) => a
-                .as_object()
-                .is_some_and(|obj| obj.contains_key(&to_js_string(&key.eval(msg)))),
+            Op::HasKey(key) => {
+                let key = to_js_string(&eval(key)?);
+                a.as_object().is_some_and(|obj| obj.contains_key(&key))
+            }
             Op::Else => !matched_before,
-        }
+        })
     }
 }
 
@@ -201,10 +204,11 @@ fn is_empty(v: &Variant) -> Option<bool> {
 #[async_trait]
 impl Node for Switch {
     async fn on_msg(&mut self, msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let value = self.property.eval(&msg);
+        let scopes = ctx.scopes();
+        let value = self.property.eval(&msg, scopes)?;
         let mut ports = Vec::new();
         for (port, rule) in self.rules.iter().enumerate() {
-            if rule.matches(&value, &msg, !ports.is_empty()) {
+            if rule.matches(&value, &msg, scopes, !ports.is_empty())? {
                 ports.push(port);
                 if !self.checkall {
                     break;

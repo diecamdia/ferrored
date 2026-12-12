@@ -316,22 +316,43 @@ impl Store {
         &self.scopes[self.which]
     }
 
+    /// El ámbito en el almacén indicado (`()`: el predeterminado).
+    fn in_store(&self, store: Option<&str>) -> RhaiResult<Context> {
+        self.context().store(store).map_err(|e| runtime_error(format!("{e:#}")))
+    }
+
     fn get(&mut self, key: &str) -> Dynamic {
         self.context().get(key).map_or(Dynamic::UNIT, to_dynamic)
     }
 
+    fn get_from(&mut self, key: &str, store: &str) -> RhaiResult<Dynamic> {
+        Ok(self.in_store(Some(store))?.get(key).map_or(Dynamic::UNIT, to_dynamic))
+    }
+
     /// Guardar `()` borra la clave.
     fn set(&mut self, key: &str, value: Dynamic) -> RhaiResult<()> {
+        Self::write(self.context(), key, value)
+    }
+
+    fn set_in(&mut self, key: &str, value: Dynamic, store: &str) -> RhaiResult<()> {
+        Self::write(&self.in_store(Some(store))?, key, value)
+    }
+
+    fn write(context: &Context, key: &str, value: Dynamic) -> RhaiResult<()> {
         let value = from_dynamic(value).map_err(runtime_error)?;
         if value.is_null() {
-            self.context().remove(key);
+            context.remove(key);
             return Ok(());
         }
-        self.context().set(key, value).map_err(|e| runtime_error(format!("{e:#}")))
+        context.set(key, value).map_err(|e| runtime_error(format!("{e:#}")))
     }
 
     fn keys(&mut self) -> Array {
         self.context().keys().into_iter().map(Dynamic::from).collect()
+    }
+
+    fn keys_in(&mut self, store: &str) -> RhaiResult<Array> {
+        Ok(self.in_store(Some(store))?.keys().into_iter().map(Dynamic::from).collect())
     }
 
     fn scope(&self, which: usize) -> Store {
@@ -373,8 +394,11 @@ fn engine(label: Arc<str>, deadline: Option<Deadline>) -> Engine {
     engine
         .register_type_with_name::<Store>("Context")
         .register_fn("get", Store::get)
+        .register_fn("get", Store::get_from)
         .register_fn("set", Store::set)
+        .register_fn("set", Store::set_in)
         .register_fn("keys", Store::keys)
+        .register_fn("keys", Store::keys_in)
         .register_get("flow", |store: &mut Store| store.scope(1))
         .register_get("global", |store: &mut Store| store.scope(2));
 

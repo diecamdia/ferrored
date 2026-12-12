@@ -1,0 +1,308 @@
+[
+    {
+        "id": "f1a0c0de00000005",
+        "type": "tab",
+        "label": "Contexto y cron",
+        "disabled": false,
+        "info": "Contexto flow/global compartido entre nodos y disparos programados con cron. Se puede importar tal cual en Node-RED."
+    },
+    {
+        "id": "e1b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000005",
+        "name": "umbral al arrancar",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.1",
+        "topic": "",
+        "payload": "3",
+        "payloadType": "num",
+        "x": 150,
+        "y": 60,
+        "wires": [
+            [
+                "e1b2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000002",
+        "type": "change",
+        "z": "f1a0c0de00000005",
+        "name": "global.umbral",
+        "rules": [
+            {
+                "t": "set",
+                "p": "umbral",
+                "pt": "global",
+                "to": "payload",
+                "tot": "msg"
+            }
+        ],
+        "x": 370,
+        "y": 60,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "e1b2c3d400000003",
+        "type": "inject",
+        "z": "f1a0c0de00000005",
+        "name": "cada 2 s",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "2",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 140,
+        "wires": [
+            [
+                "e1b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000004",
+        "type": "function",
+        "z": "f1a0c0de00000005",
+        "name": "flow.cuenta + 1",
+        "func": "const cuenta = (flow.get(\"cuenta\") || 0) + 1;\nflow.set(\"cuenta\", cuenta);\nmsg.payload = cuenta;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 340,
+        "y": 140,
+        "wires": [
+            [
+                "e1b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000005",
+        "type": "switch",
+        "z": "f1a0c0de00000005",
+        "name": "¿supera global.umbral?",
+        "property": "payload",
+        "propertyType": "msg",
+        "rules": [
+            {
+                "t": "gt",
+                "v": "umbral",
+                "vt": "global"
+            },
+            {
+                "t": "else"
+            }
+        ],
+        "checkall": "false",
+        "repair": false,
+        "outputs": 2,
+        "x": 560,
+        "y": 140,
+        "wires": [
+            [
+                "e1b2c3d400000006"
+            ],
+            [
+                "e1b2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000006",
+        "type": "debug",
+        "z": "f1a0c0de00000005",
+        "name": "por encima",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 790,
+        "y": 120,
+        "wires": []
+    },
+    {
+        "id": "e1b2c3d400000007",
+        "type": "debug",
+        "z": "f1a0c0de00000005",
+        "name": "por debajo",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 790,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "e1b2c3d400000008",
+        "type": "inject",
+        "z": "f1a0c0de00000005",
+        "name": "cron: cada 5 s",
+        "props": [
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "*/5 * * * * *",
+        "once": false,
+        "onceDelay": "0.1",
+        "topic": "resumen",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 240,
+        "wires": [
+            [
+                "e1b2c3d400000009"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000009",
+        "type": "change",
+        "z": "f1a0c0de00000005",
+        "name": "payload = flow.cuenta",
+        "rules": [
+            {
+                "t": "set",
+                "p": "payload",
+                "pt": "msg",
+                "to": "cuenta",
+                "tot": "flow"
+            }
+        ],
+        "x": 370,
+        "y": 240,
+        "wires": [
+            [
+                "e1b2c3d400000010"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000010",
+        "type": "debug",
+        "z": "f1a0c0de00000005",
+        "name": "resumen",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 580,
+        "y": 240,
+        "wires": []
+    },
+    {
+        "id": "e1b2c3d400000011",
+        "type": "inject",
+        "z": "f1a0c0de00000005",
+        "name": "laborables a las 8:00",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "00 08 * * 1,2,3,4,5",
+        "once": false,
+        "onceDelay": "0.1",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 160,
+        "y": 320,
+        "wires": [
+            [
+                "e1b2c3d400000012"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000012",
+        "type": "change",
+        "z": "f1a0c0de00000005",
+        "name": "reiniciar cuenta",
+        "rules": [
+            {
+                "t": "set",
+                "p": "cuenta",
+                "pt": "flow",
+                "to": "0",
+                "tot": "num"
+            }
+        ],
+        "x": 390,
+        "y": 320,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "e1b2c3d400000013",
+        "type": "inject",
+        "z": "f1a0c0de00000005",
+        "name": "cada 10 min de 9 a 17",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "*/10 9-17 * * *",
+        "once": false,
+        "onceDelay": "0.1",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 170,
+        "y": 380,
+        "wires": [
+            [
+                "e1b2c3d400000014"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000014",
+        "type": "debug",
+        "z": "f1a0c0de00000005",
+        "name": "horario",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 380,
+        "y": 380,
+        "wires": []
+    }
+]

@@ -1,5 +1,5 @@
 //! `change`: aplica en orden reglas que fijan, sustituyen, borran o mueven
-//! propiedades del mensaje.
+//! propiedades del mensaje o claves del contexto `flow` y `global`.
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -7,6 +7,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::context::{ContextKey, Scope, Scopes};
 use crate::flow::NodeConfig;
 use crate::msg::{Msg, parse_path};
 use crate::runtime::{Node, NodeContext};
@@ -45,15 +46,58 @@ fn str_kind() -> String {
 }
 
 enum Rule {
-    Set { path: String, to: TypedValue },
-    Change { path: String, from: Pattern, to: TypedValue },
-    Delete { path: String },
-    Move { path: String, to: String },
+    Set { target: Target, to: TypedValue },
+    Change { target: Target, from: Pattern, to: TypedValue },
+    Delete { target: Target },
+    Move { target: Target, to: Target },
+}
+
+/// Lo que modifica una regla: una propiedad del mensaje o una clave del contexto.
+enum Target {
+    Msg(String),
+    Context(Scope, ContextKey),
+}
+
+impl Target {
+    fn parse(path: &str, kind: &str) -> Result<Self> {
+        Ok(match kind {
+            "msg" => {
+                parse_path(path)?;
+                Target::Msg(path.to_string())
+            }
+            "flow" => Target::Context(Scope::Flow, ContextKey::parse(path)?),
+            "global" => Target::Context(Scope::Global, ContextKey::parse(path)?),
+            other => bail!("solo se pueden modificar propiedades de msg, flow o global, no de «{other}»"),
+        })
+    }
+
+    fn get(&self, msg: &Msg, scopes: &Scopes) -> Result<Option<Variant>> {
+        Ok(match self {
+            Target::Msg(path) => msg.get(path).cloned(),
+            Target::Context(scope, key) => key.context(scopes, *scope)?.get(&key.path),
+        })
+    }
+
+    fn set(&self, msg: &mut Msg, scopes: &Scopes, value: Variant) -> Result<()> {
+        match self {
+            Target::Msg(path) => msg.set(path, value),
+            Target::Context(scope, key) => key.context(scopes, *scope)?.set(&key.path, value),
+        }
+    }
+
+    fn remove(&self, msg: &mut Msg, scopes: &Scopes) -> Result<Option<Variant>> {
+        Ok(match self {
+            Target::Msg(path) => msg.remove(path),
+            Target::Context(scope, key) => key.context(scopes, *scope)?.remove(&key.path),
+        })
+    }
 }
 
 enum Pattern {
     Exact(Variant),
     Regex(Regex),
+    /// Lo que se busca sale de otra propiedad (`msg`, `flow`, `global`, `env`).
+    Dynamic(TypedValue),
 }
 
 struct Change {
@@ -72,13 +116,9 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
 }
 
 fn compile(raw: RawRule) -> Result<Rule> {
-    if raw.pt != "msg" {
-        bail!("solo se pueden modificar propiedades de msg, no de «{}»", raw.pt);
-    }
-    parse_path(&raw.p)?;
-    let path = raw.p;
+    let target = Target::parse(&raw.p, &raw.pt)?;
     Ok(match raw.t.as_str() {
-        "set" => Rule::Set { path, to: TypedValue::parse(&raw.to, &raw.tot)? },
+        "set" => Rule::Set { target, to: TypedValue::parse(&raw.to, &raw.tot)? },
         "change" => {
             let from = match raw.fromt.as_str() {
                 "re" => Pattern::Regex(
@@ -89,44 +129,48 @@ fn compile(raw: RawRule) -> Result<Rule> {
                     TypedValue::Const(v) => Pattern::Exact(v),
                     _ => unreachable!("str, num y bool siempre dan constantes"),
                 },
+                "msg" | "flow" | "global" | "env" => {
+                    Pattern::Dynamic(TypedValue::parse(&raw.from, &raw.fromt)?)
+                }
                 other => bail!("tipo de búsqueda no soportado todavía: «{other}»"),
             };
-            Rule::Change { path, from, to: TypedValue::parse(&raw.to, &raw.tot)? }
+            Rule::Change { target, from, to: TypedValue::parse(&raw.to, &raw.tot)? }
         }
-        "delete" => Rule::Delete { path },
+        "delete" => Rule::Delete { target },
         "move" => {
-            if raw.tot != "msg" {
-                bail!("solo se puede mover a otra propiedad de msg, no de «{}»", raw.tot);
-            }
-            let to = raw.to.as_str().unwrap_or_default().to_string();
-            parse_path(&to)?;
-            Rule::Move { path, to }
+            let to = Target::parse(raw.to.as_str().unwrap_or_default(), &raw.tot)
+                .context("destino del movimiento")?;
+            Rule::Move { target, to }
         }
         other => bail!("tipo de regla desconocido: «{other}»"),
     })
 }
 
 impl Rule {
-    fn apply(&self, msg: &mut Msg) -> Result<()> {
+    fn apply(&self, msg: &mut Msg, scopes: &Scopes) -> Result<()> {
         match self {
-            Rule::Set { path, to } => {
-                let value = to.eval(msg);
-                msg.set(path, value)?;
+            Rule::Set { target, to } => {
+                let value = to.eval(msg, scopes)?;
+                target.set(msg, scopes, value)?;
             }
-            Rule::Delete { path } => {
-                msg.remove(path);
+            Rule::Delete { target } => {
+                target.remove(msg, scopes)?;
             }
-            Rule::Move { path, to } => {
-                if let Some(value) = msg.remove(path) {
-                    msg.set(to, value)?;
+            Rule::Move { target, to } => {
+                if let Some(value) = target.remove(msg, scopes)? {
+                    to.set(msg, scopes, value)?;
                 }
             }
-            Rule::Change { path, from, to } => {
-                let Some(current) = msg.get(path) else {
+            Rule::Change { target, from, to } => {
+                let Some(current) = target.get(msg, scopes)? else {
                     return Ok(());
                 };
-                if let Some(value) = replace(current, from, to.eval(msg)) {
-                    msg.set(path, value)?;
+                let from = match from {
+                    Pattern::Dynamic(value) => &Pattern::Exact(value.eval(msg, scopes)?),
+                    other => other,
+                };
+                if let Some(value) = replace(&current, from, to.eval(msg, scopes)?) {
+                    target.set(msg, scopes, value)?;
                 }
             }
         }
@@ -164,7 +208,7 @@ fn replace(current: &Variant, from: &Pattern, to: Variant) -> Option<Variant> {
 impl Node for Change {
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
         for rule in &self.rules {
-            rule.apply(&mut msg)?;
+            rule.apply(&mut msg, ctx.scopes())?;
         }
         ctx.send(msg).await;
         Ok(())

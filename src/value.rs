@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value as Json;
 
+use crate::context::{ContextKey, Scope, Scopes};
 use crate::msg::{Msg, parse_path};
 use crate::variant::{Number, Variant};
 
@@ -19,6 +20,8 @@ pub enum TypedValue {
     /// Propiedad del mensaje en curso.
     MsgProp(String),
     Env(String),
+    /// Una clave del contexto `flow` o `global`.
+    Context(Scope, ContextKey),
 }
 
 impl TypedValue {
@@ -50,18 +53,24 @@ impl TypedValue {
                 Self::MsgProp(text)
             }
             "env" => Self::Env(text),
+            "flow" => Self::Context(Scope::Flow, ContextKey::parse(&text)?),
+            "global" => Self::Context(Scope::Global, ContextKey::parse(&text)?),
             other => bail!("tipo de valor no soportado todavía: «{other}»"),
         })
     }
 
-    /// Una propiedad que no existe se evalúa como `null` (no distinguimos `undefined`).
-    pub fn eval(&self, msg: &Msg) -> Variant {
-        match self {
+    /// Una propiedad que no existe se evalúa como `null` (no distinguimos
+    /// `undefined`). Solo falla si se nombra un almacén de contexto que no existe.
+    pub fn eval(&self, msg: &Msg, scopes: &Scopes) -> Result<Variant> {
+        Ok(match self {
             Self::Const(v) => v.clone(),
             Self::Date => Variant::from(now_ms()),
             Self::MsgProp(path) => msg.get(path).cloned().unwrap_or(Variant::Null),
             Self::Env(name) => Variant::String(std::env::var(name).unwrap_or_default()),
-        }
+            Self::Context(scope, key) => {
+                key.context(scopes, *scope)?.get(&key.path).unwrap_or(Variant::Null)
+            }
+        })
     }
 }
 
@@ -218,7 +227,13 @@ mod tests {
     #[test]
     fn typed_values() {
         let msg = Msg::with_payload(variant!({"n": 7}));
-        let eval = |raw: Json, kind: &str| TypedValue::parse(&raw, kind).unwrap().eval(&msg);
+        let stores = std::sync::Arc::new(crate::context::ContextStores::default());
+        let scopes = Scopes::new(&stores, "n", "pestaña");
+        scopes.flow.set("limite", 10).unwrap();
+        scopes.global.set("cfg.nombre", "ferrored").unwrap();
+        let eval = |raw: Json, kind: &str| {
+            TypedValue::parse(&raw, kind).unwrap().eval(&msg, &scopes).unwrap()
+        };
         assert_eq!(eval(json!("42"), "num"), variant!(42));
         assert_eq!(eval(json!("1.5"), "num"), variant!(1.5));
         assert_eq!(eval(json!("true"), "bool"), variant!(true));
@@ -232,7 +247,13 @@ mod tests {
         assert!(TypedValue::parse(&json!("[1, 256]"), "bin").is_err());
         assert!(TypedValue::parse(&json!("{}"), "bin").is_err());
         assert!(TypedValue::parse(&json!("x"), "num").is_err());
-        assert!(TypedValue::parse(&json!("x"), "flow").is_err());
+        assert_eq!(eval(json!("limite"), "flow"), variant!(10));
+        assert_eq!(eval(json!("cfg.nombre"), "global"), variant!("ferrored"));
+        assert_eq!(eval(json!("#:(default)::cfg.nombre"), "global"), variant!("ferrored"));
+        assert_eq!(eval(json!("falta"), "flow"), variant!(null));
+        let unknown = TypedValue::parse(&json!("#:(file)::x"), "flow").unwrap();
+        assert!(unknown.eval(&msg, &scopes).is_err());
+        assert!(TypedValue::parse(&json!("x"), "jsonata").is_err());
     }
 
     #[test]
