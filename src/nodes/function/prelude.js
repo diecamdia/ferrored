@@ -182,17 +182,41 @@
   const asError = (thrown) => (thrown instanceof Error ? thrown : new Error(show(thrown)));
 
   return {
-    async run(msg) {
+    // Como en Node-RED, el resultado se entrega en una microtarea, detrás de
+    // las que haya dejado en cola el código del usuario (un `.then` suelto).
+    // Pero si el código no es asíncrono y no dejó ninguna, se entrega aquí
+    // mismo: el resultado es igual y se ahorra crear y esperar promesas, que
+    // en QuickJS es buena parte del coste de una función sencilla.
+    run(msg) {
       const msgid = msg._msgid;
-      const node = { ...base, send: (output) => emit(output, msgid) };
+      const node = Object.create(base);
+      node.send = (output) => emit(output, msgid);
+      let result;
       try {
-        emit(await onMessage(msg, node, context, flow, global, env, RED), msgid);
+        result = onMessage(msg, node, context, flow, global, env, RED);
       } catch (thrown) {
-        throw asError(thrown);
+        const error = asError(thrown);
+        if (!host.jobsPending()) throw error;
+        // Detrás de las microtareas en cola, igual que el resultado.
+        return Promise.resolve().then(() => {
+          throw error;
+        });
       }
+      const thenable = result !== null && typeof result === "object" && typeof result.then === "function";
+      if (!thenable && !host.jobsPending()) {
+        emit(result, msgid);
+        return undefined;
+      }
+      return Promise.resolve(result).then(
+        (output) => emit(output, msgid),
+        (thrown) => {
+          throw asError(thrown);
+        },
+      );
     },
     async init() {
-      const node = { ...base, send: (output) => emit(output, undefined) };
+      const node = Object.create(base);
+      node.send = (output) => emit(output, undefined);
       try {
         await onStart(node, context, flow, global, env, RED);
       } catch (thrown) {
@@ -200,7 +224,8 @@
       }
     },
     async stop() {
-      const node = { ...base, send: (output) => emit(output, undefined) };
+      const node = Object.create(base);
+      node.send = (output) => emit(output, undefined);
       try {
         await onStop(node, context, flow, global, env, RED);
       } catch (thrown) {

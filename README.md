@@ -23,6 +23,15 @@ Ctrl-C para parar.
 cargo test
 ```
 
+Para medir el rendimiento hay una prueba de carga que hace pasar 10 000
+mensajes por varios flujos (sin nodos, con change y switch, con function…):
+
+```sh
+cargo run --release --example carga               # 10 000 mensajes
+cargo run --release --example carga -- 50000 function
+CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
+```
+
 ## Nodos soportados
 
 | Nodo       | Soportado                                                                 | Pendiente                                   |
@@ -137,9 +146,13 @@ Diferencias con Node-RED que conviene conocer:
 - **`catch`, `status` y `complete` no tienen lógica propia**: al desplegar se
   calcula quién escucha a quién (`src/listeners.rs`) y es el runtime quien les
   entrega los errores, estados y mensajes terminados de los demás nodos.
-- **Cada nodo function tiene una tarea dedicada a su motor de JavaScript**
-  (`src/nodes/function/`): ejecuta los mensajes de uno en uno y, mientras
-  no hay ninguno, hace avanzar los temporizadores. El entorno que ve el código
+- **Cada nodo function tiene su propio motor de JavaScript**
+  (`src/nodes/function/`). Los mensajes se ejecutan en la propia tarea del
+  nodo, sin saltar a otras: pasar de una tarea a otra cuesta más que ejecutar
+  una función sencilla. Mientras no hay mensajes, una tarea aparte hace avanzar
+  los temporizadores. Si el código no usa `await` se envuelve en una función
+  normal y, si no deja microtareas pendientes, el resultado sale sin crear
+  ninguna promesa; el orden de salida es el mismo que en Node-RED. El entorno que ve el código
   (`node`, `context`, temporizadores…) está escrito en JavaScript, en
   `prelude.js`, sobre unas pocas funciones nativas. Los valores pasan de Rust
   a JavaScript y al revés directamente, sin texto intermedio (`convert.rs`).
