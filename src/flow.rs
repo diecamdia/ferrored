@@ -1,7 +1,9 @@
 //! Lectura del formato `flows.json` de Node-RED.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -28,6 +30,20 @@ pub struct NodeConfig {
     pub d: bool,
     #[serde(flatten)]
     pub props: Map<String, Value>,
+    /// Todos los nodos del flujo por id, para que un nodo encuentre sus nodos
+    /// de configuración (el broker MQTT, el endpoint OPC UA…). Lo rellena
+    /// [`Flow::from_json`]; las copias guardadas aquí lo llevan vacío.
+    #[serde(skip)]
+    others: FlowIndex,
+}
+
+#[derive(Clone, Default)]
+struct FlowIndex(Arc<HashMap<String, NodeConfig>>);
+
+impl fmt::Debug for FlowIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FlowIndex({} nodos)", self.0.len())
+    }
 }
 
 impl NodeConfig {
@@ -43,6 +59,12 @@ impl NodeConfig {
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_value(Value::Object(self.props.clone()))
             .context("configuración no válida")
+    }
+
+    /// Otro nodo del mismo flujo, normalmente un nodo de configuración al que
+    /// este hace referencia por id.
+    pub fn config_node(&self, id: &str) -> Option<&NodeConfig> {
+        self.others.0.get(id)
     }
 }
 
@@ -64,7 +86,14 @@ impl Flow {
             .map(|(i, entry)| {
                 serde_json::from_value(entry).with_context(|| format!("entrada nº {i} de flows.json"))
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<NodeConfig>>>()?;
+        let index = FlowIndex(Arc::new(
+            nodes.iter().map(|n| (n.id.clone(), n.clone())).collect(),
+        ));
+        let nodes = nodes
+            .into_iter()
+            .map(|n| NodeConfig { others: index.clone(), ..n })
+            .collect();
         Ok(Flow { nodes })
     }
 

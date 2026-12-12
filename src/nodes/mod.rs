@@ -2,6 +2,7 @@
 //! configuración de flows.json y devuelve el nodo listo para arrancar.
 
 mod change;
+mod config;
 mod debug;
 mod delay;
 mod function;
