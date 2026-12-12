@@ -1,0 +1,77 @@
+# Integración continua: lo que pide la regla R1.1 de CONTRIBUTING.md
+# (clippy sin avisos y tests en verde) con cada combinación de features.
+# No se comprueba el formato con rustfmt: el repo no está formateado entero
+# y la regla R1.2 solo lo exige en los ficheros nuevos.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: clippy y tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: por defecto
+            features: ""
+          - name: sin features
+            features: --no-default-features
+          - name: todas (con mssql)
+            features: --all-features
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - name: clippy
+        run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
+      - name: tests
+        run: cargo test --locked ${{ matrix.features }}
+
+  # Los tests de tests/mssql.rs van con #[ignore] porque necesitan un SQL
+  # Server de verdad; aquí se levanta uno como contenedor de servicio.
+  mssql:
+    name: tests contra SQL Server
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Ferrored.2026
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Ferrored.2026 -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+          --health-start-period 20s
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mssql
+      - name: tests de tests/mssql.rs
+        run: cargo test --locked --features mssql --test mssql -- --ignored
