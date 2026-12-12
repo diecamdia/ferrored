@@ -5,8 +5,15 @@ edition = "2024"
 description = "Un runtime al estilo Node-RED escrito en Rust (proyecto experimental)"
 license = "MIT"
 
+[features]
+default = ["opcua"]
+# Nodos OPC UA (cliente). Casi duplican el tamaño del binario: sin ellos,
+# `cargo build --no-default-features`.
+opcua = ["dep:async-opcua"]
+
 [dependencies]
 anyhow = "1"
+async-opcua = { version = "0.19", default-features = false, features = ["client"], optional = true }
 async-trait = "0.1"
 base64 = "0.23.1"
 bytes = "1"
@@ -26,5 +33,6 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 
 [dev-dependencies]
+async-opcua = { version = "0.19", default-features = false, features = ["server", "client"] }
 rumqttd = { version = "0.20", default-features = false }
 tokio = { version = "1", features = ["test-util"] }

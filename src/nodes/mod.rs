@@ -7,6 +7,8 @@ mod debug;
 mod delay;
 mod function;
 mod inject;
+#[cfg(feature = "opcua")]
+mod opcua;
 mod mqtt;
 mod relay;
 mod rhai;
@@ -29,6 +31,8 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("tcp in", tcp::build_in);
     registry.register("tcp out", tcp::build_out);
     registry.register("tcp request", tcp::build_request);
+    #[cfg(feature = "opcua")]
+    opcua::register(registry);
     for kind in ["junction", "catch", "status", "complete"] {
         registry.register(kind, relay::build);
     }
