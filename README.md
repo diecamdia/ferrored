@@ -14,6 +14,8 @@ cargo run -- examples/hola.json      # inject, switch, change, delay, debug
 cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
+cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
+cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broker en localhost:1883)
 ```
 
 La salida de los nodos `debug` va a stdout y los avisos del runtime, a stderr.
@@ -47,6 +49,12 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
 | `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
 | `junction` | completo                                                                   |                                             |
+| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64 | TLS                    |
+| `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset` | TLS                         |
+| `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg` | TLS             |
+| `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64 | suscripción dinámica (`msg.action`), MQTT 5 |
+| `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON  | propiedades de MQTT 5                       |
+| `mqtt-broker` | MQTT 3.1.1, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; una conexión compartida por todos sus nodos | TLS, websockets, MQTT 5, conexión manual |
 
 Tipos de valor admitidos: `str`, `num`, `bool`, `json`, `bin`, `date`, `msg`, `env`.
 
@@ -151,6 +159,23 @@ va entre 2 y 4 veces más rápido que `function` con el mismo trabajo.
   su parada y después se cortan temporizadores y tareas pendientes. Los
   mensajes que estuvieran en camino se pierden.
 
+## TCP y MQTT
+
+Se configuran con los mismos campos que en Node-RED, así que los flujos se
+dibujan allí y se exportan sin cambios. Algunas diferencias:
+
+- `tcp request` abre una conexión por petición (salvo en «mantener
+  conectado») y atiende las peticiones a un mismo destino de una en una.
+- Lo que se escribe en un socket o se publica: los bytes van tal cual, el
+  texto en UTF-8 y los objetos como JSON (en `tcp out` Node-RED escribiría
+  `[object Object]`).
+- En `tcp in` la división por líneas trabaja sobre bytes, así que un carácter
+  UTF-8 partido entre dos paquetes no se rompe.
+- Las credenciales del broker, que Node-RED guarda aparte en
+  `flows_cred.json`, se pueden poner en el propio nodo:
+  `"credentials": {"user": "…", "password": "…"}`.
+- Los tests de MQTT arrancan un broker `rumqttd` dentro del propio test.
+
 ## Cómo está hecho
 
 - **Un nodo = una tarea de tokio.** Recibe sus mensajes por un canal y los
@@ -231,14 +256,17 @@ Los nodos que generan mensajes por su cuenta (temporizadores, sockets…)
 implementan también `start` y lanzan sus tareas con `ctx.spawn`, que las
 cancela al parar el runtime. Si necesitan cerrar algo con orden, implementan
 `stop`. Para avisar de errores y de su estado tienen `ctx.error` y
-`ctx.status`. `src/nodes/inject.rs` y `src/nodes/delay.rs` son
+`ctx.status`. Un nodo de configuración (como `mqtt-broker`) se lee con
+`cfg.config_node(id)` y lo que compartan varios nodos de un despliegue (una
+conexión, un registro de sesiones) se pide con `ctx.shared(clave, init)`. `src/nodes/inject.rs` y `src/nodes/delay.rs` son
 buenos ejemplos.
 
 ## Ideas para seguir
 
 - Usar el contexto `flow`/`global` también desde `change`, `switch` e `inject`.
 - Portar a tests los casos de los specs de Node-RED, nodo a nodo.
-- `http in` / `http response` con `axum`, y MQTT con `rumqttc`.
+- `http in` / `http response` con `axum`.
+- TLS para TCP y MQTT, MQTT 5 y suscripción dinámica en `mqtt in`.
 - `link in` / `link out` y subflujos.
 - API HTTP de administración compatible con la de Node-RED, para desplegar
   desde el editor original.

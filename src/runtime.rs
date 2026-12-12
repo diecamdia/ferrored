@@ -1,8 +1,9 @@
 //! El motor: una tarea de tokio por nodo y un canal acotado por entrada.
 
+use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
@@ -71,7 +72,12 @@ struct ContextInner {
     flow_id: String,
     /// Los `catch`, `status` y `complete` que escuchan a este nodo.
     listeners: Listeners,
+    shared: Arc<Shared>,
 }
+
+/// Recursos que comparten varios nodos de un mismo despliegue, como la
+/// conexión a un broker MQTT o las sesiones TCP abiertas.
+type Shared = Mutex<HashMap<String, Arc<dyn Any + Send + Sync>>>;
 
 impl NodeContext {
     pub fn id(&self) -> &str {
@@ -212,6 +218,23 @@ impl NodeContext {
         }
     }
 
+    /// Un recurso compartido por todos los nodos del despliegue: el primero
+    /// que lo pide con una clave lo crea con `init` y los demás reciben el
+    /// mismo. Si la clave ya existe con otro tipo, se sustituye.
+    pub fn shared<T, F>(&self, key: &str, init: F) -> Arc<T>
+    where
+        T: Any + Send + Sync,
+        F: FnOnce() -> T,
+    {
+        let mut map = self.inner.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = map.get(key).cloned().and_then(|any| any.downcast::<T>().ok()) {
+            return found;
+        }
+        let value = Arc::new(init());
+        map.insert(key.to_string(), value.clone());
+        value
+    }
+
     /// Lanza una tarea auxiliar del nodo, que se cancela al parar el runtime.
     pub fn spawn<F>(&self, fut: F)
     where
@@ -302,6 +325,7 @@ impl Runtime {
         let stopping = CancellationToken::new();
         let cancel = CancellationToken::new();
         let store = Arc::new(ContextStore::default());
+        let shared = Arc::new(Shared::default());
         let mut tasks = JoinSet::new();
         for ((cfg, node), rx) in built.into_iter().zip(receivers) {
             // Los cables hacia nodos que no están en marcha se quedan sin conectar.
@@ -321,6 +345,7 @@ impl Runtime {
                     store: store.clone(),
                     flow_id: cfg.z.clone().unwrap_or_default(),
                     listeners: listeners.remove(&cfg.id).unwrap_or_default(),
+                    shared: shared.clone(),
                 }),
             };
             tasks.spawn(run_node(node, rx, ctx, stopping.clone()));
