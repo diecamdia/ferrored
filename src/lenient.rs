@@ -29,3 +29,15 @@ pub fn bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
         other => Err(D::Error::custom(format!("se esperaba un booleano, no {other}"))),
     }
 }
+
+/// Booleano, las cadenas `"true"`/`"false"` o vacío (`""`/`null` → `None`).
+pub fn opt_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Null => Ok(None),
+        Value::String(s) if s.trim().is_empty() => Ok(None),
+        Value::Bool(b) => Ok(Some(b)),
+        Value::String(s) if s == "true" => Ok(Some(true)),
+        Value::String(s) if s == "false" => Ok(Some(false)),
+        other => Err(D::Error::custom(format!("se esperaba un booleano, no {other}"))),
+    }
+}

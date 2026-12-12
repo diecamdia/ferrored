@@ -1,0 +1,342 @@
+[
+    {
+        "id": "5e80000000000001",
+        "type": "tab",
+        "label": "SQL Server",
+        "disabled": false,
+        "info": "Guarda una lectura inventada cada 2 segundos y cada 5 llama a un procedimiento almacenado que resume las últimas. Necesita un SQL Server en localhost:1433 y la contraseña de sa en la variable de entorno MSSQL_SA_PASSWORD."
+    },
+    {
+        "id": "5e80000000000002",
+        "type": "MSSQL-CN",
+        "tdsVersion": "7_4",
+        "name": "local",
+        "server": "localhost",
+        "port": "1433",
+        "encyption": true,
+        "trustServerCertificate": true,
+        "database": "tempdb",
+        "useUTC": true,
+        "connectTimeout": "15000",
+        "requestTimeout": "15000",
+        "cancelTimeout": "5000",
+        "pool": "5",
+        "parseJSON": false,
+        "enableArithAbort": true,
+        "readOnlyIntent": false,
+        "credentials": {
+            "username": "sa",
+            "password": "{{MSSQL_SA_PASSWORD}}"
+        }
+    },
+    {
+        "id": "5e80000000000003",
+        "type": "inject",
+        "z": "5e80000000000001",
+        "name": "al arrancar",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.1",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 120,
+        "y": 60,
+        "wires": [
+            [
+                "5e80000000000004"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000004",
+        "type": "MSSQL",
+        "z": "5e80000000000001",
+        "mssqlCN": "5e80000000000002",
+        "name": "crear tabla y procedimiento",
+        "outField": "payload",
+        "returnType": 0,
+        "throwErrors": 1,
+        "query": "IF OBJECT_ID('dbo.ferrored_lecturas') IS NULL\n    CREATE TABLE dbo.ferrored_lecturas (\n        id int IDENTITY PRIMARY KEY,\n        sensor nvarchar(50) NOT NULL,\n        valor decimal(5,1) NOT NULL,\n        cuando datetime2(3) NOT NULL\n    );\nEXEC('CREATE OR ALTER PROCEDURE dbo.ferrored_resumen @sensor nvarchar(50), @total int OUTPUT AS\nBEGIN\n    SELECT TOP 3 id, valor, cuando FROM dbo.ferrored_lecturas WHERE sensor = @sensor ORDER BY id DESC;\n    SELECT MIN(valor) AS minimo, MAX(valor) AS maximo, AVG(valor) AS media FROM dbo.ferrored_lecturas WHERE sensor = @sensor;\n    SET @total = (SELECT COUNT(*) FROM dbo.ferrored_lecturas WHERE sensor = @sensor);\n    RETURN 0;\nEND');",
+        "modeOpt": "queryMode",
+        "modeOptType": "query",
+        "queryOpt": "payload",
+        "queryOptType": "editor",
+        "paramsOpt": "queryParams",
+        "paramsOptType": "none",
+        "rows": "rows",
+        "rowsType": "msg",
+        "parseMustache": true,
+        "params": [],
+        "x": 360,
+        "y": 60,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "5e80000000000005",
+        "type": "inject",
+        "z": "5e80000000000001",
+        "name": "cada 2 s",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "2",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 120,
+        "y": 140,
+        "wires": [
+            [
+                "5e80000000000006"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000006",
+        "type": "function",
+        "z": "5e80000000000001",
+        "name": "medir",
+        "func": "msg.payload = { sensor: 'horno', temperatura: Math.round((180 + Math.random() * 20) * 10) / 10 };\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 270,
+        "y": 140,
+        "wires": [
+            [
+                "5e80000000000007"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000007",
+        "type": "MSSQL",
+        "z": "5e80000000000001",
+        "mssqlCN": "5e80000000000002",
+        "name": "insertar",
+        "outField": "resultado",
+        "returnType": 1,
+        "throwErrors": 1,
+        "query": "INSERT INTO dbo.ferrored_lecturas (sensor, valor, cuando) VALUES (@sensor, @valor, @cuando)",
+        "modeOpt": "queryMode",
+        "modeOptType": "query",
+        "queryOpt": "payload",
+        "queryOptType": "editor",
+        "paramsOpt": "queryParams",
+        "paramsOptType": "editor",
+        "rows": "rows",
+        "rowsType": "msg",
+        "parseMustache": true,
+        "params": [
+            {
+                "output": false,
+                "name": "sensor",
+                "type": "nvarchar(50)",
+                "valueType": "msg",
+                "value": "payload.sensor"
+            },
+            {
+                "output": false,
+                "name": "valor",
+                "type": "decimal(5,1)",
+                "valueType": "msg",
+                "value": "payload.temperatura"
+            },
+            {
+                "output": false,
+                "name": "cuando",
+                "type": "datetime2(3)",
+                "valueType": "datetime",
+                "value": ""
+            }
+        ],
+        "x": 440,
+        "y": 140,
+        "wires": [
+            [
+                "5e80000000000008"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000008",
+        "type": "debug",
+        "z": "5e80000000000001",
+        "name": "filas insertadas",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "resultado.rowsAffected",
+        "targetType": "msg",
+        "x": 700,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "5e80000000000009",
+        "type": "inject",
+        "z": "5e80000000000001",
+        "name": "cada 5 s",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "5",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "3",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 120,
+        "y": 220,
+        "wires": [
+            [
+                "5e80000000000010"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000010",
+        "type": "MSSQL",
+        "z": "5e80000000000001",
+        "mssqlCN": "5e80000000000002",
+        "name": "resumen",
+        "outField": "payload",
+        "returnType": 1,
+        "throwErrors": 1,
+        "query": "dbo.ferrored_resumen",
+        "modeOpt": "queryMode",
+        "modeOptType": "execute",
+        "queryOpt": "payload",
+        "queryOptType": "editor",
+        "paramsOpt": "queryParams",
+        "paramsOptType": "editor",
+        "rows": "rows",
+        "rowsType": "msg",
+        "parseMustache": true,
+        "params": [
+            {
+                "output": false,
+                "name": "sensor",
+                "type": "nvarchar(50)",
+                "valueType": "str",
+                "value": "horno"
+            },
+            {
+                "output": true,
+                "name": "total",
+                "type": "int",
+                "valueType": "num",
+                "value": ""
+            }
+        ],
+        "x": 360,
+        "y": 220,
+        "wires": [
+            [
+                "5e80000000000011"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000011",
+        "type": "change",
+        "z": "5e80000000000001",
+        "name": "resumir",
+        "rules": [
+            {
+                "t": "set",
+                "p": "resumen",
+                "pt": "msg",
+                "to": "payload.recordsets[1][0]",
+                "tot": "msg"
+            },
+            {
+                "t": "set",
+                "p": "resumen.total",
+                "pt": "msg",
+                "to": "payload.output.total",
+                "tot": "msg"
+            },
+            {
+                "t": "set",
+                "p": "resumen.ultimas",
+                "pt": "msg",
+                "to": "payload.recordset",
+                "tot": "msg"
+            }
+        ],
+        "x": 540,
+        "y": 220,
+        "wires": [
+            [
+                "5e80000000000012"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000012",
+        "type": "debug",
+        "z": "5e80000000000001",
+        "name": "resumen",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "resumen",
+        "targetType": "msg",
+        "x": 700,
+        "y": 220,
+        "wires": []
+    },
+    {
+        "id": "5e80000000000013",
+        "type": "catch",
+        "z": "5e80000000000001",
+        "name": "",
+        "scope": null,
+        "uncaught": false,
+        "x": 120,
+        "y": 300,
+        "wires": [
+            [
+                "5e80000000000014"
+            ]
+        ]
+    },
+    {
+        "id": "5e80000000000014",
+        "type": "debug",
+        "z": "5e80000000000001",
+        "name": "errores",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "error",
+        "targetType": "msg",
+        "x": 700,
+        "y": 300,
+        "wires": []
+    }
+]
