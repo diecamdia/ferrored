@@ -83,7 +83,9 @@ async fn main() {
     let subscriptions = handle.subscriptions().clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
-        for n in 0_i32.. {
+        // El contador da la vuelta al llegar a i32::MAX en vez de entrar en pánico.
+        let mut n: i32 = 0;
+        loop {
             tick.tick().await;
             let t = 20.0 + 2.0 * (f64::from(n) / 5.0).sin();
             let t = (t * 100.0).round() / 100.0;
@@ -92,6 +94,7 @@ async fn main() {
                 (&contador, None, DataValue::new_now(n)),
             ];
             let _ = manager.set_values(&subscriptions, values.into_iter());
+            n = n.wrapping_add(1);
         }
     });
 
