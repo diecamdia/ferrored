@@ -14,6 +14,9 @@ cargo run -- examples/hola.json      # inject, switch, change, delay, debug
 cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
+
+cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
+cargo run -- examples/opcua.json     # en otra terminal, un cliente
 ```
 
 La salida de los nodos `debug` va a stdout y los avisos del runtime, a stderr.
@@ -47,6 +50,9 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
 | `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
 | `junction` | completo                                                                   |                                             |
+| `OpcUa-Client` | leer, escribir, suscribirse, anular la suscripción, explorar: ver [más abajo](#los-nodos-opc-ua) | eventos, métodos, lecturas y escrituras múltiples, historiales, `br=` |
+| `OpcUa-Item` | completo                                                                 |                                             |
+| `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo o usuario y contraseña      | certificado de usuario                      |
 
 Tipos de valor admitidos: `str`, `num`, `bool`, `json`, `bin`, `date`, `msg`, `env`.
 
@@ -135,6 +141,60 @@ msg.payload = msg.payload * 2;
 En la prueba de carga (`cargo run --release --example carga -- 10000 rhai`)
 va entre 2 y 4 veces más rápido que `function` con el mismo trabajo.
 
+## Los nodos OPC UA
+
+Son clientes OPC UA con los mismos nombres y campos que
+[node-red-contrib-opcua](https://flows.nodered.org/node/node-red-contrib-opcua),
+así que un flujo exportado de Node-RED con esos nodos funciona tal cual en lo
+que está soportado. El protocolo lo pone
+[async-opcua](https://github.com/freeopcua/async-opcua), una implementación
+en Rust puro. Se pueden quitar al compilar con `--no-default-features`, y el
+binario pasa de unos 22 MB a 12 MB.
+
+- **`OpcUa-Endpoint`** es el nodo de configuración: dirección
+  (`opc.tcp://…`), política y modo de seguridad, e identidad. Node-RED no
+  exporta las credenciales, así que para entrar con usuario hay que añadirlas
+  a mano al nodo: `"credentials": {"user": "…", "password": "…"}`. El cliente
+  acepta el certificado de cualquier servidor, como node-red-contrib-opcua, y
+  guarda el suyo en `./pki` (se genera la primera vez).
+- **`OpcUa-Item`** pone el NodeId en `msg.topic`, el tipo en `msg.datatype` y
+  el nombre en `msg.browseName`. Si tiene un valor y el payload llega vacío,
+  lo usa como payload.
+- **`OpcUa-Client`** abre una sesión al desplegar y la mantiene: si el servidor
+  se cae, reconecta y recrea las suscripciones. El NodeId va en `msg.topic`
+  (`ns=2;s=Temperatura`, `i=2258`…) y la acción del nodo se puede cambiar en un
+  mensaje con `msg.action`. Tiene tres salidas, como el original: datos,
+  errores (`{error, endpoint, status}`, que además llegan a los `catch`) y una
+  tercera que de momento no se usa.
+
+| Acción | Entrada | Salida |
+|---|---|---|
+| `read` | `msg.topic` | `msg.payload` con el valor, `msg.statusCode`, `msg.sourceTimestamp`, `msg.serverTimestamp` |
+| `write` | `msg.topic`, `msg.payload` y el tipo en `msg.datatype` o en el topic (`…;datatype=Int32`) | `msg.payload` con el código de estado |
+| `subscribe` | `msg.topic`; opcionales `msg.interval` (ms) y `msg.queueSize` | un mensaje `{topic: "subscriptionId"}` al crear la suscripción y luego, por cada cambio, una copia del mensaje de entrada con el valor como en `read` |
+| `unsubscribe` | `msg.topic` | nada |
+| `deletesubscription` | | nada |
+| `browse` | `msg.topic` (por defecto, la carpeta Objects) | `msg.payload = [{item: {nodeId, browseName, displayName, nodeClass, value, dataType, …}}]` |
+
+Al escribir sin tipo, se lee antes la variable y se escribe un valor del mismo
+tipo. Los nombres de tipo son los del nodo OpcUa-Item (`Boolean`, `Int32`,
+`UInt16`, `Float`, `Double`, `String`, `DateTime`, `ByteString`,
+`LocalizedText`, `Double Array`…). Los números pueden llegar como texto
+(`"42"`), pero un valor que no cabe en el tipo es un error: no se recorta.
+
+Los valores que llegan del servidor se convierten así:
+
+| OPC UA | `Variant` |
+|---|---|
+| Boolean, enteros, Float, Double | booleano y número |
+| String, XmlElement, Guid, NodeId | texto (`ns=2;s=Temperatura`) |
+| ByteString | bytes |
+| DateTime | texto ISO 8601 en UTC (`2026-12-12T10:00:00.000Z`), como un `Date` en JSON |
+| StatusCode | `{"value": 2150891520, "name": "BadNodeIdUnknown"}` |
+| LocalizedText, QualifiedName | `{"locale", "text"}`, `{"namespaceIndex", "name"}` |
+| Arrays | arrays; los multidimensionales, anidados |
+| ExtensionObject | solo su tipo, `{"typeId", "type"}`: falta decodificar estructuras propias |
+
 ## Errores, estado y parada
 
 - **Errores.** Si un nodo falla al procesar un mensaje, los `catch` que le
@@ -143,7 +203,8 @@ va entre 2 y 4 veces más rápido que `function` con el mismo trabajo.
   vuelve a fallar en el mismo nodo a través de un `catch` se corta a la
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
-  nodos `status`. De los nodos incluidos, solo `function` y `rhai` lo publican.
+  nodos `status`. De los nodos incluidos, lo publican `function`, `rhai` y
+  `OpcUa-Client`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
   ocurre al encolar el mensaje, no al soltarlo.
@@ -239,6 +300,7 @@ buenos ejemplos.
 - Usar el contexto `flow`/`global` también desde `change`, `switch` e `inject`.
 - Portar a tests los casos de los specs de Node-RED, nodo a nodo.
 - `http in` / `http response` con `axum`, y MQTT con `rumqttc`.
+- OPC UA: eventos, métodos y estructuras propias (ExtensionObject).
 - `link in` / `link out` y subflujos.
 - API HTTP de administración compatible con la de Node-RED, para desplegar
   desde el editor original.
