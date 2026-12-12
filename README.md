@@ -384,3 +384,7 @@ buenos ejemplos.
 - API HTTP de administración compatible con la de Node-RED, para desplegar
   desde el editor original.
 - Nodos como módulos WASM cargados en caliente.
+
+## Licencia
+
+ferrored se publica bajo la licencia MIT: ver [LICENSE](LICENSE).
