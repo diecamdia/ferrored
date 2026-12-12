@@ -178,14 +178,14 @@ Los tests no necesitan servicios externos: los de TCP usan sockets en
 - **R7.1** No se copia código de [edgelinkd](https://github.com/oldrev/edgelink),
   aunque se puede leer como referencia. ferrored es una implementación propia.
 - **R7.2** No se copia código de ningún otro proyecto cuya licencia no sea
-  compatible con la de ferrored. Si se incluye un fragmento de un proyecto con
-  licencia compatible, lleva un comentario con su origen (URL y licencia) y el
-  PR lo menciona.
+  compatible con la de ferrored ([MIT](LICENSE)). Si se incluye un fragmento
+  de un proyecto con licencia compatible, lleva un comentario con su origen
+  (URL y licencia) y el PR lo menciona.
 - **R7.3** Leer el código de Node-RED para entender el comportamiento está
   bien; traducirlo a Rust línea a línea no. Lo que se reproduce es el
   comportamiento, no el código.
 - **R7.4** Al abrir un PR aceptas que tu contribución se publique bajo la misma
-  licencia que el proyecto.
+  licencia que el proyecto ([MIT](LICENSE)).
 - **R7.5** Si usas una herramienta de IA para escribir código, eres responsable
   de que el resultado cumpla R7.1–R7.3.
 
