@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
-use crate::context::{Context, ContextStore};
+use crate::context::{Context, ContextStores, Scopes};
 use crate::flow::{Flow, NodeConfig};
 use crate::listeners::{self, Listeners};
 use crate::msg::Msg;
@@ -31,6 +31,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Veces que un mismo mensaje puede fallar en un mismo nodo y volver a él a
 /// través de un `catch` antes de cortar el bucle.
 const MAX_CATCHES: u64 = 10;
+
+/// Cada cuánto se guardan los almacenes de contexto persistentes.
+const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Lo que implementa cada tipo de nodo.
 #[async_trait]
@@ -66,9 +69,8 @@ struct ContextInner {
     /// Por cada puerto de salida, las entradas de los nodos conectados.
     outputs: Vec<Vec<mpsc::Sender<Msg>>>,
     cancel: CancellationToken,
-    store: Arc<ContextStore>,
-    /// Pestaña a la que pertenece el nodo: delimita su contexto de flujo.
-    flow_id: String,
+    /// Su contexto propio, el de su pestaña y el global.
+    scopes: Scopes,
     /// Los `catch`, `status` y `complete` que escuchan a este nodo.
     listeners: Listeners,
 }
@@ -88,19 +90,24 @@ impl NodeContext {
         &self.inner.label
     }
 
+    /// Los tres ámbitos de contexto del nodo.
+    pub fn scopes(&self) -> &Scopes {
+        &self.inner.scopes
+    }
+
     /// Datos privados del nodo, que sobreviven de un mensaje a otro.
     pub fn node_context(&self) -> Context {
-        self.inner.store.scope(format!("node:{}", self.inner.id))
+        self.inner.scopes.node.clone()
     }
 
     /// Datos compartidos por los nodos de la misma pestaña.
     pub fn flow_context(&self) -> Context {
-        self.inner.store.scope(format!("flow:{}", self.inner.flow_id))
+        self.inner.scopes.flow.clone()
     }
 
     /// Datos compartidos por todos los nodos.
     pub fn global_context(&self) -> Context {
-        self.inner.store.scope("global".to_string())
+        self.inner.scopes.global.clone()
     }
 
     /// Envía por el primer puerto de salida.
@@ -258,7 +265,7 @@ impl Registry {
 /// Un flujo desplegado y en marcha.
 pub struct Runtime {
     inputs: HashMap<String, mpsc::Sender<Msg>>,
-    store: Arc<ContextStore>,
+    stores: Arc<ContextStores>,
     /// Primera fase de la parada: los nodos dejan de recibir y hacen su `stop`.
     stopping: CancellationToken,
     /// Segunda fase, o parada en seco: se cortan las tareas auxiliares.
@@ -270,7 +277,18 @@ impl Runtime {
     /// Construye los nodos, los cablea y los arranca. Debe llamarse dentro de
     /// un runtime de tokio. Los tipos de nodo desconocidos se ignoran con un
     /// aviso; una configuración inválida en un nodo conocido es un error.
+    /// El contexto vive en memoria.
     pub fn start(flow: &Flow, registry: &Registry) -> Result<Self> {
+        Self::start_with_context(flow, registry, ContextStores::default())
+    }
+
+    /// Como [`start`](Self::start), con los almacenes de contexto indicados.
+    /// Los persistentes se guardan cada 30 s y en la parada ordenada.
+    pub fn start_with_context(
+        flow: &Flow,
+        registry: &Registry,
+        stores: ContextStores,
+    ) -> Result<Self> {
         let mut built = Vec::new();
         let mut unknown: BTreeMap<&str, usize> = BTreeMap::new();
         for cfg in flow.runnable() {
@@ -301,7 +319,8 @@ impl Runtime {
 
         let stopping = CancellationToken::new();
         let cancel = CancellationToken::new();
-        let store = Arc::new(ContextStore::default());
+        let stores = Arc::new(stores);
+        spawn_flusher(stores.clone(), cancel.clone());
         let mut tasks = JoinSet::new();
         for ((cfg, node), rx) in built.into_iter().zip(receivers) {
             // Los cables hacia nodos que no están en marcha se quedan sin conectar.
@@ -318,25 +337,24 @@ impl Runtime {
                     label: cfg.label(),
                     outputs,
                     cancel: cancel.clone(),
-                    store: store.clone(),
-                    flow_id: cfg.z.clone().unwrap_or_default(),
+                    scopes: Scopes::new(&stores, &cfg.id, cfg.z.as_deref().unwrap_or_default()),
                     listeners: listeners.remove(&cfg.id).unwrap_or_default(),
                 }),
             };
             tasks.spawn(run_node(node, rx, ctx, stopping.clone()));
         }
 
-        Ok(Runtime { inputs, store, stopping, cancel, tasks })
+        Ok(Runtime { inputs, stores, stopping, cancel, tasks })
     }
 
     /// El contexto global, el mismo que ven los nodos.
     pub fn global_context(&self) -> Context {
-        self.store.scope("global".to_string())
+        self.stores.scope("global")
     }
 
     /// El contexto de flujo de una pestaña.
     pub fn flow_context(&self, flow_id: &str) -> Context {
-        self.store.scope(format!("flow:{flow_id}"))
+        self.stores.scope(format!("flow:{flow_id}"))
     }
 
     pub fn node_count(&self) -> usize {
@@ -361,6 +379,9 @@ impl Runtime {
         self.stopping.cancel();
         while self.tasks.join_next().await.is_some() {}
         self.cancel.cancel();
+        if let Err(e) = self.stores.flush() {
+            error!("no se pudo guardar el contexto: {e:#}");
+        }
     }
 }
 
@@ -370,6 +391,27 @@ impl Drop for Runtime {
         self.cancel.cancel();
         self.stopping.cancel();
     }
+}
+
+/// Guarda cada cierto tiempo los almacenes de contexto persistentes.
+fn spawn_flusher(stores: Arc<ContextStores>, cancel: CancellationToken) {
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval(FLUSH_INTERVAL);
+        ticks.tick().await;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticks.tick() => {}
+            }
+            let stores = stores.clone();
+            // Escribir un fichero bloquea: fuera de los hilos del runtime.
+            match tokio::task::spawn_blocking(move || stores.flush()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => error!("no se pudo guardar el contexto: {e:#}"),
+                Err(e) => error!("no se pudo guardar el contexto: {e}"),
+            }
+        }
+    });
 }
 
 async fn run_node(
