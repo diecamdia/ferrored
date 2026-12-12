@@ -1,12 +1,14 @@
 //! `function`: ejecuta JavaScript del usuario con QuickJS.
 //!
-//! Cada nodo tiene su propio motor, y una única tarea habla con él: ejecuta
-//! los mensajes de uno en uno y, entre mensaje y mensaje, mantiene vivos los
-//! temporizadores. Los valores cruzan la frontera Rust/JS convertidos
+//! Cada nodo tiene su propio motor. Los mensajes se ejecutan en la propia
+//! tarea del nodo, de uno en uno, sin saltar a otras tareas: cada salto entre
+//! hilos cuesta más que ejecutar una función sencilla. Entre mensaje y
+//! mensaje, una tarea aparte mantiene vivos los temporizadores. Los valores cruzan la frontera Rust/JS convertidos
 //! directamente (ver `convert`): los bytes son `Uint8Array` al otro lado.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -14,11 +16,11 @@ use async_trait::async_trait;
 use rquickjs::context::EvalOptions;
 use rquickjs::function::Async;
 use rquickjs::{
-    AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Exception,
-    Function as JsFunction, Object as JsObject, Promise, TypedArray, Value as JsValue,
+    AsyncContext, AsyncRuntime, qjs, CatchResultExt, CaughtError, Ctx, Exception,
+    Function as JsFunction, Object as JsObject, TypedArray, Value as JsValue,
 };
 use serde::Deserialize;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::Notify;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::context::Context;
@@ -64,22 +66,13 @@ struct Function {
     on_stop: Option<String>,
     outputs: usize,
     timeout: Option<Duration>,
-    /// Vías hacia la tarea del motor y hacia la de reenvío; existen tras `start`.
+    /// El motor y su buzón de salida; existen tras `start`.
     running: Option<Running>,
 }
 
 struct Running {
-    jobs: mpsc::Sender<Job>,
-    out: mpsc::UnboundedSender<Out>,
-}
-
-type Done = oneshot::Sender<Result<(), String>>;
-
-/// Encargos para la tarea del motor.
-enum Job {
-    Run { msg: Msg, done: Done },
-    /// Ejecutar el código «al parar»; después el motor no atiende nada más.
-    Stop { done: Done },
+    engine: Engine,
+    outbox: Arc<Outbox>,
 }
 
 /// Lo que sale del motor camino de los cables o de los nodos que escuchan.
@@ -89,8 +82,52 @@ enum Out {
     Error(String, Option<Msg>),
     /// `node.status(estado)`.
     Status(Variant),
-    /// Marca de «todo lo anterior ya está entregado».
-    Flush(oneshot::Sender<()>),
+}
+
+/// Lo que va saliendo del motor, a la espera de entregarse en orden.
+///
+/// Lo que sale mientras se atiende un mensaje lo entrega la propia tarea del
+/// nodo, sin esperar a que acabe la llamada. Lo que sale fuera de una llamada
+/// (un temporizador) lo entrega una tarea de reenvío, a la que solo se
+/// despierta en ese caso.
+#[derive(Default)]
+struct Outbox {
+    queue: Mutex<VecDeque<Out>>,
+    /// Hay una llamada en curso: quien la hizo entregará lo que salga.
+    busy: AtomicBool,
+    /// Avisa a la llamada en curso.
+    inline: Notify,
+    /// Avisa a la tarea de reenvío.
+    wake: Notify,
+    /// Una sola entrega a la vez, para que nada se adelante.
+    delivery: tokio::sync::Mutex<()>,
+}
+
+impl Outbox {
+    fn push(&self, item: Out) {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(item);
+        if self.busy.load(Ordering::Acquire) {
+            self.inline.notify_one();
+        } else {
+            self.wake.notify_one();
+        }
+    }
+
+    fn pop(&self) -> Option<Out> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+    }
+
+    /// Entrega todo lo pendiente, esperando si un destino está saturado.
+    async fn deliver(&self, node: &NodeContext) {
+        let _turn = self.delivery.lock().await;
+        while let Some(item) = self.pop() {
+            match item {
+                Out::Msg(port, msg) => node.send_to(port, msg).await,
+                Out::Error(text, msg) => node.error(&text, msg).await,
+                Out::Status(status) => node.status(status).await,
+            }
+        }
+    }
 }
 
 pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
@@ -99,15 +136,15 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         bail!("los módulos externos (npm) de function no están soportados");
     }
 
-    let on_message = wrap("msg, node, context, flow, global, env, RED", &c.func);
+    let on_message = wrap("msg, node, context, flow, global, env, RED", &c.func, true);
     check_syntax(&on_message).context("error de sintaxis en la función")?;
     let on_start = (!c.initialize.trim().is_empty())
-        .then(|| wrap("node, context, flow, global, env, RED", &c.initialize));
+        .then(|| wrap("node, context, flow, global, env, RED", &c.initialize, false));
     if let Some(source) = &on_start {
         check_syntax(source).context("error de sintaxis en el código de arranque")?;
     }
     let on_stop = (!c.finalize.trim().is_empty())
-        .then(|| wrap("node, context, flow, global, env, RED", &c.finalize));
+        .then(|| wrap("node, context, flow, global, env, RED", &c.finalize, false));
     if let Some(source) = &on_stop {
         check_syntax(source).context("error de sintaxis en el código de parada")?;
     }
@@ -133,8 +170,14 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
 /// El código del usuario es el cuerpo de una función asíncrona, así que puede
 /// usar `return` y `await`. Va en la misma línea que la cabecera para que los
 /// números de línea de los errores coincidan con los del editor.
-fn wrap(params: &str, code: &str) -> String {
-    format!("(async function ({params}) {{{code}\n}})")
+///
+/// Con `sync_if_possible`, si el código no menciona `await` en ningún sitio se
+/// envuelve en una función normal: se comporta igual (un `return` de una
+/// promesa se sigue esperando) y se ahorra crear y resolver promesas en cada
+/// mensaje, que en QuickJS es buena parte del coste de una función sencilla.
+fn wrap(params: &str, code: &str, sync_if_possible: bool) -> String {
+    let kind = if sync_if_possible && !code.contains("await") { "function" } else { "async function" };
+    format!("({kind} ({params}) {{{code}\n}})")
 }
 
 /// Evalúa la expresión de función sin llamarla. En modo no estricto, como
@@ -223,7 +266,7 @@ struct Setup {
     on_message: String,
     on_start: Option<String>,
     on_stop: Option<String>,
-    out: mpsc::UnboundedSender<Out>,
+    out: Arc<Outbox>,
     node: Context,
     flow: Context,
     global: Context,
@@ -253,7 +296,7 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
                 batch.push(Out::Msg(port, Msg::from_object(object)));
             }
             for item in batch {
-                let _ = out.send(item);
+                out.push(item);
             }
             Ok(())
         })?,
@@ -270,7 +313,7 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
                 } else {
                     Some(Msg::from_object(object_from_js(&ctx, message)?))
                 };
-                let _ = out.send(Out::Error(text, msg));
+                out.push(Out::Error(text, msg));
                 rquickjs::Result::Ok(())
             }
         })?,
@@ -279,7 +322,7 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
         "status",
         JsFunction::new(ctx.clone(), move |ctx: Ctx<'js>, status: JsValue<'js>| {
             let status = from_js(&ctx, status)?.unwrap_or_default();
-            let _ = out.send(Out::Status(status));
+            out.push(Out::Status(status));
             rquickjs::Result::Ok(())
         })?,
     )?;
@@ -293,6 +336,17 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
             "debug" => debug!("[{label}] {text}"),
             "trace" => trace!("[{label}] {text}"),
             _ => info!("[{label}] {text}"),
+        })?,
+    )?;
+
+    // Si hay microtareas en cola: el preludio lo pregunta para saber si puede
+    // entregar el resultado sin pasar por una promesa.
+    host.set(
+        "jobsPending",
+        JsFunction::new(ctx.clone(), |ctx: Ctx<'js>| {
+            // SAFETY: el contexto está vivo y bloqueado mientras dura la llamada,
+            // y la consulta solo lee la cola de trabajos de su runtime.
+            unsafe { qjs::JS_IsJobPending(qjs::JS_GetRuntime(ctx.as_raw().as_ptr())) }
         })?,
     )?;
 
@@ -396,7 +450,8 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     ctx.globals().set("__ferrored", api)
 }
 
-/// Llama a `__ferrored.<method>(msg)` y espera a que termine su promesa.
+/// Llama a `__ferrored.<method>(msg)` y, si devuelve una promesa, espera a
+/// que termine.
 async fn invoke<'js>(ctx: &Ctx<'js>, method: &str, msg: Option<&Msg>) -> rquickjs::Result<()> {
     let api: JsObject = ctx.globals().get("__ferrored")?;
     let function: JsFunction = api.get(method)?;
@@ -404,19 +459,21 @@ async fn invoke<'js>(ctx: &Ctx<'js>, method: &str, msg: Option<&Msg>) -> rquickj
         Some(msg) => Some(object_to_js(ctx, msg.as_object())?),
         None => None,
     };
-    let promise: Promise = function.call((arg,))?;
-    promise.into_future::<JsValue>().await?;
+    let result: JsValue = function.call((arg,))?;
+    // Si terminó en el acto, el preludio ya ha entregado el resultado: solo
+    // lo hace así cuando no quedan microtareas pendientes.
+    if let Some(promise) = result.into_promise() {
+        promise.into_future::<JsValue>().await?;
+    }
     Ok(())
 }
 
-/// El motor de un nodo. Solo lo usa la tarea que lo posee.
+/// El motor de un nodo. Solo lo usa la tarea del nodo.
 struct Engine {
     context: AsyncContext,
     runtime: AsyncRuntime,
     deadline: Deadline,
     timeout: Option<Duration>,
-    has_start_code: bool,
-    label: String,
 }
 
 impl Engine {
@@ -429,14 +486,12 @@ impl Engine {
             .await;
         let context = AsyncContext::full(&runtime).await.map_err(|e| anyhow!("{e}"))?;
 
-        let has_start_code = setup.on_start.is_some();
-        let label = setup.label.clone();
         context
             .with(move |ctx| install(&ctx, setup).catch(&ctx).map_err(describe))
             .await
             .map_err(|e| anyhow!(e))?;
 
-        Ok(Engine { context, runtime, deadline, timeout, has_start_code, label })
+        Ok(Engine { context, runtime, deadline, timeout })
     }
 
     /// Ejecuta una llamada hasta el final, respetando el tiempo máximo.
@@ -467,43 +522,35 @@ impl Engine {
             )),
         }
     }
+}
 
-    async fn run(self, mut jobs: mpsc::Receiver<Job>) {
-        if self.has_start_code
-            && let Err(e) = self.call("init", None).await
-        {
-            error!("[{}] error en el código de arranque: {e}", self.label);
-        }
-        loop {
+impl Running {
+    /// Ejecuta una llamada en el motor y entrega lo que va produciendo. No se
+    /// vuelve hasta entregarlo todo: así un destino lento frena también al nodo.
+    async fn call(&self, method: &'static str, msg: Option<Msg>, node: &NodeContext) -> Result<(), String> {
+        self.outbox.busy.store(true, Ordering::Release);
+        let call = self.engine.call(method, msg);
+        tokio::pin!(call);
+        let result = loop {
             tokio::select! {
                 biased;
-                job = jobs.recv() => match job {
-                    Some(Job::Run { msg, done }) => {
-                        let _ = done.send(self.call("run", Some(msg)).await);
-                    }
-                    Some(Job::Stop { done }) => {
-                        let _ = done.send(self.call("stop", None).await);
-                        break;
-                    }
-                    None => break,
-                },
-                // Sin mensajes que atender, avanzan los temporizadores pendientes.
-                driven = self.runtime.drive() => {
-                    if let Err(e) = driven {
-                        error!("[{}] {e}", self.label);
-                    }
-                }
+                result = &mut call => break result,
+                // `node.send` a mitad de la función sale en el acto.
+                _ = self.outbox.inline.notified() => self.outbox.deliver(node).await,
             }
-        }
+        };
+        // Se baja la marca antes de entregar: lo que salga a partir de aquí
+        // despierta a la tarea de reenvío, y lo anterior se entrega ahora.
+        self.outbox.busy.store(false, Ordering::Release);
+        self.outbox.deliver(node).await;
+        result
     }
 }
 
 #[async_trait]
 impl Node for Function {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
-        let (jobs_tx, jobs_rx) = mpsc::channel(1);
-
+        let outbox = Arc::new(Outbox::default());
         let setup = Setup {
             id: ctx.id().to_string(),
             name: ctx.name().to_string(),
@@ -512,67 +559,60 @@ impl Node for Function {
             on_message: self.on_message.clone(),
             on_start: self.on_start.clone(),
             on_stop: self.on_stop.clone(),
-            out: out_tx.clone(),
+            out: outbox.clone(),
             node: ctx.node_context(),
             flow: ctx.flow_context(),
             global: ctx.global_context(),
         };
         let engine = Engine::new(setup, self.timeout).await?;
-        ctx.spawn(engine.run(jobs_rx));
 
-        // Una sola tarea entrega a los cables, en el orden en que salió del motor.
-        let node = ctx.clone();
+        // Entre mensaje y mensaje, avanzan los temporizadores pendientes.
+        let runtime = engine.runtime.clone();
+        let label = ctx.label().to_string();
         ctx.spawn(async move {
-            while let Some(item) = out_rx.recv().await {
-                match item {
-                    Out::Msg(port, msg) => node.send_to(port, msg).await,
-                    Out::Error(text, msg) => node.error(&text, msg).await,
-                    Out::Status(status) => node.status(status).await,
-                    Out::Flush(done) => {
-                        let _ = done.send(());
-                    }
+            loop {
+                match runtime.drive().await {
+                    Ok(()) => break,
+                    Err(e) => error!("[{label}] {e}"),
                 }
             }
         });
 
-        self.running = Some(Running { jobs: jobs_tx, out: out_tx });
+        // Y lo que produzcan fuera de una llamada se entrega desde aquí.
+        let node = ctx.clone();
+        let forward = outbox.clone();
+        ctx.spawn(async move {
+            loop {
+                forward.wake.notified().await;
+                forward.deliver(&node).await;
+            }
+        });
+
+        let running = Running { engine, outbox };
+        if self.on_start.is_some()
+            && let Err(e) = running.call("init", None, ctx).await
+        {
+            error!("[{}] error en el código de arranque: {e}", ctx.label());
+        }
+        self.running = Some(running);
         Ok(())
     }
 
-    async fn on_msg(&mut self, msg: Msg, _ctx: &NodeContext) -> Result<()> {
-        let stopped = || anyhow!("el motor de JavaScript está parado");
-        let running = self.running.as_ref().ok_or_else(stopped)?;
-
-        let (done_tx, done_rx) = oneshot::channel();
-        running
-            .jobs
-            .send(Job::Run { msg, done: done_tx })
-            .await
-            .map_err(|_| stopped())?;
-        let result = done_rx.await.map_err(|_| stopped())?;
-
-        // No se acepta el siguiente mensaje hasta entregar lo que produjo este:
-        // así un destino lento frena también a los nodos function.
-        let (flushed_tx, flushed_rx) = oneshot::channel();
-        if running.out.send(Out::Flush(flushed_tx)).is_ok() {
-            let _ = flushed_rx.await;
-        }
-
-        result.map_err(|message| anyhow!(message))
+    async fn on_msg(&mut self, msg: Msg, ctx: &NodeContext) -> Result<()> {
+        let running = self
+            .running
+            .as_ref()
+            .ok_or_else(|| anyhow!("el motor de JavaScript está parado"))?;
+        running.call("run", Some(msg), ctx).await.map_err(|message| anyhow!(message))
     }
 
-    async fn stop(&mut self, _ctx: &NodeContext) -> Result<()> {
+    async fn stop(&mut self, ctx: &NodeContext) -> Result<()> {
         let (Some(running), Some(_)) = (&self.running, &self.on_stop) else {
             return Ok(());
         };
-        // Se pone a la cola: si el motor aún está con un mensaje, lo termina antes.
-        let (done_tx, done_rx) = oneshot::channel();
-        if running.jobs.send(Job::Stop { done: done_tx }).await.is_err() {
-            bail!("el motor de JavaScript ya estaba parado");
-        }
-        match done_rx.await {
-            Ok(result) => result.map_err(|message| anyhow!("en el código de parada: {message}")),
-            Err(_) => bail!("el motor de JavaScript se paró antes de terminar"),
-        }
+        running
+            .call("stop", None, ctx)
+            .await
+            .map_err(|message| anyhow!("en el código de parada: {message}"))
     }
 }

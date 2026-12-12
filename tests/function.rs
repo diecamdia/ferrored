@@ -260,3 +260,43 @@ async fn invalid_code_fails_the_deploy() {
     assert!(stop.contains("código de parada"), "{stop}");
     assert!(error("return msg;", json!({"libs": [{"var": "os", "module": "os"}]})).contains("npm"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn synchronous_code_keeps_node_red_ordering() {
+    // Sin `await`, el código se ejecuta como función normal; el resultado debe
+    // seguir saliendo como en Node-RED: detrás de las microtareas que dejó en
+    // cola, y esperando a la promesa si es eso lo que devuelve.
+    let (rt, mut rx) = deploy(function_flow(
+        "switch (msg.payload) {
+             case 'microtarea':
+                 Promise.resolve().then(() => node.send({payload: 'antes'}));
+                 return {payload: 'después'};
+             case 'promesa':
+                 return new Promise((resolve) => setTimeout(() => resolve({payload: 'tarde'}), 100));
+             case 'error tras microtarea':
+                 Promise.resolve().then(() => node.send({payload: 'también antes'}));
+                 throw new Error('falla');
+             default:
+                 node.send({payload: 'enviado'});
+                 return msg;
+         }",
+        json!({}),
+    ));
+
+    rt.send("fn", Msg::with_payload("microtarea")).await.unwrap();
+    assert_eq!(payload(&next(&mut rx).await.1), variant!("antes"));
+    assert_eq!(payload(&next(&mut rx).await.1), variant!("después"));
+
+    let started = Instant::now();
+    rt.send("fn", Msg::with_payload("promesa")).await.unwrap();
+    assert_eq!(payload(&next(&mut rx).await.1), variant!("tarde"));
+    assert_eq!(started.elapsed(), Duration::from_millis(100));
+
+    rt.send("fn", Msg::with_payload("error tras microtarea")).await.unwrap();
+    assert_eq!(payload(&next(&mut rx).await.1), variant!("también antes"));
+
+    rt.send("fn", Msg::with_payload("normal")).await.unwrap();
+    assert_eq!(payload(&next(&mut rx).await.1), variant!("enviado"));
+    assert_eq!(payload(&next(&mut rx).await.1), variant!("normal"));
+    assert_quiet(&mut rx).await;
+}
