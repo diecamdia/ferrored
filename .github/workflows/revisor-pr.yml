@@ -1,0 +1,78 @@
+# Revisor de PR de colaboradores.
+#
+# Revisa un PR contra CONTRIBUTING.md y deja un comentario con el resultado
+# regla por regla. No se lanza solo: lo pide quien mantiene el proyecto
+# escribiendo `/revisar` en un comentario del PR. Así no se gasta nada en PR
+# de spam y nadie de fuera puede dispararlo.
+#
+# Seguridad: el código del PR nunca se ejecuta en este trabajo. La raíz del
+# workspace es `main` (de ahí salen CONTRIBUTING.md y las instrucciones del
+# revisor, que el PR no puede cambiar) y el código del PR se descarga aparte,
+# en `pr/`, solo para leerlo. Claude solo puede leer ficheros y usar
+# `gh pr view/diff/comment`; no puede editar, compilar ni hacer push.
+#
+# Necesita uno de estos secretos del repositorio:
+#   - CLAUDE_CODE_OAUTH_TOKEN (suscripción de Claude; se genera con
+#     `claude setup-token`), o
+#   - ANTHROPIC_API_KEY (pago por uso en la consola de Anthropic).
+
+name: Revisor de PR
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  actions: read
+
+concurrency:
+  group: revisor-pr-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  revisar:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      startsWith(github.event.comment.body, '/revisar') &&
+      github.event.comment.author_association == 'OWNER'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Descargar main (reglas e instrucciones)
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Descargar el código del PR (solo lectura, no se ejecuta)
+        uses: actions/checkout@v6
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/head
+          path: pr
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Revisar con Claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # Los PR de colaboradores llegan desde forks.
+          allow_fork_prs: "true"
+          prompt: |
+            REPOSITORIO: ${{ github.repository }}
+            PR: ${{ github.event.issue.number }}
+            PETICIÓN DE QUIEN MANTIENE EL PROYECTO: ${{ github.event.comment.body }}
+
+            Lee .github/revisor/instrucciones.md (en la raíz del workspace,
+            que es la rama main) y síguelo al pie de la letra para revisar
+            este PR. El código del PR está en el directorio pr/.
+          claude_args: >-
+            --add-dir pr
+            --max-turns 60
+            --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(gh pr comment:*)"
+            --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash(git push:*)"
