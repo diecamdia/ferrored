@@ -1,0 +1,72 @@
+[
+    {
+        "id": "f1a0c0de00000002",
+        "type": "tab",
+        "label": "Nodo function",
+        "disabled": false,
+        "info": "Ejemplo del nodo function: contexto, varias salidas y temporizadores."
+    },
+    {
+        "id": "b1b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000002",
+        "name": "cada segundo",
+        "props": [{ "p": "payload" }],
+        "repeat": "1",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.2",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 100,
+        "wires": [["b1b2c3d400000002"]]
+    },
+    {
+        "id": "b1b2c3d400000002",
+        "type": "function",
+        "z": "f1a0c0de00000002",
+        "name": "contar y repartir",
+        "func": "// Cuenta los mensajes: los pares salen por la salida 1 y los impares por la 2.\nconst n = context.get(\"n\") + 1;\ncontext.set(\"n\", n);\nmsg.payload = { n, cuadrado: n * n };\n\nif (n % 3 === 0) {\n    // Cada tres, además, un eco medio segundo más tarde.\n    setTimeout(() => node.send([null, { payload: `eco de ${n}` }]), 500);\n}\n\nreturn n % 2 === 0 ? [msg, null] : [null, msg];",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "context.set(\"n\", 0);\nnode.log(\"contador a cero\");",
+        "finalize": "",
+        "libs": [],
+        "x": 350,
+        "y": 100,
+        "wires": [["b1b2c3d400000003"], ["b1b2c3d400000004"]]
+    },
+    {
+        "id": "b1b2c3d400000003",
+        "type": "debug",
+        "z": "f1a0c0de00000002",
+        "name": "pares",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 570,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "b1b2c3d400000004",
+        "type": "debug",
+        "z": "f1a0c0de00000002",
+        "name": "impares",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 580,
+        "y": 140,
+        "wires": []
+    }
+]

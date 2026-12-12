@@ -1,0 +1,111 @@
+[
+    {
+        "id": "f1a0c0de00000001",
+        "type": "tab",
+        "label": "Hola ferrored",
+        "disabled": false,
+        "info": "Flujo de ejemplo: se puede importar tal cual en el editor de Node-RED."
+    },
+    {
+        "id": "a1b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000001",
+        "name": "5 cada 3 s",
+        "props": [{ "p": "payload" }, { "p": "topic", "vt": "str" }],
+        "repeat": "3",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "numeros",
+        "payload": "5",
+        "payloadType": "num",
+        "x": 140,
+        "y": 80,
+        "wires": [["a1b2c3d400000003"]]
+    },
+    {
+        "id": "a1b2c3d400000002",
+        "type": "inject",
+        "z": "f1a0c0de00000001",
+        "name": "42 cada 5 s",
+        "props": [{ "p": "payload" }, { "p": "topic", "vt": "str" }],
+        "repeat": "5",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1",
+        "topic": "numeros",
+        "payload": "42",
+        "payloadType": "num",
+        "x": 140,
+        "y": 140,
+        "wires": [["a1b2c3d400000003"]]
+    },
+    {
+        "id": "a1b2c3d400000003",
+        "type": "switch",
+        "z": "f1a0c0de00000001",
+        "name": "¿mayor que 10?",
+        "property": "payload",
+        "propertyType": "msg",
+        "rules": [{ "t": "gt", "v": "10", "vt": "num" }, { "t": "else" }],
+        "checkall": "true",
+        "repair": false,
+        "outputs": 2,
+        "x": 350,
+        "y": 110,
+        "wires": [["a1b2c3d400000004"], ["a1b2c3d400000005"]]
+    },
+    {
+        "id": "a1b2c3d400000004",
+        "type": "change",
+        "z": "f1a0c0de00000001",
+        "name": "etiquetar grande",
+        "rules": [
+            { "t": "move", "p": "payload", "pt": "msg", "to": "valor", "tot": "msg" },
+            { "t": "set", "p": "payload", "pt": "msg", "to": "grande", "tot": "str" }
+        ],
+        "x": 570,
+        "y": 80,
+        "wires": [["a1b2c3d400000006"]]
+    },
+    {
+        "id": "a1b2c3d400000005",
+        "type": "change",
+        "z": "f1a0c0de00000001",
+        "name": "etiquetar pequeño",
+        "rules": [
+            { "t": "move", "p": "payload", "pt": "msg", "to": "valor", "tot": "msg" },
+            { "t": "set", "p": "payload", "pt": "msg", "to": "pequeño", "tot": "str" }
+        ],
+        "x": 570,
+        "y": 140,
+        "wires": [["a1b2c3d400000007"]]
+    },
+    {
+        "id": "a1b2c3d400000006",
+        "type": "delay",
+        "z": "f1a0c0de00000001",
+        "name": "esperar 1 s",
+        "pauseType": "delay",
+        "timeout": "1",
+        "timeoutUnits": "seconds",
+        "x": 770,
+        "y": 80,
+        "wires": [["a1b2c3d400000007"]]
+    },
+    {
+        "id": "a1b2c3d400000007",
+        "type": "debug",
+        "z": "f1a0c0de00000001",
+        "name": "salida",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 950,
+        "y": 110,
+        "wires": []
+    }
+]

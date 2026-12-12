@@ -1,0 +1,23 @@
+//! ferrored: un runtime al estilo Node-RED escrito en Rust.
+//!
+//! Lee un `flows.json` exportado desde el editor de Node-RED y lo ejecuta:
+//! cada nodo es una tarea de tokio y cada cable, un canal.
+
+pub mod context;
+pub mod flow;
+pub mod lenient;
+mod listeners;
+pub mod msg;
+pub mod nodes;
+pub mod runtime;
+pub mod value;
+pub mod variant;
+
+pub use flow::{Flow, NodeConfig};
+pub use msg::Msg;
+pub use runtime::{Node, NodeContext, Registry, Runtime};
+pub use variant::{Bytes, Object, Variant};
+
+// Para la macro `variant!`.
+#[doc(hidden)]
+pub use serde_json as __serde_json;

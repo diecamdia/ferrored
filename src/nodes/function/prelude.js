@@ -1,0 +1,213 @@
+// Entorno que ve el código de un nodo `function`. Se evalúa una vez por nodo:
+// recibe las funciones nativas (`host`), los datos del nodo y el código del
+// usuario ya compilado, y devuelve lo que el lado Rust invoca (`run`, `init`
+// y `stop`).
+(function (host, info, onMessage, onStart, onStop) {
+  "use strict";
+
+  const hex = (bytes) => {
+    const shown = Array.from(bytes.subarray(0, 50), (byte) => byte.toString(16).padStart(2, "0"));
+    const more = bytes.length > 50 ? ` … ${bytes.length - 50} bytes más` : "";
+    return `<Buffer${shown.map((pair) => " " + pair).join("")}${more}>`;
+  };
+  const show = (value) => {
+    if (typeof value === "string") return value;
+    if (value instanceof Error) return String(value);
+    if (value instanceof Uint8Array) return hex(value);
+    try {
+      const json = JSON.stringify(value, (_key, item) => (item instanceof Uint8Array ? hex(item) : item));
+      return json === undefined ? String(value) : json;
+    } catch {
+      return String(value);
+    }
+  };
+
+  const say = (level) => (...args) => host.log(level, args.map(show).join(" "));
+  globalThis.console = {
+    log: say("info"),
+    info: say("info"),
+    warn: say("warn"),
+    error: say("error"),
+    debug: say("debug"),
+    trace: say("trace"),
+  };
+
+  // Temporizadores: `host.sleep` es la única primitiva nativa; el resto es JS.
+  // Un error dentro de un temporizador no tiene a quién volver: se registra.
+  const timers = new Set();
+  let lastTimer = 0;
+  const fire = (callback, args) => {
+    try {
+      const result = callback(...args);
+      if (result && typeof result.then === "function") {
+        result.then(undefined, (e) => host.error(show(e), null));
+      }
+    } catch (e) {
+      host.error(show(e), null);
+    }
+  };
+  const callable = (callback) => {
+    if (typeof callback !== "function") {
+      throw new TypeError("el temporizador necesita una función");
+    }
+  };
+  globalThis.setTimeout = (callback, ms, ...args) => {
+    callable(callback);
+    const id = ++lastTimer;
+    timers.add(id);
+    host.sleep(Number(ms) || 0).then(() => {
+      if (timers.delete(id)) fire(callback, args);
+    });
+    return id;
+  };
+  globalThis.setInterval = (callback, ms, ...args) => {
+    callable(callback);
+    const id = ++lastTimer;
+    const every = Math.max(Number(ms) || 0, 1);
+    timers.add(id);
+    (async () => {
+      for (;;) {
+        await host.sleep(every);
+        if (!timers.has(id)) return;
+        fire(callback, args);
+      }
+    })();
+    return id;
+  };
+  globalThis.clearTimeout = globalThis.clearInterval = (id) => {
+    timers.delete(id);
+  };
+
+  // Texto <-> bytes, solo en UTF-8.
+  globalThis.TextEncoder = class TextEncoder {
+    get encoding() {
+      return "utf-8";
+    }
+    encode(text = "") {
+      return host.utf8Encode(String(text));
+    }
+  };
+  globalThis.TextDecoder = class TextDecoder {
+    constructor(label = "utf-8") {
+      if (!/^utf-?8$/i.test(String(label))) {
+        throw new RangeError(`codificación no soportada: ${label}`);
+      }
+    }
+    get encoding() {
+      return "utf-8";
+    }
+    decode(data) {
+      return data === undefined ? "" : host.utf8Decode(data);
+    }
+  };
+
+  // Contexto: se leen y se guardan copias de los valores.
+  const store = (scope) => ({
+    get(key) {
+      if (arguments.length !== 1 || typeof key !== "string") {
+        throw new Error("solo se admite get(clave), con la clave como texto");
+      }
+      return host.ctxGet(scope, key);
+    },
+    set(key, value) {
+      if (arguments.length !== 2 || typeof key !== "string") {
+        throw new Error("solo se admite set(clave, valor), con la clave como texto");
+      }
+      // Guardar `undefined` borra la clave.
+      host.ctxSet(scope, key, value);
+    },
+    keys() {
+      return host.ctxKeys(scope);
+    },
+  });
+  const flow = store("flow");
+  const global = store("global");
+  const context = Object.assign(store("node"), { flow, global });
+
+  const env = {
+    get(name) {
+      const value = host.env(String(name));
+      return value === null ? undefined : value;
+    },
+  };
+
+  const RED = {
+    util: {
+      cloneMessage: (message) => host.clone(message),
+    },
+  };
+
+  // `salida` es lo que admite Node-RED: un mensaje, o un array con una
+  // posición por puerto, donde cada posición es un mensaje, varios o nada.
+  const emit = (output, msgid) => {
+    if (output === null || output === undefined) return;
+    const slots = Array.isArray(output) ? output : [output];
+    const ports = [];
+    const messages = [];
+    slots.forEach((slot, port) => {
+      if (slot === null || slot === undefined) return;
+      for (const message of Array.isArray(slot) ? slot : [slot]) {
+        if (message === null || message === undefined) continue;
+        if (typeof message !== "object" || Array.isArray(message)) {
+          throw new TypeError(
+            `la función ha intentado enviar un mensaje de tipo ${Array.isArray(message) ? "array" : typeof message}`,
+          );
+        }
+        // Como en Node-RED, un mensaje nuevo hereda el id del que lo provocó.
+        if (!message._msgid && msgid) message._msgid = msgid;
+        ports.push(port);
+        messages.push(message);
+      }
+    });
+    if (messages.length > 0) host.send(ports, messages);
+  };
+
+  const base = {
+    id: info.id,
+    name: info.name,
+    outputCount: info.outputs,
+    log: (message) => host.log("info", show(message)),
+    warn: (message) => host.log("warn", show(message)),
+    // Con mensaje, el error llega a los nodos `catch`; sin él, solo al log.
+    error: (error, message) =>
+      host.error(show(error), message === undefined ? null : message),
+    debug: (message) => host.log("debug", show(message)),
+    trace: (message) => host.log("trace", show(message)),
+    status: (status) =>
+      host.status(typeof status === "object" && status !== null ? status : { text: String(status) }),
+    // El mensaje se da por completado cuando la función termina.
+    done() {},
+  };
+
+  const asError = (thrown) => (thrown instanceof Error ? thrown : new Error(show(thrown)));
+
+  return {
+    async run(msg) {
+      const msgid = msg._msgid;
+      const node = { ...base, send: (output) => emit(output, msgid) };
+      try {
+        emit(await onMessage(msg, node, context, flow, global, env, RED), msgid);
+      } catch (thrown) {
+        throw asError(thrown);
+      }
+    },
+    async init() {
+      const node = { ...base, send: (output) => emit(output, undefined) };
+      try {
+        await onStart(node, context, flow, global, env, RED);
+      } catch (thrown) {
+        throw asError(thrown);
+      }
+    },
+    async stop() {
+      const node = { ...base, send: (output) => emit(output, undefined) };
+      try {
+        await onStop(node, context, flow, global, env, RED);
+      } catch (thrown) {
+        throw asError(thrown);
+      } finally {
+        timers.clear();
+      }
+    },
+  };
+})

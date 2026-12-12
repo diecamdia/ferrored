@@ -1,0 +1,424 @@
+//! El motor: una tarea de tokio por nodo y un canal acotado por entrada.
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow};
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, warn};
+
+use crate::context::{Context, ContextStore};
+use crate::flow::{Flow, NodeConfig};
+use crate::listeners::{self, Listeners};
+use crate::msg::Msg;
+use crate::value::to_js_string;
+use crate::variant::{Object, Variant};
+use crate::variant;
+
+/// Mensajes que puede acumular la entrada de un nodo antes de frenar a quien
+/// le envía. Ojo: con canales acotados, un bucle en el flujo que multiplique
+/// mensajes puede bloquearse; Node-RED, en cambio, encola sin límite.
+const CHANNEL_CAPACITY: usize = 256;
+
+/// Tiempo que se le da a cada nodo para terminar su parada.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Veces que un mismo mensaje puede fallar en un mismo nodo y volver a él a
+/// través de un `catch` antes de cortar el bucle.
+const MAX_CATCHES: u64 = 10;
+
+/// Lo que implementa cada tipo de nodo.
+#[async_trait]
+pub trait Node: Send + 'static {
+    /// Se llama una vez al desplegar, antes de recibir ningún mensaje. Aquí se
+    /// lanzan temporizadores o tareas propias con [`NodeContext::spawn`].
+    async fn start(&mut self, _ctx: &NodeContext) -> Result<()> {
+        Ok(())
+    }
+
+    /// Se llama con cada mensaje que entra, de uno en uno y en orden. Un error
+    /// descarta el mensaje y llega a los nodos `catch` que escuchen a este.
+    async fn on_msg(&mut self, msg: Msg, ctx: &NodeContext) -> Result<()>;
+
+    /// Se llama una vez al parar el runtime, cuando el nodo ya no recibe
+    /// mensajes. Sus tareas auxiliares siguen vivas hasta que termina.
+    async fn stop(&mut self, _ctx: &NodeContext) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Lo que un nodo necesita del runtime: su identidad y sus salidas.
+#[derive(Clone)]
+pub struct NodeContext {
+    inner: Arc<ContextInner>,
+}
+
+struct ContextInner {
+    id: String,
+    kind: String,
+    name: String,
+    label: String,
+    /// Por cada puerto de salida, las entradas de los nodos conectados.
+    outputs: Vec<Vec<mpsc::Sender<Msg>>>,
+    cancel: CancellationToken,
+    store: Arc<ContextStore>,
+    /// Pestaña a la que pertenece el nodo: delimita su contexto de flujo.
+    flow_id: String,
+    /// Los `catch`, `status` y `complete` que escuchan a este nodo.
+    listeners: Listeners,
+}
+
+impl NodeContext {
+    pub fn id(&self) -> &str {
+        &self.inner.id
+    }
+
+    /// Nombre que se le dio al nodo en el editor; vacío si no tiene.
+    pub fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// Nombre del nodo o, si no tiene, `tipo:id`.
+    pub fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    /// Datos privados del nodo, que sobreviven de un mensaje a otro.
+    pub fn node_context(&self) -> Context {
+        self.inner.store.scope(format!("node:{}", self.inner.id))
+    }
+
+    /// Datos compartidos por los nodos de la misma pestaña.
+    pub fn flow_context(&self) -> Context {
+        self.inner.store.scope(format!("flow:{}", self.inner.flow_id))
+    }
+
+    /// Datos compartidos por todos los nodos.
+    pub fn global_context(&self) -> Context {
+        self.inner.store.scope("global".to_string())
+    }
+
+    /// Envía por el primer puerto de salida.
+    pub async fn send(&self, msg: Msg) {
+        self.send_to(0, msg).await;
+    }
+
+    /// Envía por un puerto a todos los nodos conectados a él. Cada destino
+    /// recibe su propia copia; si el destino está saturado, espera.
+    pub async fn send_to(&self, port: usize, msg: Msg) {
+        let Some((last, rest)) = self.inner.outputs.get(port).and_then(|t| t.split_last()) else {
+            return;
+        };
+        for tx in rest {
+            let _ = tx.send(msg.clone()).await;
+        }
+        let _ = last.send(msg).await;
+    }
+
+    /// Informa de un error, como `node.error()` en Node-RED. Si se indica el
+    /// mensaje que lo provocó, lo reciben los `catch` que escuchan a este nodo;
+    /// si no hay mensaje o nadie lo recoge, queda en el log.
+    pub async fn error(&self, text: &str, msg: Option<Msg>) {
+        let caught = match msg {
+            Some(msg) => self.send_to_catchers(text, msg).await,
+            None => false,
+        };
+        if !caught {
+            error!("[{}] {text}", self.label());
+        }
+    }
+
+    async fn send_to_catchers(&self, text: &str, mut msg: Msg) -> bool {
+        let catchers = &self.inner.listeners.catch;
+        if catchers.is_empty() {
+            return false;
+        }
+
+        let mut count = 1;
+        if let Some(source) = msg.get("error.source")
+            && source.get("id").and_then(Variant::as_str) == Some(self.id())
+        {
+            count = source.get("count").and_then(Variant::as_u64).unwrap_or(0) + 1;
+            if count >= MAX_CATCHES {
+                warn!("[{}] el mensaje ha superado el máximo de capturas", self.label());
+                return false;
+            }
+        }
+
+        // Un error anterior que viajara en el mensaje se conserva en `_error`.
+        let previous = msg.remove("error");
+        let error = variant!({
+            "message": text,
+            "source": {"id": self.id(), "type": self.inner.kind, "name": self.name(), "count": count},
+        });
+        if let Some(previous) = previous {
+            let _ = msg.set("_error", previous);
+        }
+        let _ = msg.set("error", error);
+
+        let mut caught = false;
+        for catcher in catchers {
+            if catcher.uncaught && caught {
+                continue;
+            }
+            let _ = catcher.tx.send(msg.clone()).await;
+            caught = true;
+        }
+        caught
+    }
+
+    /// Publica el estado del nodo, como `node.status()` en Node-RED: un objeto
+    /// `{fill, shape, text}`, o un valor suelto que hace de texto. Lo reciben
+    /// los nodos `status` que escuchan a este.
+    pub async fn status(&self, status: impl Into<Variant>) {
+        let targets = &self.inner.listeners.status;
+        if targets.is_empty() {
+            return;
+        }
+        let mut status = match status.into() {
+            Variant::Object(map) => map,
+            Variant::Null => Object::new(),
+            other => Object::from_iter([("text".to_string(), other)]),
+        };
+        if let Some(text) = status.get_mut("text")
+            && !text.is_string()
+        {
+            *text = Variant::String(to_js_string(text));
+        }
+        status.insert(
+            "source".to_string(),
+            variant!({"id": self.id(), "type": self.inner.kind, "name": self.name()}),
+        );
+        let msg = Msg::from_object(Object::from_iter([("status".to_string(), Variant::Object(status))]));
+        for target in targets {
+            let _ = target.send(msg.clone()).await;
+        }
+    }
+
+    /// Hay alguien a quien entregar después el mensaje que entra.
+    fn keeps_input(&self) -> bool {
+        let listeners = &self.inner.listeners;
+        !listeners.catch.is_empty() || !listeners.complete.is_empty()
+    }
+
+    async fn completed(&self, msg: Msg) {
+        for target in &self.inner.listeners.complete {
+            let _ = target.send(msg.clone()).await;
+        }
+    }
+
+    /// Lanza una tarea auxiliar del nodo, que se cancela al parar el runtime.
+    pub fn spawn<F>(&self, fut: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let cancel = self.inner.cancel.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => {}
+                _ = fut => {}
+            }
+        });
+    }
+}
+
+type Factory = Box<dyn Fn(&NodeConfig) -> Result<Box<dyn Node>> + Send + Sync>;
+
+/// Catálogo de tipos de nodo: asocia el `type` de flows.json con su constructor.
+#[derive(Default)]
+pub struct Registry {
+    factories: HashMap<String, Factory>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_builtins() -> Self {
+        let mut registry = Self::new();
+        crate::nodes::register_builtins(&mut registry);
+        registry
+    }
+
+    /// El constructor valida la configuración: si falla, falla el despliegue.
+    pub fn register<F>(&mut self, kind: &str, factory: F)
+    where
+        F: Fn(&NodeConfig) -> Result<Box<dyn Node>> + Send + Sync + 'static,
+    {
+        self.factories.insert(kind.to_string(), Box::new(factory));
+    }
+}
+
+/// Un flujo desplegado y en marcha.
+pub struct Runtime {
+    inputs: HashMap<String, mpsc::Sender<Msg>>,
+    store: Arc<ContextStore>,
+    /// Primera fase de la parada: los nodos dejan de recibir y hacen su `stop`.
+    stopping: CancellationToken,
+    /// Segunda fase, o parada en seco: se cortan las tareas auxiliares.
+    cancel: CancellationToken,
+    tasks: JoinSet<()>,
+}
+
+impl Runtime {
+    /// Construye los nodos, los cablea y los arranca. Debe llamarse dentro de
+    /// un runtime de tokio. Los tipos de nodo desconocidos se ignoran con un
+    /// aviso; una configuración inválida en un nodo conocido es un error.
+    pub fn start(flow: &Flow, registry: &Registry) -> Result<Self> {
+        let mut built = Vec::new();
+        let mut unknown: BTreeMap<&str, usize> = BTreeMap::new();
+        for cfg in flow.runnable() {
+            match registry.factories.get(&cfg.kind) {
+                Some(factory) => {
+                    let node = factory(cfg)
+                        .with_context(|| format!("nodo «{}» (id {})", cfg.label(), cfg.id))?;
+                    built.push((cfg, node));
+                }
+                None => *unknown.entry(&cfg.kind).or_default() += 1,
+            }
+        }
+        for (kind, count) in unknown {
+            warn!("tipo de nodo no soportado «{kind}»: {count} nodo(s) ignorado(s)");
+        }
+
+        // Primero todas las entradas, para poder cablear en cualquier orden.
+        let mut inputs = HashMap::new();
+        let mut receivers = Vec::new();
+        for (cfg, _) in &built {
+            let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
+            inputs.insert(cfg.id.clone(), tx);
+            receivers.push(rx);
+        }
+
+        let running: Vec<&NodeConfig> = built.iter().map(|(cfg, _)| *cfg).collect();
+        let mut listeners = listeners::resolve(flow, &running, &inputs)?;
+
+        let stopping = CancellationToken::new();
+        let cancel = CancellationToken::new();
+        let store = Arc::new(ContextStore::default());
+        let mut tasks = JoinSet::new();
+        for ((cfg, node), rx) in built.into_iter().zip(receivers) {
+            // Los cables hacia nodos que no están en marcha se quedan sin conectar.
+            let outputs = cfg
+                .wires
+                .iter()
+                .map(|port| port.iter().filter_map(|id| inputs.get(id).cloned()).collect())
+                .collect();
+            let ctx = NodeContext {
+                inner: Arc::new(ContextInner {
+                    id: cfg.id.clone(),
+                    kind: cfg.kind.clone(),
+                    name: cfg.name.clone(),
+                    label: cfg.label(),
+                    outputs,
+                    cancel: cancel.clone(),
+                    store: store.clone(),
+                    flow_id: cfg.z.clone().unwrap_or_default(),
+                    listeners: listeners.remove(&cfg.id).unwrap_or_default(),
+                }),
+            };
+            tasks.spawn(run_node(node, rx, ctx, stopping.clone()));
+        }
+
+        Ok(Runtime { inputs, store, stopping, cancel, tasks })
+    }
+
+    /// El contexto global, el mismo que ven los nodos.
+    pub fn global_context(&self) -> Context {
+        self.store.scope("global".to_string())
+    }
+
+    /// El contexto de flujo de una pestaña.
+    pub fn flow_context(&self, flow_id: &str) -> Context {
+        self.store.scope(format!("flow:{flow_id}"))
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.inputs.len()
+    }
+
+    /// Entrega un mensaje directamente a la entrada de un nodo, como si
+    /// llegara por un cable. En un `inject` equivale a pulsar su botón.
+    pub async fn send(&self, node_id: &str, msg: Msg) -> Result<()> {
+        let tx = self
+            .inputs
+            .get(node_id)
+            .ok_or_else(|| anyhow!("no hay ningún nodo en marcha con id «{node_id}»"))?;
+        tx.send(msg)
+            .await
+            .map_err(|_| anyhow!("el nodo «{node_id}» ya no está en marcha"))
+    }
+
+    /// Parada ordenada: los nodos dejan de recibir mensajes, cada uno ejecuta
+    /// su `stop` y, cuando han terminado todos, se cortan sus tareas auxiliares.
+    pub async fn shutdown(mut self) {
+        self.stopping.cancel();
+        while self.tasks.join_next().await.is_some() {}
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for Runtime {
+    /// Soltar el runtime sin `shutdown` lo para en seco, sin llamar a `stop`.
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.stopping.cancel();
+    }
+}
+
+async fn run_node(
+    mut node: Box<dyn Node>,
+    mut rx: mpsc::Receiver<Msg>,
+    ctx: NodeContext,
+    stopping: CancellationToken,
+) {
+    if let Err(e) = node.start(&ctx).await {
+        error!("[{}] no pudo arrancar: {e:#}", ctx.label());
+        return;
+    }
+    loop {
+        let msg = tokio::select! {
+            _ = stopping.cancelled() => break,
+            received = rx.recv() => match received {
+                Some(msg) => msg,
+                None => break,
+            },
+        };
+        // Solo se guarda copia de la entrada si alguien la va a querer después.
+        let input = ctx.keeps_input().then(|| msg.clone());
+        let handle = async {
+            match node.on_msg(msg, &ctx).await {
+                Ok(()) => {
+                    if let Some(input) = input {
+                        ctx.completed(input).await;
+                    }
+                }
+                Err(e) => ctx.error(&format!("{e:#}"), input).await,
+            }
+        };
+        // La parada también corta un envío bloqueado por un destino saturado.
+        tokio::select! {
+            _ = stopping.cancelled() => break,
+            _ = handle => {}
+        }
+    }
+
+    if ctx.inner.cancel.is_cancelled() {
+        return;
+    }
+    match tokio::time::timeout(STOP_TIMEOUT, node.stop(&ctx)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => error!("[{}] error al parar: {e:#}", ctx.label()),
+        Err(_) => warn!(
+            "[{}] no terminó de parar en {} s",
+            ctx.label(),
+            STOP_TIMEOUT.as_secs()
+        ),
+    }
+}

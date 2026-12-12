@@ -1,0 +1,199 @@
+# ferrored
+
+Un runtime al estilo [Node-RED](https://nodered.org) escrito en Rust. Proyecto
+experimental: lee un `flows.json` exportado desde el editor de Node-RED y lo
+ejecuta, sin Node.js.
+
+De momento no hay editor propio: los flujos se dibujan en Node-RED, se exportan
+(menú → Exportar → JSON) y se ejecutan aquí.
+
+## Uso
+
+```sh
+cargo run -- examples/hola.json      # inject, switch, change, delay, debug
+cargo run -- examples/funcion.json   # nodo function
+cargo run -- examples/errores.json   # catch, status y código «al parar»
+cargo run -- examples/binario.json   # datos binarios (buffers)
+```
+
+La salida de los nodos `debug` va a stdout y los avisos del runtime, a stderr.
+Ctrl-C para parar.
+
+```sh
+cargo test
+```
+
+## Nodos soportados
+
+| Nodo       | Soportado                                                                 | Pendiente                                   |
+|------------|---------------------------------------------------------------------------|---------------------------------------------|
+| `inject`   | una vez al arrancar, repetición por intervalo, propiedades extra           | cron, contexto `flow`/`global`, JSONata     |
+| `debug`    | mensaje completo o una propiedad, activo/inactivo                          | JSONata, estado en el editor                |
+| `change`   | fijar, buscar y reemplazar (texto o regex), borrar, mover                  | contexto `flow`/`global`, JSONata           |
+| `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
+| `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
+| `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
+| `catch`    | toda la pestaña, nodos elegidos, mismo grupo, «solo no capturados»         |                                             |
+| `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
+| `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
+| `junction` | completo                                                                   |                                             |
+
+Tipos de valor admitidos: `str`, `num`, `bool`, `json`, `bin`, `date`, `msg`, `env`.
+
+Lo que no está soportado se detecta al desplegar, no a medias:
+
+- Un **tipo de nodo desconocido** se ignora con un aviso y el resto del flujo arranca.
+- Una **opción no soportada en un nodo conocido** aborta el despliegue con un
+  error que dice qué nodo y qué regla.
+
+## El nodo function
+
+El código se ejecuta con [QuickJS](https://github.com/quickjs-ng/quickjs) a
+través de `rquickjs`: JavaScript moderno, con `async`/`await`, pero sin
+las API de Node.js. Cada nodo tiene su propio motor, aislado de los demás.
+
+Disponible dentro de la función:
+
+| | |
+|---|---|
+| `msg`, `return` | devolver un mensaje, `null`, o un array con una posición por salida (cada una un mensaje, varios o `null`) |
+| `node.send(...)` | igual que `return`, también después de un `await` o desde un temporizador |
+| `node.log/warn/debug/trace`, `console.*` | van al log del runtime (stderr) |
+| `node.error(error, msg)` | con `msg`, lo reciben los nodos `catch`; sin él, va al log |
+| `node.status(...)` | lo reciben los nodos `status` |
+| `node.id`, `node.name`, `node.outputCount` | |
+| `context`, `flow`, `global` | `get(clave)`, `set(clave, valor)`, `keys()`; la clave admite rutas (`a.b[0]`) |
+| `env.get(nombre)` | variables de entorno del proceso |
+| `setTimeout`, `setInterval` y sus `clear…` | siguen vivos entre mensaje y mensaje |
+| `RED.util.cloneMessage` | |
+| `TextEncoder`, `TextDecoder` | solo UTF-8: para pasar de texto a bytes y al revés |
+| Pestaña «Al iniciar» | se ejecuta antes del primer mensaje |
+| Pestaña «Al parar» | se ejecuta en la parada ordenada (Ctrl-C), con 10 s de margen |
+| Tiempo máximo | corta tanto esperas asíncronas como bucles infinitos |
+
+Diferencias con Node-RED que conviene conocer:
+
+- **Los datos binarios son `Uint8Array`, no `Buffer`.** Un buffer del mensaje
+  o del contexto llega como `Uint8Array`, y un `Uint8Array` o `ArrayBuffer`
+  que la función envíe o guarde sale como buffer. Como el `Buffer` de Node.js
+  también es un `Uint8Array`, el código que se limita a lo común (`length`,
+  índices, `subarray`, `TextDecoder`) funciona en los dos sitios.
+- **Los mensajes y el contexto se copian al cruzar**, con las reglas de
+  `JSON.stringify` para todo lo que no sea binario: `undefined` y las
+  funciones se omiten, `Date` pasa a texto y `NaN` a `null`. Una estructura
+  circular o un `BigInt` son un error.
+- **El contexto devuelve copias.** Modificar un objeto leído con `get` no
+  cambia lo guardado hasta hacer `set`. Vive en memoria y se pierde al parar.
+- **No hay `require`, `Buffer`, `fetch` ni módulos de npm.** Usarlos lanza un
+  `ReferenceError` normal.
+- **`node.done()` no hace nada**: el mensaje se da por completado cuando la
+  función termina, no cuando se llama a `done`.
+- **Un error descarta el mensaje** y llega a los nodos `catch` con su número
+  de línea (o al log, si no hay ninguno); el nodo sigue con el siguiente.
+- Sin tiempo máximo configurado, un bucle infinito síncrono bloquea ese nodo
+  para siempre (y uno de los hilos del runtime).
+
+## Errores, estado y parada
+
+- **Errores.** Si un nodo falla al procesar un mensaje, los `catch` que le
+  escuchan reciben ese mensaje con `msg.error = {message, source: {id, type,
+  name, count}}`. Si nadie lo recoge, el error va al log. Un mensaje que
+  vuelve a fallar en el mismo nodo a través de un `catch` se corta a la
+  décima vez.
+- **Estado.** Sin editor, el estado de un nodo solo es visible a través de
+  nodos `status`. De los nodos incluidos, solo `function` lo publica.
+- **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
+  al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
+  ocurre al encolar el mensaje, no al soltarlo.
+- **Parada.** Con Ctrl-C los nodos dejan de recibir mensajes, cada uno ejecuta
+  su parada y después se cortan temporizadores y tareas pendientes. Los
+  mensajes que estuvieran en camino se pierden.
+
+## Cómo está hecho
+
+- **Un nodo = una tarea de tokio.** Recibe sus mensajes por un canal y los
+  procesa de uno en uno (`src/runtime.rs`).
+- **Un cable = un `Sender`** hacia el canal de entrada del nodo destino. Si una
+  salida va a varios nodos, cada uno recibe su copia del mensaje.
+- **Los canales son acotados** (256 mensajes): un nodo lento frena a quien le
+  envía en vez de acumular memoria sin límite. Es una diferencia deliberada con
+  Node-RED y tiene un coste: un bucle en el flujo que multiplique mensajes puede
+  bloquearse.
+- **El mensaje** es un objeto (`src/msg.rs`) con acceso por ruta:
+  `payload.a.b`, `payload.items[0]`.
+- **Los valores son un tipo propio, `Variant`** (`src/variant.rs`): lo mismo
+  que cabe en JSON y, además, bytes, que son el `Buffer` de Node-RED. Los
+  bytes viajan sin codificarse y copiar un mensaje no los duplica: todas las
+  copias comparten la misma memoria. Al compararlos con un valor primitivo
+  cuentan como su texto, igual que un `Buffer` en JavaScript. Para lo que de
+  verdad necesite JSON está `Variant::to_json`, que los escribe como Node.js:
+  `{"type": "Buffer", "data": [...]}`.
+- **La configuración se compila al desplegar**: rutas, expresiones regulares y
+  valores con tipo se validan una vez y no en cada mensaje (`src/value.rs`).
+- Las comparaciones imitan la **igualdad laxa de JavaScript** (`"15" > 10`,
+  `1 == "1"`) para que los flujos se comporten como en Node-RED.
+- **El contexto** (`src/context.rs`) es un almacén en memoria compartido, con
+  un ámbito por nodo, uno por pestaña y uno global.
+- **`catch`, `status` y `complete` no tienen lógica propia**: al desplegar se
+  calcula quién escucha a quién (`src/listeners.rs`) y es el runtime quien les
+  entrega los errores, estados y mensajes terminados de los demás nodos.
+- **Cada nodo function tiene una tarea dedicada a su motor de JavaScript**
+  (`src/nodes/function/`): ejecuta los mensajes de uno en uno y, mientras
+  no hay ninguno, hace avanzar los temporizadores. El entorno que ve el código
+  (`node`, `context`, temporizadores…) está escrito en JavaScript, en
+  `prelude.js`, sobre unas pocas funciones nativas. Los valores pasan de Rust
+  a JavaScript y al revés directamente, sin texto intermedio (`convert.rs`).
+
+## Añadir un nodo
+
+Un nodo implementa el trait `Node` y se registra con el `type` que usa en
+flows.json:
+
+```rust
+use anyhow::Result;
+use async_trait::async_trait;
+use ferrored::{Msg, Node, NodeConfig, NodeContext, Registry};
+
+struct Mayusculas;
+
+#[async_trait]
+impl Node for Mayusculas {
+    async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
+        if let Some(texto) = msg.get("payload").and_then(|v| v.as_str()) {
+            let texto = texto.to_uppercase();
+            msg.set("payload", texto)?;
+        }
+        ctx.send(msg).await;
+        Ok(())
+    }
+}
+
+fn build(_cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+    Ok(Box::new(Mayusculas))
+}
+
+let mut registry = Registry::with_builtins();
+registry.register("mayusculas", build);
+```
+
+Los valores de un mensaje son `Variant`. Los sencillos se convierten solos
+(`msg.set("n", 5)`), los compuestos se escriben con la macro
+`variant!({"a": [1, 2]})`, que usa la sintaxis de `serde_json::json!`, y los
+binarios se crean con `Variant::bytes(datos)` y se leen con `as_bytes()`.
+
+Los nodos que generan mensajes por su cuenta (temporizadores, sockets…)
+implementan también `start` y lanzan sus tareas con `ctx.spawn`, que las
+cancela al parar el runtime. Si necesitan cerrar algo con orden, implementan
+`stop`. Para avisar de errores y de su estado tienen `ctx.error` y
+`ctx.status`. `src/nodes/inject.rs` y `src/nodes/delay.rs` son
+buenos ejemplos.
+
+## Ideas para seguir
+
+- Usar el contexto `flow`/`global` también desde `change`, `switch` e `inject`.
+- Portar a tests los casos de los specs de Node-RED, nodo a nodo.
+- `http in` / `http response` con `axum`, y MQTT con `rumqttc`.
+- `link in` / `link out` y subflujos.
+- API HTTP de administración compatible con la de Node-RED, para desplegar
+  desde el editor original.
+- Nodos como módulos WASM cargados en caliente.
