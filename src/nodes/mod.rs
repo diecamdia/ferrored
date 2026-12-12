@@ -2,13 +2,16 @@
 //! configuración de flows.json y devuelve el nodo listo para arrancar.
 
 mod change;
+mod config;
 mod debug;
 mod delay;
 mod function;
 mod inject;
+mod mqtt;
 mod relay;
 mod rhai;
 mod switch;
+mod tcp;
 
 use crate::runtime::Registry;
 
@@ -20,6 +23,12 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("delay", delay::build);
     registry.register("function", function::build);
     registry.register("rhai", rhai::build);
+    registry.register("mqtt-broker", config::build);
+    registry.register("mqtt in", mqtt::build_in);
+    registry.register("mqtt out", mqtt::build_out);
+    registry.register("tcp in", tcp::build_in);
+    registry.register("tcp out", tcp::build_out);
+    registry.register("tcp request", tcp::build_request);
     for kind in ["junction", "catch", "status", "complete"] {
         registry.register(kind, relay::build);
     }

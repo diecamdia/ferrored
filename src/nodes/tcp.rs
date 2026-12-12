@@ -1,0 +1,943 @@
+//! Nodos TCP: `tcp in` (servidor o cliente que recibe), `tcp out` (cliente,
+//! servidor o respuesta a una sesión de `tcp in`) y `tcp request` (petición y
+//! respuesta). Usan los mismos campos que en Node-RED.
+//!
+//! Las conexiones aceptadas o abiertas por un `tcp in` se apuntan en un
+//! registro compartido por el despliegue, con el id que viaja en
+//! `msg._session`, para que un `tcp out` en modo respuesta escriba en ellas.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use bytes::Bytes;
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::OwnedReadHalf;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep, timeout_at};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+use crate::flow::NodeConfig;
+use crate::msg::Msg;
+use crate::runtime::{Node, NodeContext};
+use crate::value::to_js_string;
+use crate::variant::{Object, Variant};
+
+/// Espera antes de reintentar una conexión perdida (`socketReconnectTime`).
+const RECONNECT: Duration = Duration::from_secs(10);
+/// Reconexión rápida cuando la conexión la cerró el otro extremo tras enviar
+/// datos, o la cerramos nosotros con `end`.
+const QUICK_RECONNECT: Duration = Duration::from_millis(20);
+const READ_BUFFER: usize = 64 * 1024;
+
+// ---------------------------------------------------------------------------
+// Piezas comunes
+
+/// Órdenes para la tarea que escribe en una conexión.
+enum Cmd {
+    Write(Bytes),
+    /// Escribe (si hay algo) y cierra.
+    Close(Option<Bytes>),
+}
+
+type Writer = mpsc::UnboundedSender<Cmd>;
+
+/// Conexiones de los `tcp in`, por id de sesión.
+#[derive(Default)]
+struct Sessions(Mutex<HashMap<String, Writer>>);
+
+impl Sessions {
+    fn of(ctx: &NodeContext) -> Arc<Sessions> {
+        ctx.shared("tcp:sessions", Sessions::default)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Writer>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn session_id() -> String {
+    format!("{:016x}", fastrand::u64(..))
+}
+
+/// Separa la conexión: la escritura pasa a una tarea propia que obedece las
+/// órdenes del canal; la lectura se devuelve junto con un token que se
+/// cancela cuando alguien pide cerrar.
+fn split(stream: TcpStream, ctx: &NodeContext) -> (OwnedReadHalf, Writer, CancellationToken) {
+    let _ = stream.set_nodelay(true);
+    let (rd, mut wr) = stream.into_split();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let closed = CancellationToken::new();
+    let token = closed.clone();
+    ctx.spawn(async move {
+        while let Some(cmd) = rx.recv().await {
+            match cmd {
+                Cmd::Write(data) => {
+                    if wr.write_all(&data).await.is_err() {
+                        break;
+                    }
+                }
+                Cmd::Close(data) => {
+                    if let Some(data) = data {
+                        let _ = wr.write_all(&data).await;
+                    }
+                    break;
+                }
+            }
+        }
+        let _ = wr.shutdown().await;
+        token.cancel();
+    });
+    (rd, tx, closed)
+}
+
+/// Lee un trozo. `None` al terminar la conexión (fin, error o cierre pedido).
+async fn read_chunk(rd: &mut OwnedReadHalf, buf: &mut [u8], closed: &CancellationToken) -> Option<usize> {
+    tokio::select! {
+        _ = closed.cancelled() => None,
+        read = rd.read(buf) => match read {
+            Ok(0) | Err(_) => None,
+            Ok(n) => Some(n),
+        },
+    }
+}
+
+/// El payload como bytes para escribirlo en un socket, como `Buffer.from`.
+/// `None` si no hay payload.
+fn payload_bytes(msg: &Msg, base64: bool) -> Result<Option<Bytes>> {
+    Ok(match msg.get("payload") {
+        None | Some(Variant::Null) => None,
+        Some(Variant::Bytes(b)) => Some(b.clone()),
+        Some(Variant::String(s)) if base64 => {
+            Some(BASE64.decode(s.trim()).context("el payload no es base64 válido")?.into())
+        }
+        Some(other) => Some(Bytes::from(to_js_string(other))),
+    })
+}
+
+/// Un puerto como número o cadena; vacío o ausente es `None`.
+fn port(value: &Value) -> Result<Option<u16>> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(s) if s.trim().is_empty() => Ok(None),
+        Value::String(s) => s.trim().parse().map(Some).map_err(|_| anyhow!("puerto no válido: «{s}»")),
+        Value::Number(n) => n
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| anyhow!("puerto no válido: {n}")),
+        other => bail!("puerto no válido: {other}"),
+    }
+}
+
+fn required_port(value: &Value) -> Result<u16> {
+    port(value)?.ok_or_else(|| anyhow!("falta el puerto"))
+}
+
+/// Booleano tolerante: `true`, `"true"`; lo demás es falso.
+fn truthy(value: &Value) -> bool {
+    matches!(value, Value::Bool(true)) || value == "true"
+}
+
+/// Los escapes `\n`, `\r` y `\t` que se escriben en el editor.
+fn unescape(s: &str) -> String {
+    s.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+}
+
+fn reject_tls(tls: &Value) -> Result<()> {
+    match tls {
+        Value::String(s) if !s.is_empty() => bail!("TCP con TLS no está soportado todavía"),
+        _ => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// tcp in
+
+#[derive(Clone, Copy, PartialEq)]
+enum DataType {
+    Buffer,
+    Utf8,
+    Base64,
+}
+
+impl DataType {
+    fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "" | "buffer" => DataType::Buffer,
+            "utf8" => DataType::Utf8,
+            "base64" => DataType::Base64,
+            other => bail!("tipo de datos desconocido «{other}»"),
+        })
+    }
+
+    fn convert(self, data: &[u8]) -> Variant {
+        match self {
+            DataType::Buffer => Variant::Bytes(Bytes::copy_from_slice(data)),
+            DataType::Utf8 => Variant::String(String::from_utf8_lossy(data).into_owned()),
+            DataType::Base64 => Variant::String(BASE64.encode(data)),
+        }
+    }
+}
+
+/// Convierte lo que llega por la conexión en payloads según el modo.
+#[derive(Clone)]
+struct Framer {
+    datatype: DataType,
+    /// `stream`: un mensaje por trozo o por línea. `single`: uno al cerrar.
+    stream: bool,
+    /// Separador de mensajes en modo `stream` con texto.
+    newline: Vec<u8>,
+    /// Volver a poner el separador al final de cada mensaje.
+    reattach: bool,
+    pending: Vec<u8>,
+}
+
+impl Framer {
+    fn splits(&self) -> bool {
+        self.stream && self.datatype == DataType::Utf8 && !self.newline.is_empty()
+    }
+
+    fn push(&mut self, data: &[u8]) -> Vec<Variant> {
+        if !self.stream {
+            self.pending.extend_from_slice(data);
+            return Vec::new();
+        }
+        if !self.splits() {
+            return vec![self.datatype.convert(data)];
+        }
+        self.pending.extend_from_slice(data);
+        let mut out = Vec::new();
+        let sep = self.newline.len();
+        let mut start = 0;
+        while let Some(pos) = find(&self.pending[start..], &self.newline) {
+            let end = start + pos;
+            let line =
+                if self.reattach { &self.pending[start..end + sep] } else { &self.pending[start..end] };
+            out.push(self.datatype.convert(line));
+            start = end + sep;
+        }
+        self.pending.drain(..start);
+        out
+    }
+
+    /// Lo que quede al terminar la conexión.
+    fn finish(&mut self) -> Option<Variant> {
+        let rest = std::mem::take(&mut self.pending);
+        (!rest.is_empty()).then(|| self.datatype.convert(&rest))
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[derive(Deserialize)]
+struct TcpInConfig {
+    #[serde(default)]
+    server: Value,
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    port: Value,
+    #[serde(default)]
+    datamode: String,
+    #[serde(default)]
+    datatype: String,
+    #[serde(default)]
+    newline: String,
+    #[serde(default)]
+    topic: String,
+    #[serde(default)]
+    trim: Value,
+    #[serde(default)]
+    tls: Value,
+}
+
+struct TcpIn {
+    server: bool,
+    host: String,
+    port: u16,
+    topic: String,
+    framer: Framer,
+}
+
+pub fn build_in(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+    let c: TcpInConfig = cfg.parse()?;
+    reject_tls(&c.tls)?;
+    let server = match &c.server {
+        Value::Bool(b) => *b,
+        Value::String(s) => s == "server",
+        _ => false,
+    };
+    if !server && c.host.is_empty() {
+        bail!("falta el host al que conectar");
+    }
+    let stream = match c.datamode.as_str() {
+        "" | "stream" => true,
+        "single" => false,
+        other => bail!("modo desconocido «{other}»"),
+    };
+    Ok(Box::new(TcpIn {
+        server,
+        host: c.host,
+        port: required_port(&c.port)?,
+        topic: c.topic,
+        framer: Framer {
+            datatype: DataType::parse(&c.datatype)?,
+            stream,
+            newline: unescape(&c.newline).into_bytes(),
+            reattach: truthy(&c.trim),
+            pending: Vec::new(),
+        },
+    }))
+}
+
+#[async_trait]
+impl Node for TcpIn {
+    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        let reader = Reader { ctx: ctx.clone(), topic: self.topic.clone(), framer: self.framer.clone() };
+        if self.server {
+            let listener = TcpListener::bind(("0.0.0.0", self.port))
+                .await
+                .with_context(|| format!("no se pudo escuchar en el puerto {}", self.port))?;
+            info!("[{}] escuchando en el puerto {}", ctx.label(), self.port);
+            ctx.spawn(accept_loop(listener, reader));
+        } else {
+            ctx.spawn(client_loop(self.host.clone(), self.port, reader));
+        }
+        Ok(())
+    }
+
+    async fn on_msg(&mut self, _msg: Msg, _ctx: &NodeContext) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Reader {
+    ctx: NodeContext,
+    topic: String,
+    framer: Framer,
+}
+
+impl Reader {
+    fn msg(&self, payload: Variant, id: &str, peer: Option<std::net::SocketAddr>) -> Msg {
+        let mut map = Object::new();
+        map.insert("topic".into(), Variant::String(self.topic.clone()));
+        map.insert("payload".into(), payload);
+        if let Some(peer) = peer {
+            map.insert("ip".into(), Variant::String(peer.ip().to_string()));
+            map.insert("port".into(), Variant::from(u64::from(peer.port())));
+        }
+        map.insert(
+            "_session".into(),
+            Variant::from(Object::from_iter([
+                ("type".to_string(), Variant::from("tcp")),
+                ("id".to_string(), Variant::from(id)),
+            ])),
+        );
+        Msg::from_object(map)
+    }
+
+    /// Atiende una conexión hasta que termina. Devuelve si llegó algún dato.
+    async fn serve(&self, stream: TcpStream, peer: Option<std::net::SocketAddr>) -> bool {
+        let id = session_id();
+        let sessions = Sessions::of(&self.ctx);
+        let (mut rd, writer, closed) = split(stream, &self.ctx);
+        sessions.lock().insert(id.clone(), writer);
+
+        let mut framer = self.framer.clone();
+        let mut buf = vec![0; READ_BUFFER];
+        let mut got_data = false;
+        while let Some(n) = read_chunk(&mut rd, &mut buf, &closed).await {
+            got_data = true;
+            for payload in framer.push(&buf[..n]) {
+                self.ctx.send(self.msg(payload, &id, peer)).await;
+            }
+        }
+        if let Some(payload) = framer.finish() {
+            self.ctx.send(self.msg(payload, &id, peer)).await;
+        }
+        if let Some(writer) = sessions.lock().remove(&id) {
+            let _ = writer.send(Cmd::Close(None));
+        }
+        got_data
+    }
+}
+
+async fn accept_loop(listener: TcpListener, reader: Reader) {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                warn!("[{}] error al aceptar una conexión: {e}", reader.ctx.label());
+                sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let reader = reader.clone();
+        let count = count.clone();
+        let ctx = reader.ctx.clone();
+        ctx.spawn(async move {
+            use std::sync::atomic::Ordering::SeqCst;
+            let n = count.fetch_add(1, SeqCst) + 1;
+            reader.ctx.status(format!("{n} conexión(es)")).await;
+            reader.serve(stream, Some(peer)).await;
+            let n = count.fetch_sub(1, SeqCst) - 1;
+            reader.ctx.status(format!("{n} conexión(es)")).await;
+        });
+    }
+}
+
+async fn client_loop(host: String, port: u16, reader: Reader) {
+    let ctx = reader.ctx.clone();
+    loop {
+        ctx.status(crate::variant!({"fill": "grey", "shape": "dot", "text": "conectando"})).await;
+        let wait = match TcpStream::connect((host.as_str(), port)).await {
+            Ok(stream) => {
+                ctx.status(crate::variant!({"fill": "green", "shape": "dot", "text": "conectado"})).await;
+                let got_data = reader.serve(stream, None).await;
+                ctx.status(crate::variant!({"fill": "red", "shape": "ring", "text": "desconectado"})).await;
+                if got_data { QUICK_RECONNECT } else { RECONNECT }
+            }
+            Err(e) => {
+                warn!("[{}] no se pudo conectar a {host}:{port}: {e}", ctx.label());
+                RECONNECT
+            }
+        };
+        sleep(wait).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// tcp out
+
+#[derive(Deserialize)]
+struct TcpOutConfig {
+    #[serde(default)]
+    beserver: String,
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    port: Value,
+    #[serde(default)]
+    base64: Value,
+    #[serde(default)]
+    end: Value,
+    #[serde(default)]
+    tls: Value,
+}
+
+enum OutMode {
+    /// Conexión saliente persistente: lo que no se pueda escribir porque no
+    /// hay conexión se pierde, como en Node-RED.
+    Client { host: String, port: u16, conn: Arc<Mutex<Option<Writer>>> },
+    /// Escucha y escribe a todos los que estén conectados.
+    Server { port: u16, conns: Arc<Mutex<HashMap<u64, Writer>>> },
+    /// Responde por la conexión de `msg._session` (o a todas).
+    Reply,
+}
+
+struct TcpOut {
+    mode: OutMode,
+    base64: bool,
+    end: bool,
+}
+
+pub fn build_out(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+    let c: TcpOutConfig = cfg.parse()?;
+    reject_tls(&c.tls)?;
+    let mode = match c.beserver.as_str() {
+        "" | "client" => {
+            if c.host.is_empty() {
+                bail!("falta el host al que conectar");
+            }
+            OutMode::Client { host: c.host, port: required_port(&c.port)?, conn: Default::default() }
+        }
+        "server" => OutMode::Server { port: required_port(&c.port)?, conns: Default::default() },
+        "reply" => OutMode::Reply,
+        other => bail!("tipo de conexión desconocido «{other}»"),
+    };
+    Ok(Box::new(TcpOut { mode, base64: truthy(&c.base64), end: truthy(&c.end) }))
+}
+
+#[async_trait]
+impl Node for TcpOut {
+    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        match &self.mode {
+            OutMode::Client { host, port, conn } => {
+                ctx.spawn(out_client_loop(host.clone(), *port, conn.clone(), ctx.clone()));
+            }
+            OutMode::Server { port, conns } => {
+                let listener = TcpListener::bind(("0.0.0.0", *port))
+                    .await
+                    .with_context(|| format!("no se pudo escuchar en el puerto {port}"))?;
+                ctx.spawn(out_accept_loop(listener, conns.clone(), ctx.clone()));
+            }
+            OutMode::Reply => {}
+        }
+        Ok(())
+    }
+
+    async fn on_msg(&mut self, msg: Msg, ctx: &NodeContext) -> Result<()> {
+        let data = payload_bytes(&msg, self.base64)?;
+        match &self.mode {
+            OutMode::Client { conn, .. } => {
+                let Some(data) = data else { return Ok(()) };
+                let mut conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(writer) = conn.as_ref() {
+                    if self.end {
+                        let _ = writer.send(Cmd::Close(Some(data)));
+                        *conn = None;
+                    } else {
+                        let _ = writer.send(Cmd::Write(data));
+                    }
+                }
+            }
+            OutMode::Server { conns, .. } => {
+                let Some(data) = data else { return Ok(()) };
+                let conns = conns.lock().unwrap_or_else(|e| e.into_inner());
+                for writer in conns.values() {
+                    let cmd =
+                        if self.end { Cmd::Close(Some(data.clone())) } else { Cmd::Write(data.clone()) };
+                    let _ = writer.send(cmd);
+                }
+            }
+            OutMode::Reply => {
+                let reset = msg.get("reset") == Some(&Variant::Bool(true));
+                let cmd = |data: &Option<Bytes>| match (reset, data) {
+                    (true, _) => Some(Cmd::Close(None)),
+                    (false, Some(data)) => Some(Cmd::Write(data.clone())),
+                    (false, None) => None,
+                };
+                let sessions = Sessions::of(ctx);
+                let sessions = sessions.lock();
+                let session = msg
+                    .get("_session")
+                    .filter(|s| s.get("type").and_then(Variant::as_str) == Some("tcp"))
+                    .and_then(|s| s.get("id"))
+                    .and_then(Variant::as_str);
+                match session {
+                    Some(id) => {
+                        if let (Some(writer), Some(cmd)) = (sessions.get(id), cmd(&data)) {
+                            let _ = writer.send(cmd);
+                        }
+                    }
+                    None => {
+                        for writer in sessions.values() {
+                            if let Some(cmd) = cmd(&data) {
+                                let _ = writer.send(cmd);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn out_client_loop(host: String, port: u16, slot: Arc<Mutex<Option<Writer>>>, ctx: NodeContext) {
+    loop {
+        let wait = match TcpStream::connect((host.as_str(), port)).await {
+            Ok(stream) => {
+                ctx.status(crate::variant!({"fill": "green", "shape": "dot", "text": "conectado"})).await;
+                let (mut rd, writer, closed) = split(stream, &ctx);
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
+                // Lo que llegue por esta conexión se descarta.
+                let mut buf = vec![0; READ_BUFFER];
+                while read_chunk(&mut rd, &mut buf, &closed).await.is_some() {}
+                // Si el writer ya no está, lo cerró un mensaje con `end`.
+                let ours = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                ctx.status(crate::variant!({"fill": "red", "shape": "ring", "text": "desconectado"})).await;
+                match ours {
+                    Some(writer) => {
+                        let _ = writer.send(Cmd::Close(None));
+                        RECONNECT
+                    }
+                    None => QUICK_RECONNECT,
+                }
+            }
+            Err(e) => {
+                warn!("[{}] no se pudo conectar a {host}:{port}: {e}", ctx.label());
+                RECONNECT
+            }
+        };
+        sleep(wait).await;
+    }
+}
+
+async fn out_accept_loop(listener: TcpListener, conns: Arc<Mutex<HashMap<u64, Writer>>>, ctx: NodeContext) {
+    let mut next = 0u64;
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        next += 1;
+        let key = next;
+        let (mut rd, writer, closed) = split(stream, &ctx);
+        conns.lock().unwrap_or_else(|e| e.into_inner()).insert(key, writer);
+        let conns = conns.clone();
+        ctx.spawn(async move {
+            let mut buf = vec![0; READ_BUFFER];
+            while read_chunk(&mut rd, &mut buf, &closed).await.is_some() {}
+            if let Some(writer) = conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
+                let _ = writer.send(Cmd::Close(None));
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// tcp request
+
+#[derive(Deserialize)]
+struct TcpRequestConfig {
+    #[serde(default)]
+    server: String,
+    #[serde(default)]
+    port: Value,
+    #[serde(default)]
+    out: String,
+    #[serde(default)]
+    ret: String,
+    #[serde(default)]
+    splitc: Value,
+    #[serde(default)]
+    newline: String,
+    #[serde(default)]
+    trim: Value,
+    #[serde(default)]
+    tls: Value,
+}
+
+/// Cuándo se da por terminada la respuesta.
+#[derive(Clone, Copy)]
+enum Until {
+    /// Tantos milisegundos después del primer byte.
+    Time(u64),
+    /// Hasta este byte, incluido.
+    Char(u8),
+    /// Tantos bytes.
+    Count(usize),
+    /// No se espera respuesta: se envía y se cierra.
+    Immediate,
+    /// La conexión se mantiene y cada trozo que llega es un mensaje.
+    Stay,
+}
+
+#[derive(Clone)]
+struct RequestSettings {
+    until: Until,
+    string: bool,
+    newline: String,
+    reattach: bool,
+}
+
+struct TcpRequest {
+    host: String,
+    port: Option<u16>,
+    settings: Arc<RequestSettings>,
+    /// Una cola por destino `host:puerto`, atendida por su propia tarea.
+    workers: HashMap<String, mpsc::UnboundedSender<Msg>>,
+}
+
+fn split_char(splitc: &Value) -> Result<u8> {
+    let s = match splitc {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => bail!("falta el carácter de fin de respuesta"),
+    };
+    let escaped = match s.as_str() {
+        "\\n" => Some(0x0a),
+        "\\r" => Some(0x0d),
+        "\\t" => Some(0x09),
+        "\\e" => Some(0x1b),
+        "\\f" => Some(0x0c),
+        "\\0" => Some(0x00),
+        _ => None,
+    };
+    if let Some(byte) = escaped {
+        return Ok(byte);
+    }
+    if let Some(hex) = s.strip_prefix("0x") {
+        return u8::from_str_radix(hex, 16).map_err(|_| anyhow!("carácter no válido: «{s}»"));
+    }
+    match s.as_bytes().first() {
+        Some(&b) => Ok(b),
+        None => bail!("falta el carácter de fin de respuesta"),
+    }
+}
+
+fn split_number(splitc: &Value) -> Result<f64> {
+    match splitc {
+        Value::Number(n) => Ok(n.as_f64().unwrap_or(0.0)),
+        Value::String(s) if s.trim().is_empty() => Ok(0.0),
+        Value::String(s) => s.trim().parse().map_err(|_| anyhow!("número no válido: «{s}»")),
+        _ => Ok(0.0),
+    }
+}
+
+pub fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+    let c: TcpRequestConfig = cfg.parse()?;
+    reject_tls(&c.tls)?;
+    let until = match c.out.as_str() {
+        "" | "time" => Until::Time(split_number(&c.splitc)?.max(0.0) as u64),
+        "char" => Until::Char(split_char(&c.splitc)?),
+        "count" => Until::Count((split_number(&c.splitc)?.max(0.0) as usize).max(1)),
+        "immed" => Until::Immediate,
+        "sit" => Until::Stay,
+        other => bail!("modo de respuesta desconocido «{other}»"),
+    };
+    let string = match c.ret.as_str() {
+        "" | "buffer" => false,
+        "string" => true,
+        other => bail!("tipo de respuesta desconocido «{other}»"),
+    };
+    Ok(Box::new(TcpRequest {
+        host: c.server,
+        port: port(&c.port)?.filter(|&p| p != 0),
+        settings: Arc::new(RequestSettings {
+            until,
+            string,
+            newline: unescape(&c.newline),
+            reattach: truthy(&c.trim),
+        }),
+        workers: HashMap::new(),
+    }))
+}
+
+#[async_trait]
+impl Node for TcpRequest {
+    async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
+        if matches!(self.settings.until, Until::Stay)
+            && let Some(reset) = msg.get("reset").cloned()
+        {
+            match reset {
+                Variant::Bool(true) => self.workers.clear(),
+                Variant::String(target) if target.contains(':') => {
+                    self.workers.remove(&target);
+                }
+                _ => {}
+            }
+            if msg.get("payload").is_none() {
+                return Ok(());
+            }
+        }
+
+        // Lo que no sea texto ni bytes se envía como texto.
+        if let Some(payload) = msg.get("payload")
+            && !payload.is_bytes()
+            && !payload.is_string()
+            && !payload.is_null()
+        {
+            let text = to_js_string(payload);
+            msg.set("payload", text)?;
+        }
+
+        let host = if self.host.is_empty() {
+            msg.get("host").and_then(Variant::as_str).map(str::to_string)
+        } else {
+            Some(self.host.clone())
+        };
+        let port = self.port.or_else(|| match msg.get("port") {
+            Some(Variant::Number(n)) => n.as_u64().and_then(|p| u16::try_from(p).ok()),
+            Some(Variant::String(s)) => s.trim().parse().ok(),
+            _ => None,
+        });
+        let (Some(host), Some(port)) = (host.filter(|h| !h.is_empty()), port) else {
+            bail!("no se indicó host o puerto");
+        };
+
+        let key = format!("{host}:{port}");
+        if let Some(tx) = self.workers.get(&key)
+            && tx.send(msg.clone()).is_ok()
+        {
+            return Ok(());
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _ = tx.send(msg);
+        self.workers.insert(key, tx);
+        let settings = self.settings.clone();
+        let worker_ctx = ctx.clone();
+        ctx.spawn(async move {
+            match settings.until {
+                Until::Stay => stay_worker(host, port, settings, rx, worker_ctx).await,
+                _ => request_worker(host, port, settings, rx, worker_ctx).await,
+            }
+        });
+        Ok(())
+    }
+}
+
+/// La respuesta como mensaje: el de la petición con el nuevo payload.
+fn reply(request: &Msg, data: &[u8], settings: &RequestSettings) -> Msg {
+    let mut msg = request.clone();
+    let payload = if settings.string {
+        Variant::String(String::from_utf8_lossy(data).into_owned())
+    } else {
+        Variant::Bytes(Bytes::copy_from_slice(data))
+    };
+    let _ = msg.set("payload", payload);
+    msg
+}
+
+async fn write_payload(stream: &mut TcpStream, msg: &Msg) -> std::io::Result<()> {
+    match msg.get("payload") {
+        Some(Variant::Bytes(b)) => stream.write_all(b).await,
+        Some(Variant::String(s)) => stream.write_all(s.as_bytes()).await,
+        _ => Ok(()),
+    }
+}
+
+/// Una conexión por petición, atendidas de una en una y en orden.
+async fn request_worker(
+    host: String,
+    port: u16,
+    settings: Arc<RequestSettings>,
+    mut rx: mpsc::UnboundedReceiver<Msg>,
+    ctx: NodeContext,
+) {
+    while let Some(msg) = rx.recv().await {
+        let result = async {
+            let mut stream = TcpStream::connect((host.as_str(), port)).await?;
+            let _ = stream.set_nodelay(true);
+            write_payload(&mut stream, &msg).await?;
+            read_response(&mut stream, settings.until).await
+        }
+        .await;
+        match result {
+            Ok(Some(data)) => ctx.send(reply(&msg, &data, &settings)).await,
+            Ok(None) => {}
+            Err(e) => ctx.error(&format!("falló la conexión con {host}:{port}: {e}"), Some(msg)).await,
+        }
+    }
+}
+
+/// Lee la respuesta según el modo. `None` si no hay respuesta que entregar.
+async fn read_response(stream: &mut TcpStream, until: Until) -> std::io::Result<Option<Vec<u8>>> {
+    let mut data = Vec::new();
+    let mut buf = vec![0; READ_BUFFER];
+    match until {
+        Until::Immediate | Until::Stay => {
+            stream.shutdown().await?;
+            Ok(None)
+        }
+        Until::Time(ms) => {
+            let n = stream.read(&mut buf).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            data.extend_from_slice(&buf[..n]);
+            let deadline = Instant::now() + Duration::from_millis(ms);
+            while let Ok(read) = timeout_at(deadline, stream.read(&mut buf)).await {
+                match read? {
+                    0 => break,
+                    n => data.extend_from_slice(&buf[..n]),
+                }
+            }
+            Ok(Some(data))
+        }
+        Until::Count(count) => {
+            while data.len() < count {
+                match stream.read(&mut buf).await? {
+                    0 => return Ok(None),
+                    n => data.extend_from_slice(&buf[..n]),
+                }
+            }
+            data.truncate(count);
+            Ok(Some(data))
+        }
+        Until::Char(end) => loop {
+            if let Some(pos) = data.iter().position(|&b| b == end) {
+                data.truncate(pos + 1);
+                return Ok(Some(data));
+            }
+            match stream.read(&mut buf).await? {
+                0 => return Ok(None),
+                n => data.extend_from_slice(&buf[..n]),
+            }
+        },
+    }
+}
+
+/// Modo «mantener conectado»: una conexión persistente; cada trozo que llega
+/// sale como mensaje, copia del último que se envió.
+async fn stay_worker(
+    host: String,
+    port: u16,
+    settings: Arc<RequestSettings>,
+    mut rx: mpsc::UnboundedReceiver<Msg>,
+    ctx: NodeContext,
+) {
+    let last = Arc::new(Mutex::new(Msg::new()));
+    let mut writer: Option<Writer> = None;
+    while let Some(msg) = rx.recv().await {
+        *last.lock().unwrap_or_else(|e| e.into_inner()) = msg.clone();
+        if writer.as_ref().is_none_or(|w| w.is_closed()) {
+            match TcpStream::connect((host.as_str(), port)).await {
+                Ok(stream) => {
+                    let (rd, tx, closed) = split(stream, &ctx);
+                    writer = Some(tx);
+                    ctx.spawn(stay_reader(rd, closed, last.clone(), settings.clone(), ctx.clone()));
+                }
+                Err(e) => {
+                    ctx.error(&format!("falló la conexión con {host}:{port}: {e}"), Some(msg)).await;
+                    continue;
+                }
+            }
+        }
+        let data = match msg.get("payload") {
+            Some(Variant::Bytes(b)) => b.clone(),
+            Some(Variant::String(s)) => Bytes::from(s.clone()),
+            _ => continue,
+        };
+        if let Some(w) = &writer {
+            let _ = w.send(Cmd::Write(data));
+        }
+    }
+    // Cola cerrada (msg.reset o parada): se cierra la conexión.
+    if let Some(w) = writer {
+        let _ = w.send(Cmd::Close(None));
+    }
+}
+
+async fn stay_reader(
+    mut rd: OwnedReadHalf,
+    closed: CancellationToken,
+    last: Arc<Mutex<Msg>>,
+    settings: Arc<RequestSettings>,
+    ctx: NodeContext,
+) {
+    let mut buf = vec![0; READ_BUFFER];
+    let mut chunk = String::new();
+    while let Some(n) = read_chunk(&mut rd, &mut buf, &closed).await {
+        let base = last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if settings.string && !settings.newline.is_empty() {
+            chunk.push_str(&String::from_utf8_lossy(&buf[..n]));
+            let mut parts: Vec<&str> = chunk.split(settings.newline.as_str()).collect();
+            let rest = parts.pop().unwrap_or_default().to_string();
+            for part in parts {
+                let mut msg = base.clone();
+                let text =
+                    if settings.reattach { format!("{part}{}", settings.newline) } else { part.to_string() };
+                let _ = msg.set("payload", text);
+                ctx.send(msg).await;
+            }
+            chunk = rest;
+        } else {
+            ctx.send(reply(&base, &buf[..n], &settings)).await;
+        }
+    }
+}

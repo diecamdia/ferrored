@@ -193,7 +193,7 @@ async fn skips_disabled_unknown_and_subflow_nodes() {
         once("deshabilitado", "tab", true),
         once("en-pestaña-apagada", "apagada", false),
         once("en-subflujo", "plantilla", false),
-        {"id": "raro", "type": "mqtt in", "z": "tab", "topic": "a/b", "wires": [["out"]]},
+        {"id": "raro", "type": "serial in", "z": "tab", "serial": "s1", "wires": [["out"]]},
         {"id": "out", "type": "sink", "z": "tab", "wires": []}
     ]));
 
