@@ -50,6 +50,10 @@ fn function(code: &str) -> (&'static str, Value) {
     ("function", json!({"func": code, "outputs": 1}))
 }
 
+fn rhai(code: &str) -> (&'static str, Value) {
+    ("rhai", json!({"func": code, "outputs": 1}))
+}
+
 async fn run(name: &str, flow: Value, n: i64) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut registry = Registry::with_builtins();
@@ -141,6 +145,23 @@ async fn scenarios() -> Result<()> {
                 change.clone(),
                 switch.clone(),
                 function("msg.payload = msg.payload / 2; return msg;"),
+            ]),
+        ),
+        // Lo mismo con el nodo experimental `rhai`, para comparar.
+        ("rhai return msg", chain(&[rhai("msg")])),
+        (
+            "rhai contexto",
+            chain(&[rhai(
+                r#"let s = (context.get("s") ?? 0) + msg.payload; context.set("s", s); msg"#,
+            )]),
+        ),
+        (
+            "mixto (2 rhai)",
+            chain(&[
+                rhai("msg.payload = msg.payload * 2; msg"),
+                change.clone(),
+                switch.clone(),
+                rhai("msg.payload = msg.payload / 2; msg"),
             ]),
         ),
     ];

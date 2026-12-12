@@ -42,6 +42,7 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
+| `rhai`     | experimental: como `function`, pero en Rhai; ver [más abajo](#el-nodo-rhai-experimental) | no existe en Node-RED              |
 | `catch`    | toda la pestaña, nodos elegidos, mismo grupo, «solo no capturados»         |                                             |
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
 | `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
@@ -102,6 +103,38 @@ Diferencias con Node-RED que conviene conocer:
 - Sin tiempo máximo configurado, un bucle infinito síncrono bloquea ese nodo
   para siempre (y uno de los hilos del runtime).
 
+## El nodo rhai (experimental)
+
+Un nodo propio de ferrored, sin equivalente en Node-RED, para comparar con
+`function`. El código es [Rhai](https://rhai.rs), un lenguaje de scripting
+hecho en Rust: no hay motor de JavaScript y los valores pasan del mensaje al
+script sin convertirse a objetos de JS. En flows.json es un nodo de tipo
+`rhai` con los mismos campos que `function` (`func`, `initialize`,
+`finalize`, `outputs`, `timeout`).
+
+```rhai
+let n = (context.get("n") ?? 0) + 1;
+context.set("n", n);
+if msg.payload == () { return (); }      // no envía nada
+node.send(#{payload: `aviso ${n}`});     // sale ya, por la primera salida
+msg.payload = msg.payload * 2;
+[msg, ()]                                // una posición por salida
+```
+
+- Ve `msg`, `node` (`send`, `log`, `warn`, `error`, `status`, `id`, `name`,
+  `outputCount`), `context`, `flow`, `global` (`get`, `set`, `keys`) y
+  `env.get`. Guardar `()` en el contexto borra la clave.
+- Lo que devuelve (con `return` o como última expresión) se envía igual que
+  en `function`; `()` hace el papel de `null`.
+- Los bytes son un `Blob` de Rhai (`msg.payload.len()`, `push`, índices).
+- Diferencias con JavaScript: los enteros son enteros (`7 / 2` da 3) y las
+  claves de los objetos salen ordenadas alfabéticamente.
+- No hay temporizadores ni `await`: el script se ejecuta de principio a fin.
+- Con `timeout`, un bucle infinito se corta y el mensaje da error.
+
+En la prueba de carga (`cargo run --release --example carga -- 10000 rhai`)
+va entre 2 y 4 veces más rápido que `function` con el mismo trabajo.
+
 ## Errores, estado y parada
 
 - **Errores.** Si un nodo falla al procesar un mensaje, los `catch` que le
@@ -110,7 +143,7 @@ Diferencias con Node-RED que conviene conocer:
   vuelve a fallar en el mismo nodo a través de un `catch` se corta a la
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
-  nodos `status`. De los nodos incluidos, solo `function` lo publica.
+  nodos `status`. De los nodos incluidos, solo `function` y `rhai` lo publican.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
   ocurre al encolar el mensaje, no al soltarlo.

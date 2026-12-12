@@ -12,6 +12,7 @@ bytes = "1"
 fastrand = "2"
 indexmap = "2"
 regex = "1"
+rhai = { version = "1.27", features = ["sync"] }
 rquickjs = { version = "0.15.0", features = ["array-buffer", "futures", "parallel"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
