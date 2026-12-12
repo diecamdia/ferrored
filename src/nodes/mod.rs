@@ -7,6 +7,8 @@ mod debug;
 mod delay;
 mod function;
 mod inject;
+#[cfg(feature = "mssql")]
+mod mssql;
 #[cfg(feature = "opcua")]
 mod opcua;
 mod mqtt;
@@ -33,6 +35,8 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("tcp request", tcp::build_request);
     #[cfg(feature = "opcua")]
     opcua::register(registry);
+    #[cfg(feature = "mssql")]
+    mssql::register(registry);
     for kind in ["junction", "catch", "status", "complete"] {
         registry.register(kind, relay::build);
     }

@@ -17,6 +17,7 @@ cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broker en localhost:1883)
 cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
+MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
@@ -63,6 +64,8 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | `OpcUa-Client` | leer, escribir, suscribirse, anular la suscripción, explorar: ver [más abajo](#los-nodos-opc-ua) | eventos, métodos, lecturas y escrituras múltiples, historiales, `br=` |
 | `OpcUa-Item` | completo                                                                 |                                             |
 | `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo o usuario y contraseña      | certificado de usuario                      |
+| `MSSQL`    | consultas y sentencias con parámetros, procedimientos almacenados, parámetros de salida, varios conjuntos de resultados, plantillas `{{…}}`: ver [más abajo](#sql-server) | modo `bulk`, TVP, `msg.sqlInfo` (PRINT) |
+| `MSSQL-CN` | SQL Server con usuario y contraseña, pool de conexiones, cifrado, instancias con nombre, variables de entorno `{{…}}` | autenticación de Windows |
 
 Tipos de valor admitidos: `str`, `num`, `bool`, `json`, `bin`, `date`, `msg`,
 `env`, `flow` y `global` (también con almacén: `#:(file)::clave`).
@@ -207,7 +210,7 @@ así que un flujo exportado de Node-RED con esos nodos funciona tal cual en lo
 que está soportado. El protocolo lo pone
 [async-opcua](https://github.com/freeopcua/async-opcua), una implementación
 en Rust puro. Se pueden quitar al compilar con `--no-default-features`, y el
-binario pasa de unos 22 MB a 12 MB.
+binario pasa de unos 23 MB a 13 MB.
 
 - **`OpcUa-Endpoint`** es el nodo de configuración: dirección
   (`opc.tcp://…`), política y modo de seguridad, e identidad. Node-RED no
@@ -253,6 +256,89 @@ Los valores que llegan del servidor se convierten así:
 | Arrays | arrays; los multidimensionales, anidados |
 | ExtensionObject | solo su tipo, `{"typeId", "type"}`: falta decodificar estructuras propias |
 
+## SQL Server
+
+Los nodos `MSSQL` y `MSSQL-CN` usan los mismos nombres y campos que
+[node-red-contrib-mssql-plus](https://flows.nodered.org/node/node-red-contrib-mssql-plus)
+(0.13), así que sus flujos funcionan tal cual en lo que está soportado. El
+protocolo (TDS) lo pone [tiberius](https://github.com/prisma/tiberius), en
+Rust puro, con un pool [bb8](https://github.com/djc/bb8). Van en la feature
+`mssql`, que no está activa por defecto: se compilan con `cargo build --features mssql`
+(el binario de release crece unos 6 MB).
+
+- **`MSSQL-CN`** es la conexión: servidor (`host`, `host\instancia` o
+  `host,puerto`), puerto, base de datos, cifrado (`encyption`, con la errata
+  del original), confiar en el certificado, `useUTC`, tiempos de conexión y de
+  petición, tamaño del pool, `parseJSON`, `readOnlyIntent`. Como en Node-RED,
+  `{{VARIABLE}}` en cualquier campo se sustituye por la variable de entorno.
+  Las credenciales, que Node-RED guarda aparte, se ponen en el propio nodo:
+  `"credentials": {"username": "sa", "password": "{{MSSQL_SA_PASSWORD}}"}`.
+  Todos los nodos que la usan comparten el pool, que no conecta hasta la
+  primera petición.
+- **`MSSQL`** ejecuta, por cada mensaje, una consulta (`query`: SELECT,
+  INSERT/UPDATE/DELETE, varias sentencias…) o un procedimiento almacenado
+  (`execute`, con el nombre en la consulta). El modo, la consulta y los
+  parámetros salen del editor o del mensaje (`msg.queryMode`, `msg.payload`,
+  `msg.queryParams`…). Cada parámetro es `{name, type, value, output}`; en
+  SQL se usa como `@name`. Atiende a la vez tantos mensajes como conexiones
+  tiene el pool.
+
+La salida va a `msg.payload` (o al campo de `outField`). Con «salida
+original» (`returnType` 0) es el primer conjunto de filas, un array de
+objetos. Con «salida del driver» (`returnType` 1) es todo:
+
+```json
+{"recordsets": [[{"id": 1}], [{"n": 3}]], "recordset": [{"id": 1}],
+ "output": {"total": 42}, "rowsAffected": [1, 1], "returnValue": 0}
+```
+
+`returnValue` solo está en los procedimientos. Los parámetros de salida
+también se apuntan en `msg.queryParams`. Si algo falla, `msg.error` lleva
+`{message, number, class, state, lineNumber, procName, serverName, code}` y,
+con «lanzar errores», el mensaje va a los `catch` en vez de a la salida.
+
+| SQL Server | `Variant` |
+|---|---|
+| `bit` | booleano |
+| enteros, `float`, `real` | número |
+| `decimal`, `numeric`, `money` | número (`f64`: más de 15 cifras pierden precisión) |
+| `char`, `varchar`, `nchar`, `nvarchar`, `text`, `xml` | texto |
+| `binary`, `varbinary`, `image` | bytes |
+| `uniqueidentifier` | texto en mayúsculas |
+| `date` | texto `2024-03-01` |
+| `time` | texto `10:20:30.500` |
+| `datetime`, `datetime2`, `smalldatetime` | texto ISO 8601 en UTC (`2024-03-01T10:20:30.123Z`); sin zona se entienden en UTC o en hora local según `useUTC` |
+| `datetimeoffset` | texto ISO 8601 pasado a UTC |
+| `FOR JSON` | con `parseJSON`, el JSON ya interpretado; sin él, el texto entero en una fila |
+
+Los tipos de los parámetros se escriben como en el original (`int`,
+`nvarchar(50)`, `decimal(10,2)`, `varbinary(max)`, `datetime2`…) y el valor
+se convierte a ese tipo: las fechas pueden ir como texto ISO 8601 o en
+milisegundos desde 1970, y los bytes como bytes, un array de números o un
+Buffer serializado. Sin tipo, se deduce del valor.
+
+Diferencias con el original:
+
+- Todas las consultas van por `sp_executesql`, con o sin parámetros. Una
+  tabla temporal (`#t`) dura lo que la consulta que la crea.
+- Un parámetro de salida necesita tipo, y los de texto pueden devolver como
+  mucho 4000 caracteres. Los de texto, binario y fecha no empiezan en `NULL`
+  sino vacíos (cadena vacía, 1900-01-01…), por si el procedimiento los lee.
+- `rowsAffected` incluye un 0 por cada sentencia que no cuenta filas (un
+  `CREATE TABLE`, por ejemplo).
+- `msg.sqlInfo` siempre está vacío (tiberius no expone los PRINT) y las
+  plantillas `{{…}}` solo admiten variables, no secciones.
+- Si una petición se pasa del tiempo, su conexión se descarta.
+
+Los tests de SQL Server necesitan un servidor, así que están marcados como
+`#[ignore]`:
+
+```sh
+docker run -d --name mssql -e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=Ferrored.2026' \
+    -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+cargo test --features mssql --test mssql -- --ignored
+```
+
 ## Errores, estado y parada
 
 - **Errores.** Si un nodo falla al procesar un mensaje, los `catch` que le
@@ -262,7 +348,7 @@ Los valores que llegan del servidor se convierten así:
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
   nodos `status`. De los nodos incluidos, lo publican `function`, `rhai`,
-  los de TCP y MQTT, y `OpcUa-Client`.
+  los de TCP y MQTT, `OpcUa-Client` y `MSSQL`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
   ocurre al encolar el mensaje, no al soltarlo.
