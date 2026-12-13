@@ -6,6 +6,8 @@ mod config;
 mod debug;
 mod delay;
 mod function;
+#[cfg(feature = "http")]
+pub mod http;
 mod inject;
 #[cfg(feature = "mssql")]
 mod mssql;
@@ -30,6 +32,8 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("mqtt-broker", config::build);
     registry.register("mqtt in", mqtt::build_in);
     registry.register("mqtt out", mqtt::build_out);
+    #[cfg(feature = "http")]
+    http::register(registry, http::HttpSettings::default());
     registry.register("tcp in", tcp::build_in);
     registry.register("tcp out", tcp::build_out);
     registry.register("tcp request", tcp::build_request);

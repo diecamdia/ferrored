@@ -1,21 +1,37 @@
+use std::net::SocketAddr;
+
 use anyhow::{Context, Result, bail};
 use ferrored::context::{ContextStores, FileStorage, MemoryStorage};
+#[cfg(feature = "http")]
+use ferrored::nodes::http::{self, HttpSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
-const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] <flows.json>
+const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>] <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
-                        el predeterminado); «memory» sigue disponible";
+                        el predeterminado); «memory» sigue disponible
+  --http <dirección>    dónde escucha el servidor de los nodos «http in»
+                        (por defecto 0.0.0.0:1880; vale también solo el puerto);\n                        necesita la feature «http»";
 
 struct Args {
     flows: String,
     context_file: Option<String>,
+    http_listen: Option<SocketAddr>,
+}
+
+/// `0.0.0.0:1880`, `127.0.0.1:8080` o solo el puerto (`8080`).
+fn parse_listen(text: &str) -> Result<SocketAddr> {
+    if let Ok(port) = text.parse::<u16>() {
+        return Ok(SocketAddr::from(([0, 0, 0, 0], port)));
+    }
+    text.parse().with_context(|| format!("dirección no válida para --http: «{text}»"))
 }
 
 fn parse_args() -> Result<Args> {
     let mut flows = None;
     let mut context_file = None;
+    let mut http_listen = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -26,12 +42,15 @@ fn parse_args() -> Result<Args> {
             "--contexto" => {
                 context_file = Some(args.next().context("falta el fichero tras --contexto")?);
             }
+            "--http" => {
+                http_listen = Some(parse_listen(&args.next().context("falta la dirección tras --http")?)?);
+            }
             other if other.starts_with('-') => bail!("opción desconocida: {other}"),
             _ if flows.is_some() => bail!("sobra el argumento «{arg}»"),
             _ => flows = Some(arg),
         }
     }
-    Ok(Args { flows: flows.context("falta el fichero de flujos")?, context_file })
+    Ok(Args { flows: flows.context("falta el fichero de flujos")?, context_file, http_listen })
 }
 
 #[tokio::main]
@@ -55,7 +74,11 @@ async fn main() -> Result<()> {
     };
 
     let flow = Flow::from_file(path)?;
-    let runtime = Runtime::start_with_context(&flow, &Registry::with_builtins(), stores)
+    let registry = match args.http_listen {
+        None => Registry::with_builtins(),
+        Some(listen) => registry_listening_on(listen)?,
+    };
+    let runtime = Runtime::start_with_context(&flow, &registry, stores)
         .with_context(|| format!("no se pudo desplegar {path}"))?;
     info!("{} nodos en marcha desde {path}; Ctrl-C para salir", runtime.node_count());
 
@@ -63,6 +86,19 @@ async fn main() -> Result<()> {
     info!("parando…");
     runtime.shutdown().await;
     Ok(())
+}
+
+/// Los nodos de serie, con el servidor de los `http in` en `listen`.
+#[cfg(feature = "http")]
+fn registry_listening_on(listen: SocketAddr) -> Result<Registry> {
+    let mut registry = Registry::with_builtins();
+    http::register(&mut registry, HttpSettings { listen, ..HttpSettings::default() });
+    Ok(registry)
+}
+
+#[cfg(not(feature = "http"))]
+fn registry_listening_on(listen: SocketAddr) -> Result<Registry> {
+    bail!("--http {listen}: los nodos HTTP necesitan ferrored compilado con la feature «http»")
 }
 
 /// Ctrl-C o, en Unix, también SIGTERM (lo que envían systemd o `kill`).
