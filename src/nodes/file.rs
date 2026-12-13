@@ -95,8 +95,10 @@ impl Encoding {
             Self::Latin1 => data.iter().map(|&b| b as char).collect(),
             Self::Utf16Le => {
                 let units = data
-                    .chunks_exact(2)
-                    .map(|p| u16::from_le_bytes([p[0], p[1]]));
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| u16::from_le_bytes(*p));
                 let mut text: String = char::decode_utf16(units)
                     .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
                     .collect();
@@ -134,7 +136,9 @@ fn decode_base64(text: &str) -> Vec<u8> {
 /// que no es válido.
 fn decode_hex(text: &str) -> Vec<u8> {
     text.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map_while(|pair| {
             std::str::from_utf8(pair)
                 .ok()
