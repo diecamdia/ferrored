@@ -9,9 +9,12 @@ retocarlo**.
 Las reglas de abajo están numeradas para poder citarlas («no cumple R4.2») y
 cada una se puede comprobar mirando el PR. Antes de fusionarse, cada PR de un
 colaborador se revisa contra ellas; la [lista de comprobación](#lista-de-comprobación)
-del final es la misma que aparece en la plantilla del PR. Quien mantiene el
-proyecto tiene la última palabra y puede aceptar excepciones si el PR las
-explica.
+del final es la misma que aparece en la plantilla del PR. Un revisor
+automático (un agente de Claude en GitHub Actions, ver
+[`.github/revisor/`](.github/revisor/instrucciones.md)) deja en el PR un
+comentario que repasa las reglas una a una; quien mantiene el proyecto lo
+lanza escribiendo `/revisar` en el PR. Quien mantiene el proyecto tiene la
+última palabra y puede aceptar excepciones si el PR las explica.
 
 Si vas a hacer algo grande (un nodo nuevo, un cambio en el runtime, una
 dependencia pesada), abre antes un issue para hablarlo: ahorra trabajo a
