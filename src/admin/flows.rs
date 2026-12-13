@@ -1,0 +1,175 @@
+//! Los flujos tal como los guarda y los lee el editor: revisión, credenciales
+//! y fichero.
+//!
+//! Node-RED guarda las credenciales aparte (`flows_cred.json`, cifrado) y no
+//! las devuelve nunca al editor. ferrored las lee dentro de cada nodo de
+//! flows.json (`"credentials": {...}`), así que aquí se quitan al enviar los
+//! flujos al editor y se vuelven a poner al recibirlos.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use anyhow::{Context as _, Result};
+use serde_json::{Map, Value};
+
+/// Lo que el editor manda en lugar de una contraseña que no ha cambiado.
+const UNCHANGED_PASSWORD: &str = "__PWRD__";
+
+/// Un resumen de los flujos que cambia con cualquier cambio en ellos: la
+/// «revisión» con la que el editor detecta que otro ha desplegado antes.
+pub fn revision(flows: &[Value]) -> String {
+    // FNV-1a de 64 bits sobre el JSON; no hace falta nada criptográfico.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in Value::Array(flows.to_vec()).to_string().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Los flujos sin credenciales, para enviarlos al editor.
+pub fn without_credentials(flows: &[Value]) -> Vec<Value> {
+    flows
+        .iter()
+        .map(|node| match node {
+            Value::Object(map) if map.contains_key("credentials") => {
+                let mut map = map.clone();
+                map.remove("credentials");
+                Value::Object(map)
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// Pone en los flujos que llegan del editor las credenciales que ya había:
+/// el editor solo manda las que han cambiado, y en lugar de una contraseña
+/// sin cambios manda `__PWRD__`.
+pub fn merge_credentials(new: &mut [Value], old: &[Value]) {
+    let old: HashMap<&str, &Map<String, Value>> = old
+        .iter()
+        .filter_map(|node| {
+            let id = node.get("id")?.as_str()?;
+            Some((id, node.get("credentials")?.as_object()?))
+        })
+        .collect();
+    for node in new.iter_mut() {
+        let Some(map) = node.as_object_mut() else {
+            continue;
+        };
+        let previous = map
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| old.get(id))
+            .map(|c| (*c).clone());
+        let sent = map.remove("credentials");
+        let mut merged = previous.unwrap_or_default();
+        if let Some(Value::Object(sent)) = sent {
+            for (key, value) in sent {
+                if key.starts_with("has_") || value.as_str() == Some(UNCHANGED_PASSWORD) {
+                    continue;
+                }
+                merged.insert(key, value);
+            }
+        }
+        if !merged.is_empty() {
+            map.insert("credentials".to_string(), Value::Object(merged));
+        }
+    }
+}
+
+/// Las credenciales de un nodo como las ve el editor: `has_<campo>` dice si
+/// hay valor y los campos secretos no se envían.
+pub fn safe_credentials(flows: &[Value], id: &str) -> Value {
+    let credentials = flows
+        .iter()
+        .find(|node| node.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|node| node.get("credentials"))
+        .and_then(Value::as_object);
+    let mut safe = Map::new();
+    for (key, value) in credentials.into_iter().flatten() {
+        let present = !value.is_null() && value.as_str() != Some("");
+        safe.insert(format!("has_{key}"), Value::Bool(present));
+        if !is_secret(key) {
+            safe.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(safe)
+}
+
+/// Sin las definiciones de los nodos no se sabe qué campos son de tipo
+/// contraseña: se toman por secretos los que lo parecen por el nombre.
+fn is_secret(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["pass", "pwd", "secret", "token", "key"]
+        .iter()
+        .any(|w| key.contains(w))
+}
+
+/// Lee los flujos de un fichero; si no existe, no hay flujos.
+pub fn load(path: &Path) -> Result<Vec<Value>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("no se pudo leer {}", path.display())),
+    };
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(&text)
+        .with_context(|| format!("{} debe ser un array JSON de nodos", path.display()))
+}
+
+/// Guarda los flujos con formato legible, sin dejar el fichero a medias si
+/// algo falla: se escribe al lado y se renombra.
+pub fn save(path: &Path, flows: &[Value]) -> Result<()> {
+    let text = serde_json::to_string_pretty(flows)?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, text)
+        .with_context(|| format!("no se pudo escribir {}", Path::new(&tmp).display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("no se pudo guardar {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn credentials_survive_the_editor() {
+        let old = vec![
+            json!({"id": "b", "type": "mqtt-broker", "credentials": {"user": "u", "password": "p"}}),
+        ];
+        let sent = without_credentials(&old);
+        assert_eq!(sent, vec![json!({"id": "b", "type": "mqtt-broker"})]);
+
+        // Sin tocar las credenciales, el editor no manda nada.
+        let mut back = sent.clone();
+        merge_credentials(&mut back, &old);
+        assert_eq!(back, old);
+
+        // Cambia el usuario y deja la contraseña.
+        let mut back = vec![json!({"id": "b", "type": "mqtt-broker",
+            "credentials": {"user": "v", "password": "__PWRD__", "has_password": true}})];
+        merge_credentials(&mut back, &old);
+        assert_eq!(
+            back[0]["credentials"],
+            json!({"user": "v", "password": "p"})
+        );
+
+        assert_eq!(
+            safe_credentials(&old, "b"),
+            json!({"has_user": true, "user": "u", "has_password": true})
+        );
+        assert_eq!(safe_credentials(&old, "x"), json!({}));
+    }
+
+    #[test]
+    fn revision_follows_changes() {
+        let a = vec![json!({"id": "a"})];
+        let b = vec![json!({"id": "b"})];
+        assert_eq!(revision(&a), revision(&a.clone()));
+        assert_ne!(revision(&a), revision(&b));
+    }
+}

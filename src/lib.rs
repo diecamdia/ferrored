@@ -3,6 +3,8 @@
 //! Lee un `flows.json` exportado desde el editor de Node-RED y lo ejecuta:
 //! cada nodo es una tarea de tokio y cada cable, un canal.
 
+#[cfg(feature = "http")]
+pub mod admin;
 pub mod context;
 pub mod flow;
 pub mod lenient;
@@ -15,7 +17,7 @@ pub mod variant;
 
 pub use flow::{Flow, NodeConfig};
 pub use msg::Msg;
-pub use runtime::{Node, NodeContext, Registry, Runtime};
+pub use runtime::{Events, Node, NodeContext, Registry, Runtime};
 pub use variant::{Bytes, Object, Variant};
 
 // Para la macro `variant!`.

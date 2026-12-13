@@ -4,8 +4,9 @@ Un runtime al estilo [Node-RED](https://nodered.org) escrito en Rust. Proyecto
 experimental: lee un `flows.json` exportado desde el editor de Node-RED y lo
 ejecuta, sin Node.js.
 
-De momento no hay editor propio: los flujos se dibujan en Node-RED, se exportan
-(menú → Exportar → JSON) y se ejecutan aquí.
+No tiene editor propio: los flujos se dibujan en Node-RED y se exportan (menú
+→ Exportar → JSON) o, con la feature `http`, se usa el [editor de Node-RED
+conectado a ferrored](#el-editor-de-node-red) y se despliegan desde él.
 
 ## Uso
 
@@ -20,6 +21,7 @@ cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broke
 cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
+cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
 cargo run -- examples/opcua.json     # en otra terminal, un cliente
@@ -46,7 +48,7 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | Nodo       | Soportado                                                                 | Pendiente                                   |
 |------------|---------------------------------------------------------------------------|---------------------------------------------|
 | `inject`   | una vez al arrancar, intervalo, cron (intervalo entre horas, hora fija, cualquier expresión), propiedades extra | JSONata                                     |
-| `debug`    | mensaje completo o una propiedad, activo/inactivo                          | JSONata, estado en el editor                |
+| `debug`    | mensaje completo o una propiedad, activo/inactivo; barra de depuración del editor | JSONata, estado en el editor                |
 | `change`   | fijar, buscar y reemplazar (texto, regex u otra propiedad), borrar, mover; sobre `msg`, `flow` y `global` | JSONata                                     |
 | `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
@@ -351,7 +353,7 @@ cargo test --features mssql --test mssql -- --ignored
   vuelve a fallar en el mismo nodo a través de un `catch` se corta a la
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
-  nodos `status`. De los nodos incluidos, lo publican `function`, `rhai`,
+  nodos `status`; con el [editor](#el-editor-de-node-red), también debajo de cada nodo. De los nodos incluidos, lo publican `function`, `rhai`,
   los de TCP y MQTT, `OpcUa-Client` y `MSSQL`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
@@ -426,6 +428,73 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
   `flows_cred.json`, se pueden poner en el propio nodo:
   `"credentials": {"user": "…", "password": "…"}`.
 - Los tests de MQTT arrancan un broker `rumqttd` dentro del propio test.
+
+## El editor de Node-RED
+
+Con la feature `http`, ferrored abre la API de administración de Node-RED (la
+que usa su editor) y el editor oficial se conecta a él: se dibuja, se pulsa
+«Deploy» y los flujos se despliegan en caliente en ferrored, sin reiniciarlo.
+Los botones de `inject` y `debug`, la barra de depuración, el estado de los
+nodos y la barra de contexto funcionan igual que en Node-RED.
+
+ferrored no trae el editor (es código de Node-RED): lo sirve de una carpeta
+donde se haya instalado Node-RED con npm. Basta con instalarlo, no hace falta
+arrancarlo:
+
+```sh
+mkdir ~/node-red && cd ~/node-red && npm install node-red   # una vez
+cargo run --features http -- --editor ~/node-red mis-flujos.json
+```
+
+y abrir <http://localhost:1880>. El fichero de flujos se lee al arrancar (si
+no existe, se empieza en blanco) y se reescribe en cada despliegue. Los nodos
+de terceros instalados en esa misma carpeta (`npm install
+node-red-contrib-opcua`, por ejemplo) aparecen también en la paleta.
+
+Opciones:
+
+```sh
+cargo run --features http -- --editor ~/node-red --admin 0.0.0.0:1880 flows.json   # accesible desde otras máquinas
+cargo run --features http -- --admin 1880 flows.json                              # solo la API, sin editor
+cargo run --features http -- --editor ~/node-red --http 8080 flows.json          # http in en otro puerto
+```
+
+`--editor` sin `--admin` escucha solo en local (`127.0.0.1:1880`). Como en
+Node-RED, los `http in` comparten el puerto del editor salvo que se indique
+otro con `--http`.
+
+La API (`src/admin/`) atiende `GET/POST /flows` (versiones 1 y 2 de la API,
+con la revisión para detectar despliegues de otro y `reload` para releer el
+fichero), `/flows/state`, `/settings`, `/settings/user`, `/nodes`,
+`/nodes/messages`, `/icons`, `/locales`, `/plugins`, `/credentials`,
+`/context`, `POST /inject/<id>`, `POST /debug/<id>/<enable|disable>` y el
+WebSocket `/comms`.
+
+Diferencias con Node-RED:
+
+- **No hay autenticación** (`adminAuth`): cualquiera que llegue al puerto
+  puede leer y desplegar flujos. Por eso `--editor` escucha en local si no se
+  dice otra cosa.
+- Todo despliegue es completo: «solo flujos modificados» y «solo nodos
+  modificados» paran y arrancan todos los nodos. El contexto se conserva.
+- Si un nodo no se puede desplegar (configuración no soportada), se rechaza
+  el despliegue entero con el error, el editor lo muestra y sigue en marcha
+  lo anterior. Node-RED despliega lo demás y deja ese nodo con error. Los
+  tipos de nodo que ferrored no conoce se aceptan y se ignoran, con un aviso.
+- Las credenciales se guardan dentro de flows.json (`"credentials"` en cada
+  nodo, sin cifrar) y no en `flows_cred.json`. El editor nunca las recibe:
+  ve `has_<campo>` y los campos que no parecen secretos (sin `pass`, `pwd`,
+  `secret`, `token` ni `key` en el nombre), porque ferrored no conoce las
+  definiciones de los nodos.
+- La paleta muestra todos los nodos de la instalación de Node-RED, también
+  los que ferrored no sabe ejecutar. No se pueden instalar nodos desde el
+  editor, no hay biblioteca, proyectos, diagnósticos ni `/flow/<id>`.
+- El botón de un `inject` lo dispara con sus propiedades: no admite las que
+  se cambian en el momento («inject now» con valores distintos).
+- Las rutas de la API van antes que las de los `http in`: un `http in` en
+  `/flows` o en `/` no es alcanzable si comparte el puerto con el editor.
+- Los errores de los nodos llegan a la barra de depuración; los avisos del
+  runtime, no (van a stderr).
 
 ## Cómo está hecho
 
@@ -519,8 +588,7 @@ buenos ejemplos.
 
 - OPC UA: eventos, métodos y estructuras propias (ExtensionObject).
 - `link in` / `link out` y subflujos.
-- API HTTP de administración compatible con la de Node-RED, para desplegar
-  desde el editor original.
+- Despliegues parciales («solo nodos modificados») en la API de administración.
 - Nodos como módulos WASM cargados en caliente.
 
 ## Licencia
