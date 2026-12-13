@@ -33,6 +33,12 @@ Hace falta un Rust estable reciente (el proyecto usa la edición 2024).
 Los tests no necesitan servicios externos: los de TCP usan sockets en
 `127.0.0.1` y los de MQTT y OPC UA arrancan su propio servidor dentro del test.
 
+La CI (`.github/workflows/ci.yml`) pasa en cada PR `cargo clippy --all-targets
+-- -D warnings` y `cargo test` con las features por defecto, con
+`--no-default-features` y con `--all-features`, y además los tests de SQL
+Server (`tests/mssql.rs`) contra un servidor en un contenedor. Un PR tiene que
+llegar con la CI en verde.
+
 ## Las reglas
 
 ### R1. Calidad del código
