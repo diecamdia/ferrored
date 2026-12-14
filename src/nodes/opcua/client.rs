@@ -210,9 +210,11 @@ async fn connect(
                     }
                 });
                 if session.wait_for_connection().await {
+                    // Primero la sesión y luego el estado: quien vea
+                    // «connected» ya puede usarla.
+                    let _ = tx.send(Some(session));
                     ctx.status(variant!({"fill": "green", "shape": "dot", "text": "connected"}))
                         .await;
-                    let _ = tx.send(Some(session));
                 }
                 return;
             }
