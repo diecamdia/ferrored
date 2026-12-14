@@ -75,7 +75,12 @@ struct ContextInner {
     /// Los `catch`, `status` y `complete` que escuchan a este nodo.
     listeners: Listeners,
     shared: Arc<Shared>,
+    events: Option<Events>,
 }
+
+/// Quien observa el runtime desde fuera, como el editor de Node-RED: recibe
+/// cada evento con su tema (`status/<id>`, `debug`) y sus datos.
+pub type Events = Arc<dyn Fn(&str, Variant) + Send + Sync>;
 
 /// Recursos que comparten varios nodos de un mismo despliegue, como la
 /// conexión a un broker MQTT o las sesiones TCP abiertas.
@@ -144,6 +149,10 @@ impl NodeContext {
         if !caught {
             error!("[{}] {text}", self.label());
         }
+        // Como el log de errores de Node-RED, que acaba en la barra de depuración.
+        self.publish("debug", || {
+            variant!({"id": self.id(), "name": self.name(), "level": 20, "msg": text})
+        });
     }
 
     async fn send_to_catchers(&self, text: &str, mut msg: Msg) -> bool {
@@ -185,12 +194,26 @@ impl NodeContext {
         caught
     }
 
+    /// Publica un evento para quien observe el runtime (ver [`Events`]). Si
+    /// nadie observa, no hace nada.
+    pub fn publish(&self, topic: &str, data: impl FnOnce() -> Variant) {
+        if let Some(events) = &self.inner.events {
+            events(topic, data());
+        }
+    }
+
+    /// Hay alguien observando el runtime desde fuera.
+    pub fn observed(&self) -> bool {
+        self.inner.events.is_some()
+    }
+
     /// Publica el estado del nodo, como `node.status()` en Node-RED: un objeto
     /// `{fill, shape, text}`, o un valor suelto que hace de texto. Lo reciben
-    /// los nodos `status` que escuchan a este.
+    /// los nodos `status` que escuchan a este y, como evento `status/<id>`,
+    /// quien observe el runtime.
     pub async fn status(&self, status: impl Into<Variant>) {
         let targets = &self.inner.listeners.status;
-        if targets.is_empty() {
+        if targets.is_empty() && !self.observed() {
             return;
         }
         let mut status = match status.into() {
@@ -202,6 +225,10 @@ impl NodeContext {
             && !text.is_string()
         {
             *text = Variant::String(to_js_string(text));
+        }
+        self.publish(&format!("status/{}", self.id()), || Variant::Object(status.clone()));
+        if targets.is_empty() {
+            return;
         }
         status.insert(
             "source".to_string(),
@@ -312,6 +339,17 @@ impl Runtime {
         registry: &Registry,
         stores: ContextStores,
     ) -> Result<Self> {
+        Self::start_with_events(flow, registry, stores, None)
+    }
+
+    /// Como [`start_with_context`](Self::start_with_context), y además los
+    /// nodos publican sus eventos (estado, depuración) en `events`.
+    pub fn start_with_events(
+        flow: &Flow,
+        registry: &Registry,
+        stores: ContextStores,
+        events: Option<Events>,
+    ) -> Result<Self> {
         let mut built = Vec::new();
         let mut unknown: BTreeMap<&str, usize> = BTreeMap::new();
         for cfg in flow.runnable() {
@@ -364,6 +402,7 @@ impl Runtime {
                     scopes: Scopes::new(&stores, &cfg.id, cfg.z.as_deref().unwrap_or_default()),
                     listeners: listeners.remove(&cfg.id).unwrap_or_default(),
                     shared: shared.clone(),
+                    events: events.clone(),
                 }),
             };
             tasks.spawn(run_node(node, rx, ctx, stopping.clone()));

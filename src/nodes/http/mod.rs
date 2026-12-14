@@ -4,15 +4,24 @@
 //!
 //! Como en Node-RED, el servidor solo se abre si el flujo tiene algún
 //! `http in`. Escucha en la dirección de [`HttpSettings::listen`]
-//! (`0.0.0.0:1880` si no se indica otra, el `uiPort` de Node-RED).
+//! (`0.0.0.0:1880` si no se indica otra, el `uiPort` de Node-RED), o
+//! comparte el servidor de la API de administración si se le da un
+//! [`HttpMount`], como hace Node-RED con su puerto 1880.
 
 mod request;
 mod server;
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::{Request, Response, StatusCode};
 
 use crate::runtime::Registry;
 use crate::variant::Variant;
@@ -30,6 +39,9 @@ pub struct HttpSettings {
     /// Límite de tiempo de un `http request` (`httpRequestTimeout`); un
     /// mensaje puede cambiarlo con `msg.requestTimeout`.
     pub request_timeout: Duration,
+    /// Si está, los `http in` no abren su propio puerto: atienden sus rutas
+    /// desde el servidor que monta este punto (la API de administración).
+    pub mount: Option<HttpMount>,
 }
 
 impl Default for HttpSettings {
@@ -39,7 +51,63 @@ impl Default for HttpSettings {
             max_body: 5 * 1024 * 1024,
             response_timeout: Duration::from_secs(120),
             request_timeout: Duration::from_secs(120),
+            mount: None,
         }
+    }
+}
+
+/// Respuesta de los servidores HTTP de ferrored.
+pub type HttpResponse = Response<Full<Bytes>>;
+
+type BoxedResponse = Pin<Box<dyn Future<Output = HttpResponse> + Send>>;
+type Handler = Arc<dyn Fn(Request<Incoming>, SocketAddr) -> BoxedResponse + Send + Sync>;
+
+/// Punto donde un servidor de fuera del despliegue deja que los `http in`
+/// del despliegue en marcha atiendan las peticiones que él no atiende.
+#[derive(Clone)]
+pub struct HttpMount {
+    addr: SocketAddr,
+    handler: Arc<Mutex<Option<Handler>>>,
+}
+
+impl HttpMount {
+    /// Un punto de montaje vacío para el servidor que escucha en `addr`.
+    pub fn new(addr: SocketAddr) -> Self {
+        HttpMount { addr, handler: Arc::default() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Handler>> {
+        self.handler.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, handler: Handler) {
+        *self.lock() = Some(handler);
+    }
+
+    /// Suelta las rutas del despliegue anterior.
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
+
+    /// Atiende una petición con las rutas de los `http in`; sin ningún
+    /// despliegue montado, 404.
+    pub async fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> HttpResponse {
+        let handler = self.lock().clone();
+        match handler {
+            Some(handler) => handler(req, peer).await,
+            None => {
+                let text = format!("Cannot {} {}", req.method(), req.uri().path());
+                let mut response = Response::new(Full::new(Bytes::from(text)));
+                *response.status_mut() = StatusCode::NOT_FOUND;
+                response
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for HttpMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpMount").field("addr", &self.addr).finish_non_exhaustive()
     }
 }
 

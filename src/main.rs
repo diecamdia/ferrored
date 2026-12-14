@@ -3,35 +3,49 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, bail};
 use ferrored::context::{ContextStores, FileStorage, MemoryStorage};
 #[cfg(feature = "http")]
-use ferrored::nodes::http::{self, HttpSettings};
+use ferrored::admin::{self, Admin, AdminOptions};
+#[cfg(feature = "http")]
+use ferrored::nodes::http::{self, HttpMount, HttpSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
-const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>] <flows.json>
+const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
+                [--admin <dirección:puerto>] [--editor <carpeta>] <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
                         el predeterminado); «memory» sigue disponible
   --http <dirección>    dónde escucha el servidor de los nodos «http in»
-                        (por defecto 0.0.0.0:1880; vale también solo el puerto);\n                        necesita la feature «http»";
+                        (por defecto 0.0.0.0:1880; vale también solo el puerto);
+                        necesita la feature «http»
+  --admin <dirección>   abre la API de administración de Node-RED para que el
+                        editor despliegue en caliente; los «http in» comparten
+                        su puerto si no se indica --http; necesita la feature «http»
+  --editor <carpeta>    sirve también el editor de Node-RED desde una carpeta
+                        donde se haya hecho «npm install node-red» (sin --admin,
+                        en 127.0.0.1:1880)";
 
 struct Args {
     flows: String,
     context_file: Option<String>,
     http_listen: Option<SocketAddr>,
+    admin_listen: Option<SocketAddr>,
+    editor: Option<String>,
 }
 
 /// `0.0.0.0:1880`, `127.0.0.1:8080` o solo el puerto (`8080`).
-fn parse_listen(text: &str) -> Result<SocketAddr> {
+fn parse_listen(option: &str, text: &str) -> Result<SocketAddr> {
     if let Ok(port) = text.parse::<u16>() {
         return Ok(SocketAddr::from(([0, 0, 0, 0], port)));
     }
-    text.parse().with_context(|| format!("dirección no válida para --http: «{text}»"))
+    text.parse().with_context(|| format!("dirección no válida para {option}: «{text}»"))
 }
 
 fn parse_args() -> Result<Args> {
     let mut flows = None;
     let mut context_file = None;
     let mut http_listen = None;
+    let mut admin_listen = None;
+    let mut editor = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -43,14 +57,30 @@ fn parse_args() -> Result<Args> {
                 context_file = Some(args.next().context("falta el fichero tras --contexto")?);
             }
             "--http" => {
-                http_listen = Some(parse_listen(&args.next().context("falta la dirección tras --http")?)?);
+                http_listen = Some(parse_listen("--http", &args.next().context("falta la dirección tras --http")?)?);
+            }
+            "--admin" => {
+                admin_listen = Some(parse_listen("--admin", &args.next().context("falta la dirección tras --admin")?)?);
+            }
+            "--editor" => {
+                editor = Some(args.next().context("falta la carpeta tras --editor")?);
             }
             other if other.starts_with('-') => bail!("opción desconocida: {other}"),
             _ if flows.is_some() => bail!("sobra el argumento «{arg}»"),
             _ => flows = Some(arg),
         }
     }
-    Ok(Args { flows: flows.context("falta el fichero de flujos")?, context_file, http_listen })
+    // El editor sin más: en local, en el puerto de Node-RED.
+    if editor.is_some() && admin_listen.is_none() {
+        admin_listen = Some(SocketAddr::from(([127, 0, 0, 1], 1880)));
+    }
+    Ok(Args {
+        flows: flows.context("falta el fichero de flujos")?,
+        context_file,
+        http_listen,
+        admin_listen,
+        editor,
+    })
 }
 
 #[tokio::main]
@@ -73,6 +103,10 @@ async fn main() -> Result<()> {
             .with("memory", MemoryStorage::default()),
     };
 
+    if let Some(listen) = args.admin_listen {
+        return run_admin(&args, listen, stores).await;
+    }
+
     let flow = Flow::from_file(path)?;
     let registry = match args.http_listen {
         None => Registry::with_builtins(),
@@ -86,6 +120,57 @@ async fn main() -> Result<()> {
     info!("parando…");
     runtime.shutdown().await;
     Ok(())
+}
+
+/// Con la API de administración: los flujos se despliegan desde el editor.
+#[cfg(feature = "http")]
+async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("no se pudo escuchar en {listen}"))?;
+    let addr = listener.local_addr()?;
+    // Los `http in` usan el mismo servidor salvo que se pida otro puerto.
+    let mut registry = Registry::with_builtins();
+    let mount = match args.http_listen {
+        Some(http_listen) if http_listen != listen => {
+            http::register(&mut registry, HttpSettings { listen: http_listen, ..HttpSettings::default() });
+            None
+        }
+        _ => {
+            let mount = HttpMount::new(addr);
+            http::register(&mut registry, HttpSettings { mount: Some(mount.clone()), ..HttpSettings::default() });
+            Some(mount)
+        }
+    };
+    let flows_file = std::path::PathBuf::from(&args.flows);
+    info!("flujos en {}", admin::describe(&flows_file));
+    let admin = Admin::new(AdminOptions {
+        flows_file,
+        editor: args.editor.as_ref().map(std::path::PathBuf::from),
+        registry,
+        stores,
+        mount,
+    })?;
+    admin.start().await?;
+    info!("{} nodos en marcha desde {}", admin.node_count().await, args.flows);
+    let server = admin.clone();
+    tokio::spawn(async move { server.serve(listener).await });
+    if args.editor.is_some() {
+        info!("editor de Node-RED en http://{addr}/; Ctrl-C para salir");
+    } else {
+        info!("API de administración en http://{addr}/; Ctrl-C para salir");
+    }
+
+    wait_for_stop_signal().await?;
+    info!("parando…");
+    admin.shutdown().await;
+    Ok(())
+}
+
+#[cfg(not(feature = "http"))]
+async fn run_admin(args: &Args, listen: SocketAddr, _stores: ContextStores) -> Result<()> {
+    let option = if args.editor.is_some() { "--editor" } else { "--admin" };
+    bail!("{option} ({listen}): la API de administración necesita ferrored compilado con la feature «http»")
 }
 
 /// Los nodos de serie, con el servidor de los `http in` en `listen`.

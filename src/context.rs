@@ -188,7 +188,9 @@ fn revive_buffers(value: Variant) -> Variant {
 }
 
 /// Los almacenes disponibles, por nombre. Sin configurar nada hay uno solo,
-/// `memory`, en memoria.
+/// `memory`, en memoria. Una copia comparte los mismos almacenes: así el
+/// contexto sobrevive a un nuevo despliegue.
+#[derive(Clone)]
 pub struct ContextStores {
     stores: Vec<(String, Arc<dyn ContextStorage>)>,
     default: usize,

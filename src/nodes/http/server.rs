@@ -217,6 +217,22 @@ impl Server {
         let result = self
             .listening
             .get_or_init(|| async {
+                if let Some(mount) = &self.settings.mount {
+                    // Sin puerto propio: el servidor de fuera llama a este. Con
+                    // una referencia débil, para no alargar la vida del despliegue.
+                    let server = Arc::downgrade(self);
+                    mount.set(Arc::new(move |req, peer| {
+                        let server = server.upgrade();
+                        Box::pin(async move {
+                            match server {
+                                Some(server) => server.handle(req, peer).await,
+                                None => text_response(StatusCode::NOT_FOUND, "el flujo se ha parado".into()),
+                            }
+                        })
+                    }));
+                    info!("rutas de los «http in» montadas en el servidor de {}", mount.addr);
+                    return Ok(mount.addr);
+                }
                 let listener = TcpListener::bind(self.settings.listen)
                     .await
                     .map_err(|e| format!("no se pudo escuchar en {}: {e}", self.settings.listen))?;
