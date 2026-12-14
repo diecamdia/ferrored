@@ -10,7 +10,8 @@ use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
-                [--admin <dirección:puerto>] [--editor <carpeta>] <flows.json>
+                [--admin <dirección:puerto>] [--editor <carpeta>] [--hilos <n>]
+                <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
                         el predeterminado); «memory» sigue disponible
@@ -22,7 +23,10 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         su puerto si no se indica --http; necesita la feature «http»
   --editor <carpeta>    sirve también el editor de Node-RED desde una carpeta
                         donde se haya hecho «npm install node-red» (sin --admin,
-                        en 127.0.0.1:1880)";
+                        en 127.0.0.1:1880)
+  --hilos <n>           hilos de trabajo de tokio; con 1 todo corre en un solo
+                        hilo (planificador current_thread), que suele ir más
+                        rápido con nodos function; por defecto, uno por núcleo";
 
 struct Args {
     flows: String,
@@ -30,6 +34,8 @@ struct Args {
     http_listen: Option<SocketAddr>,
     admin_listen: Option<SocketAddr>,
     editor: Option<String>,
+    /// `None`: lo que elija tokio (un hilo por núcleo).
+    threads: Option<usize>,
 }
 
 /// `0.0.0.0:1880`, `127.0.0.1:8080` o solo el puerto (`8080`).
@@ -40,13 +46,25 @@ fn parse_listen(option: &str, text: &str) -> Result<SocketAddr> {
     text.parse().with_context(|| format!("dirección no válida para {option}: «{text}»"))
 }
 
+/// Cuántos hilos de trabajo: un entero de 1 en adelante.
+fn parse_threads(text: &str) -> Result<usize> {
+    match text.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => bail!("número de hilos no válido para --hilos: «{text}» (debe ser 1 o más)"),
+    }
+}
+
 fn parse_args() -> Result<Args> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut flows = None;
     let mut context_file = None;
     let mut http_listen = None;
     let mut admin_listen = None;
     let mut editor = None;
-    let mut args = std::env::args().skip(1);
+    let mut threads = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" | "--ayuda" => {
@@ -65,6 +83,9 @@ fn parse_args() -> Result<Args> {
             "--editor" => {
                 editor = Some(args.next().context("falta la carpeta tras --editor")?);
             }
+            "--hilos" => {
+                threads = Some(parse_threads(&args.next().context("falta el número tras --hilos")?)?);
+            }
             other if other.starts_with('-') => bail!("opción desconocida: {other}"),
             _ if flows.is_some() => bail!("sobra el argumento «{arg}»"),
             _ => flows = Some(arg),
@@ -80,11 +101,27 @@ fn parse_args() -> Result<Args> {
         http_listen,
         admin_listen,
         editor,
+        threads,
     })
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// El runtime de tokio: con un hilo, el planificador `current_thread`, que se
+/// ahorra el reparto de tareas entre hilos (el nodo function va unas 3 veces
+/// más rápido así, ver `examples/carga.rs`); con más, `multi_thread`.
+fn build_tokio(threads: Option<usize>) -> std::io::Result<tokio::runtime::Runtime> {
+    let mut builder = match threads {
+        Some(1) => tokio::runtime::Builder::new_current_thread(),
+        Some(n) => {
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(n);
+            builder
+        }
+        None => tokio::runtime::Builder::new_multi_thread(),
+    };
+    builder.enable_all().build()
+}
+
+fn main() -> Result<()> {
     // Los logs del runtime van a stderr; stdout queda para la salida de los nodos debug.
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
 
@@ -95,6 +132,11 @@ async fn main() -> Result<()> {
             std::process::exit(2);
         }
     };
+    let tokio = build_tokio(args.threads).context("no se pudo arrancar tokio")?;
+    tokio.block_on(run(args))
+}
+
+async fn run(args: Args) -> Result<()> {
     let path = &args.flows;
 
     let stores = match &args.context_file {
@@ -200,4 +242,56 @@ async fn wait_for_stop_signal() -> Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args> {
+        parse_args_from(args.iter().map(|a| a.to_string()))
+    }
+
+    #[test]
+    fn sin_hilos_usa_el_valor_de_tokio() {
+        let args = parse(&["flujos.json"]).unwrap();
+        assert_eq!(args.threads, None);
+        assert_eq!(args.flows, "flujos.json");
+    }
+
+    #[test]
+    fn hilos_lee_el_numero() {
+        assert_eq!(parse(&["--hilos", "1", "f.json"]).unwrap().threads, Some(1));
+        assert_eq!(parse(&["f.json", "--hilos", "4"]).unwrap().threads, Some(4));
+    }
+
+    #[test]
+    fn hilos_rechaza_cero_y_texto() {
+        for bad in ["0", "-1", "dos", ""] {
+            let err = parse(&["--hilos", bad, "f.json"]).err().unwrap();
+            assert!(format!("{err:#}").contains("--hilos"), "{bad}: {err:#}");
+        }
+        assert!(parse(&["f.json", "--hilos"]).is_err());
+    }
+
+    #[test]
+    fn un_hilo_es_current_thread() {
+        use tokio::runtime::RuntimeFlavor;
+        let tokio = build_tokio(Some(1)).unwrap();
+        assert_eq!(tokio.handle().runtime_flavor(), RuntimeFlavor::CurrentThread);
+        // Todo en el mismo hilo que hace block_on.
+        let here = std::thread::current().id();
+        let there = tokio.block_on(async { tokio::spawn(async { std::thread::current().id() }).await.unwrap() });
+        assert_eq!(here, there);
+    }
+
+    #[test]
+    fn varios_hilos_es_multi_thread() {
+        use tokio::runtime::RuntimeFlavor;
+        let tokio = build_tokio(Some(2)).unwrap();
+        assert_eq!(tokio.handle().runtime_flavor(), RuntimeFlavor::MultiThread);
+        assert_eq!(tokio.metrics().num_workers(), 2);
+        let tokio = build_tokio(None).unwrap();
+        assert_eq!(tokio.handle().runtime_flavor(), RuntimeFlavor::MultiThread);
+    }
 }
