@@ -56,19 +56,27 @@ fn first_debug_line(args: &[&str]) -> String {
             }
         }
     });
-    let line = rx.recv_timeout(Duration::from_secs(30)).expect("el flujo no imprimió nada");
+    let line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("el flujo no imprimió nada");
     let _ = std::fs::remove_file(flow);
     line
 }
 
 #[test]
 fn runs_a_flow_on_one_thread() {
-    assert_eq!(first_debug_line(&["--hilos", "1"]), "[salida] msg.payload = 42");
+    assert_eq!(
+        first_debug_line(&["--hilos", "1"]),
+        "[salida] msg.payload = 42"
+    );
 }
 
 #[test]
 fn runs_a_flow_on_several_threads() {
-    assert_eq!(first_debug_line(&["--hilos", "3"]), "[salida] msg.payload = 42");
+    assert_eq!(
+        first_debug_line(&["--hilos", "3"]),
+        "[salida] msg.payload = 42"
+    );
 }
 
 #[test]
