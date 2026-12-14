@@ -24,6 +24,11 @@ use tokio::time::timeout;
 
 const NS_URI: &str = "urn:ferrored:pruebas";
 
+/// Los servidores de los tests comparten par de claves: el primero lo genera
+/// y los demás lo leen. Generar una clave RSA sin optimizar tarda segundos, y
+/// con un par por test la CI se llenaba de generaciones a la vez.
+static SERVER_KEYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Server {
     handle: ServerHandle,
     url: String,
@@ -40,8 +45,8 @@ async fn start_server() -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let url = format!("opc.tcp://127.0.0.1:{port}/");
-    let pki =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pki-servidor-{port}"));
+    let pki = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pki-servidor");
+    let _one_at_a_time = SERVER_KEYS.lock().unwrap_or_else(|e| e.into_inner());
     let (server, handle) = ServerBuilder::new()
         .application_name("servidor de pruebas")
         .application_uri("urn:ferrored:servidor")
@@ -70,6 +75,7 @@ async fn start_server() -> Server {
         ))
         .build()
         .unwrap();
+    drop(_one_at_a_time);
     let manager = handle
         .node_managers()
         .get_of_type::<SimpleNodeManager>()
@@ -139,7 +145,8 @@ impl Server {
 }
 
 /// Un flujo con un OpcUa-Client que recibe por su entrada y deja sus tres
-/// salidas en los sinks `datos`, `errores` y `otros`.
+/// salidas en los sinks `datos`, `errores` y `otros`, y sus cambios de estado
+/// en `estados`.
 fn client_flow(server: &Server, action: &str, extra: Value) -> Value {
     let mut client = json!({"id": "cliente", "type": "OpcUa-Client", "endpoint": "ep", "action": action,
         "time": 100, "timeUnit": "ms", "wires": [["datos"], ["errores"], ["otros"]]});
@@ -153,8 +160,24 @@ fn client_flow(server: &Server, action: &str, extra: Value) -> Value {
         client,
         {"id": "datos", "type": "sink", "wires": []},
         {"id": "errores", "type": "sink", "wires": []},
-        {"id": "otros", "type": "sink", "wires": []}
+        {"id": "otros", "type": "sink", "wires": []},
+        {"id": "estado", "type": "status", "scope": ["cliente"], "wires": [["estados"]]},
+        {"id": "estados", "type": "sink", "wires": []}
     ])
+}
+
+/// Despliega un flujo de `client_flow` y espera a que el cliente tenga
+/// sesión. Abrirla lleva un rato (la primera vez, generar el certificado del
+/// cliente), y un mensaje que llega antes solo espera `SESSION_WAIT`: si se
+/// le acaba, va a la salida de errores y el test se queda esperando datos.
+async fn deploy_connected(flow: Value) -> (Runtime, Arrivals) {
+    let (rt, mut rx) = deploy(flow);
+    loop {
+        let status = next_at(&mut rx, "estados").await;
+        if status.get("status").and_then(|s| s.get("text")) == Some(&variant!("connected")) {
+            return (rt, rx);
+        }
+    }
 }
 
 async fn next(rx: &mut Arrivals) -> (String, Msg) {
@@ -189,7 +212,7 @@ async fn ask(rt: &Runtime, rx: &mut Arrivals, msg: Msg) -> Msg {
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_values_of_each_type() {
     let server = start_server().await;
-    let (rt, mut rx) = deploy(client_flow(&server, "read", json!({})));
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
 
     let msg = ask(&rt, &mut rx, topic(&server.node("temperatura"))).await;
     assert_eq!(msg.get("payload"), Some(&variant!(21.5)));
@@ -233,7 +256,7 @@ async fn reads_values_of_each_type() {
 #[tokio::test(flavor = "multi_thread")]
 async fn writes_with_and_without_datatype() {
     let server = start_server().await;
-    let (rt, mut rx) = deploy(client_flow(&server, "write", json!({})));
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "write", json!({}))).await;
 
     // Sin tipo: se escribe uno igual al que ya tiene la variable (Int32).
     let mut msg = topic(&server.node("contador"));
@@ -306,7 +329,7 @@ async fn item_node_prepares_the_write() {
     let mut flow = client_flow(&server, "write", json!({}));
     flow.as_array_mut().unwrap().push(json!({"id": "item", "type": "OpcUa-Item", "name": "contador",
         "item": server.node("contador"), "datatype": "Int32", "value": "99", "wires": [["cliente"]]}));
-    let (rt, mut rx) = deploy(flow);
+    let (rt, mut rx) = deploy_connected(flow).await;
 
     rt.send("item", Msg::with_payload("")).await.unwrap();
     let reply = next_at(&mut rx, "datos").await;
@@ -328,7 +351,7 @@ async fn item_node_prepares_the_write() {
 #[tokio::test(flavor = "multi_thread")]
 async fn subscribes_to_changes() {
     let server = start_server().await;
-    let (rt, mut rx) = deploy(client_flow(&server, "subscribe", json!({})));
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "subscribe", json!({}))).await;
 
     let mut msg = topic(&server.node("contador"));
     msg.set("extra", "se conserva").unwrap();
@@ -373,7 +396,7 @@ async fn subscribes_to_changes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn browses_a_folder() {
     let server = start_server().await;
-    let (rt, mut rx) = deploy(client_flow(&server, "browse", json!({})));
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "browse", json!({}))).await;
 
     let msg = ask(&rt, &mut rx, topic(&server.node("carpeta"))).await;
     let items = msg.get("payload").and_then(Variant::as_array).unwrap();
