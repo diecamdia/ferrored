@@ -14,6 +14,7 @@ cargo run -- examples/hola.json      # inject, switch, change, delay, debug
 cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
+cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
 cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broker en localhost:1883)
@@ -56,6 +57,8 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
 | `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
 | `junction` | completo                                                                   |                                             |
+| `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
+| `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64 | TLS                    |
 | `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset` | TLS                         |
 | `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg` | TLS             |
@@ -409,6 +412,26 @@ Diferencias con Node-RED:
 - Las credenciales de la autenticación del nodo viven en `flows_cred.json`,
   que ferrored no lee: con `authType` el despliegue falla. Pon la cabecera
   `Authorization` a mano o el usuario en la URL.
+
+## Los nodos de ficheros
+
+`file` y `file in` leen la misma configuración que los nodos de
+almacenamiento de Node-RED, así que se exportan del editor sin cambios
+(también los flujos anteriores a Node-RED 3, sin `filenameType`). Diferencias:
+
+- Las rutas relativas son relativas al directorio desde el que se lanza
+  ferrored; no existe el ajuste `fileWorkingDirectory`.
+- Solo están las codificaciones de la tabla. Una que no lo esté falla al
+  desplegar; con «según msg.encoding», el mensaje va al `catch`. Con salida
+  por líneas solo valen las que conservan el byte `\n` (`none`, `utf8`,
+  `ascii`, `binary`/`latin1`).
+- `file` en modo añadir abre y cierra el fichero con cada mensaje (Node-RED
+  deja abierto el de nombre fijo y vigila si lo borran). Los bytes se escriben
+  siempre tal cual, sin pasar por la codificación.
+- `file in` parte las líneas sobre bytes, así que un carácter UTF-8 no se
+  rompe entre dos trozos de lectura. El texto de los errores está en español
+  y `msg.error` lleva `message` y `code` (`ENOENT`, `EACCES`…).
+- No se publica el estado gris con el nombre del fichero.
 
 ## TCP y MQTT
 

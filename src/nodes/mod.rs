@@ -5,6 +5,7 @@ mod change;
 mod config;
 mod debug;
 mod delay;
+mod file;
 mod function;
 #[cfg(feature = "http")]
 pub mod http;
@@ -29,6 +30,8 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("delay", delay::build);
     registry.register("function", function::build);
     registry.register("rhai", rhai::build);
+    registry.register("file", file::build_out);
+    registry.register("file in", file::build_in);
     registry.register("mqtt-broker", config::build);
     registry.register("mqtt in", mqtt::build_in);
     registry.register("mqtt out", mqtt::build_out);
