@@ -23,6 +23,7 @@ cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
+cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
 cargo run -- examples/opcua.json     # en otra terminal, un cliente
@@ -43,6 +44,12 @@ cargo run --release --example carga               # 10 000 mensajes
 cargo run --release --example carga -- 50000 function
 CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 ```
+
+Con `--hilos <n>` se elige cuántos hilos usa tokio (por defecto, uno por
+núcleo). Con `--hilos 1` todo corre en un solo hilo (el planificador
+`current_thread`): se pierde paralelismo entre nodos, pero se ahorra el reparto
+de mensajes entre hilos, y con nodos `function` en la prueba de carga va unas 3
+veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 
 ## Nodos soportados
 
