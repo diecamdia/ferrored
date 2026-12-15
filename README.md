@@ -74,9 +74,9 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
 | `http response` | con la feature `http`: código de estado del nodo o de `msg.statusCode`, cabeceras del nodo y de `msg.headers`, `msg.cookies`; objetos como JSON y bytes tal cual | |
 | `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https` | `tls-config`, proxy, autenticación básica/digest/bearer |
-| `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64 | suscripción dinámica (`msg.action`), MQTT 5 |
-| `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON  | propiedades de MQTT 5                       |
-| `mqtt-broker` | MQTT 3.1.1, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls` | websockets, MQTT 5, conexión manual |
+| `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
+| `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` | `msg.topicAlias` (MQTT 5) |
+| `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión y propiedades de los mensajes fijos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls` | websockets, MQTT 3.1, conexión manual |
 | `tls-config` | con la feature `tls`, para los nodos TCP y MQTT: certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso; usarlo en `http request` |
 | `OpcUa-Client` | leer, escribir, suscribirse, anular la suscripción, explorar: ver [más abajo](#los-nodos-opc-ua) | eventos, métodos, lecturas y escrituras múltiples, historiales, `br=` |
 | `OpcUa-Item` | completo                                                                 |                                             |
@@ -460,6 +460,44 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
   `"credentials": {"user": "…", "password": "…"}`.
 - Los tests de MQTT arrancan un broker `rumqttd` dentro del propio test.
 
+### MQTT 5
+
+Con «MQTT V5» en el `mqtt-broker` (`"protocolVersion": "5"`) los nodos
+hablan MQTT 5 y usan sus propiedades con los mismos nombres que Node-RED:
+
+- `mqtt in` pone en `msg` las que traiga cada mensaje: `responseTopic`,
+  `correlationData` (bytes), `contentType`, `messageExpiryInterval`,
+  `payloadFormatIndicator` y `userProperties` (una propiedad de usuario
+  repetida queda como un array JSON en texto). En las salidas auto y
+  auto-detect, el tipo de contenido manda como en Node-RED:
+  `application/json` se interpreta (y si no es JSON va a `catch`),
+  `text/plain` y similares quedan como texto y `application/octet-stream`,
+  imágenes, etc. como bytes. Las opciones de suscripción «no local» (`nl`),
+  «mantener retenido» (`rap`) y «tratamiento de retenidos» (`rh`) se envían
+  al broker.
+- `mqtt out` envía las del nodo (`respTopic`, `correl`, `contentType`,
+  `expiry`, `userProps`) y, las que el nodo no tenga, de `msg`
+  (`msg.responseTopic`, `msg.correlationData`, `msg.contentType`,
+  `msg.messageExpiryInterval`, `msg.userProperties`,
+  `msg.payloadFormatIndicator`). Sin tema, publica en el de respuesta.
+- `mqtt-broker` envía al conectar sus propiedades de usuario (`userProps`) y
+  la duración de la sesión (`sessionExpiry`), y los mensajes de nacimiento,
+  cierre y última voluntad llevan las suyas (`birthMsg`, `closeMsg`,
+  `willMsg`, con el retraso `delay` en la última voluntad).
+
+Diferencias con Node-RED:
+
+- `msg.topicAlias` no se usa: se publica siempre con el tema entero.
+- Con MQTT 5 el keepalive mínimo es de 5 segundos (lo exige rumqttc); uno
+  menor se sube a 5.
+- Al conectar se anuncia un tamaño máximo de paquete de 256 MB, el mismo
+  límite que se usa con 3.1.1.
+- Si varios `mqtt in` del mismo broker usan el mismo filtro, al broker se le
+  pide una sola vez, con el QoS más alto y las opciones `nl`/`rap`/`rh` del
+  primero que lo pidió con ese QoS.
+- Los tests de MQTT 5 usan `rumqttd`, que no aplica `nl`, `rap` ni `rh`: de
+  esas opciones solo se prueba que se leen.
+
 ### TLS
 
 Los nodos TCP (`tcp in`, `tcp out` y `tcp request`, como cliente y como
@@ -651,7 +689,7 @@ buenos ejemplos.
 ## Ideas para seguir
 
 - Portar a tests los casos de los specs de Node-RED, nodo a nodo.
-- MQTT 5 y suscripción dinámica en `mqtt in`.
+- Suscripción dinámica en `mqtt in`.
 
 - OPC UA: eventos, métodos y estructuras propias (ExtensionObject).
 - `link in` / `link out` y subflujos.

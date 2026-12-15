@@ -197,7 +197,7 @@ fn unsupported_broker_options_fail_at_deploy() {
     let _guard = rt.enter();
     let sub = json!({"id": "sub", "type": "mqtt in", "broker": "broker", "topic": "a", "wires": []});
     let mut cases = vec![
-        (json!({"protocolVersion": "5"}), "3.1.1"),
+        (json!({"protocolVersion": "3"}), "3.1"),
         (json!({"broker": "ws://localhost:8080"}), "ws://"),
     ];
     // Sin la feature `tls`, TLS falla al desplegar (con ella lo prueba tests/tls.rs).
