@@ -226,7 +226,7 @@ fn scalar(value: &Variant, ty: Scalar) -> Result<Ua> {
         Scalar::Float => Ua::Float(float(value).with_context(ctx)? as f32),
         Scalar::Double => Ua::Double(float(value).with_context(ctx)?),
         Scalar::String => Ua::String(UAString::from(to_js_string(value))),
-        Scalar::DateTime => Ua::DateTime(Box::new(date(value).with_context(ctx)?)),
+        Scalar::DateTime => Ua::DateTime(Box::new(date_from_variant(value).with_context(ctx)?)),
         Scalar::Guid => {
             let text = value.as_str().with_context(ctx)?;
             Ua::Guid(Box::new(Guid::from_str(text).map_err(|_| anyhow!(ctx()))?))
@@ -313,7 +313,7 @@ fn float(value: &Variant) -> Option<f64> {
 }
 
 /// Texto ISO 8601 o milisegundos desde 1970, como un `Date` de JavaScript.
-fn date(value: &Variant) -> Option<DateTime> {
+pub fn date_from_variant(value: &Variant) -> Option<DateTime> {
     match value {
         Variant::String(s) => DateTime::from_str(s).ok(),
         Variant::Number(n) => {

@@ -77,9 +77,9 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64 | suscripción dinámica (`msg.action`), MQTT 5 |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON  | propiedades de MQTT 5                       |
 | `mqtt-broker` | MQTT 3.1.1, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; una conexión compartida por todos sus nodos | TLS, websockets, MQTT 5, conexión manual |
-| `OpcUa-Client` | leer, escribir, suscribirse, anular la suscripción, explorar: ver [más abajo](#los-nodos-opc-ua) | eventos, métodos, lecturas y escrituras múltiples, historiales, `br=` |
+| `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `acknowledge`, `readfile`, `writefile`, `build`, `msg.OpcUaEndpoint`, ExtensionObject |
 | `OpcUa-Item` | completo                                                                 |                                             |
-| `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo o usuario y contraseña      | certificado de usuario                      |
+| `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo, usuario y contraseña o certificado de usuario |                                  |
 | `MSSQL`    | consultas y sentencias con parámetros, procedimientos almacenados, parámetros de salida, varios conjuntos de resultados, plantillas `{{…}}`: ver [más abajo](#sql-server) | modo `bulk`, TVP, `msg.sqlInfo` (PRINT) |
 | `MSSQL-CN` | SQL Server con usuario y contraseña, pool de conexiones, cifrado, instancias con nombre, variables de entorno `{{…}}` | autenticación de Windows |
 
@@ -231,27 +231,45 @@ binario pasa de unos 23 MB a 13 MB.
 - **`OpcUa-Endpoint`** es el nodo de configuración: dirección
   (`opc.tcp://…`), política y modo de seguridad, e identidad. Node-RED no
   exporta las credenciales, así que para entrar con usuario hay que añadirlas
-  a mano al nodo: `"credentials": {"user": "…", "password": "…"}`. El cliente
+  a mano al nodo: `"credentials": {"user": "…", "password": "…"}`. Con
+  certificado de usuario (`usercert`), `usercertificate` y `userprivatekey`
+  son las rutas del certificado y de su clave (PEM o DER). El cliente
   acepta el certificado de cualquier servidor, como node-red-contrib-opcua, y
-  guarda el suyo en `./pki` (se genera la primera vez).
+  guarda el suyo en `./pki` (se genera la primera vez); con
+  `"certificate": "l"` en el OpcUa-Client usa en su lugar los ficheros
+  `localfile` y `localkeyfile`.
 - **`OpcUa-Item`** pone el NodeId en `msg.topic`, el tipo en `msg.datatype` y
   el nombre en `msg.browseName`. Si tiene un valor y el payload llega vacío,
   lo usa como payload.
 - **`OpcUa-Client`** abre una sesión al desplegar y la mantiene: si el servidor
   se cae, reconecta y recrea las suscripciones. El NodeId va en `msg.topic`
-  (`ns=2;s=Temperatura`, `i=2258`…) y la acción del nodo se puede cambiar en un
-  mensaje con `msg.action`. Tiene tres salidas, como el original: datos,
-  errores (`{error, endpoint, status}`, que además llegan a los `catch`) y una
-  tercera que de momento no se usa.
+  (`ns=2;s=Temperatura`, `i=2258`…) o como ruta desde la carpeta raíz
+  (`br=/Objects/3:Simulation/3:Counter`; `/` sigue referencias jerárquicas y
+  `.` propiedades y componentes), y la acción del nodo se puede cambiar en un
+  mensaje con `msg.action` o `msg.payload.action`. Tiene tres salidas, como el
+  original: datos, errores (`{error, endpoint, status}`, que además llegan a
+  los `catch`) y, solo para `readmultiple`, todos los valores en un mensaje.
+  Con `useTransport` aplica `maxChunkCount`, `maxMessageSize`,
+  `receiveBufferSize` y `sendBufferSize`.
 
 | Acción | Entrada | Salida |
 |---|---|---|
-| `read` | `msg.topic` | `msg.payload` con el valor, `msg.statusCode`, `msg.sourceTimestamp`, `msg.serverTimestamp` |
+| `read` | `msg.topic`; opcional `msg.payload.range` (`"2"`, `"2:5"`) para leer parte de un array | `msg.payload` con el valor, `msg.statusCode`, `msg.sourceTimestamp`, `msg.serverTimestamp` |
 | `write` | `msg.topic`, `msg.payload` y el tipo en `msg.datatype` o en el topic (`…;datatype=Int32`) | `msg.payload` con el código de estado |
 | `subscribe` | `msg.topic`; opcionales `msg.interval` (ms) y `msg.queueSize` | un mensaje `{topic: "subscriptionId"}` al crear la suscripción y luego, por cada cambio, una copia del mensaje de entrada con el valor como en `read` |
+| `subscribe` varios | `msg.topic = "multiple"` y `msg.payload = [{nodeId}, …]` | por cada cambio, `{topic: nodeId, payload: {value, statusCode, sourceTimestamp, serverTimestamp}}` |
+| `monitor` | como `subscribe`; la banda muerta, del nodo (`deadbandtype` `a`/`p`, `deadbandvalue`) o de `msg.deadbandType` y `msg.deadbandValue`; el intervalo, de `msg.interval` o `msg.payload` si pasa de 100 ms | por cada cambio, un mensaje nuevo `{topic, payload, statusCode, sourceTimestamp, serverTimestamp}` |
+| `events` | `msg.topic` con el nodo que avisa (el objeto Server es `i=2253`), `msg.eventTypeIds` con el tipo de evento y, opcional, `msg.customEventFields` | por cada evento, `msg.payload` con un campo por nombre (`EventId` en hexadecimal y en bytes en `_EventId`, `Message`, `Severity`…) y `msg.topic` con `ConditionId`, `EventId` o `EventType` |
 | `unsubscribe` | `msg.topic` | nada |
 | `deletesubscription` | | nada |
 | `browse` | `msg.topic` (por defecto, la carpeta Objects) | `msg.payload = [{item: {nodeId, browseName, displayName, nodeClass, value, dataType, …}}]` |
+| `readmultiple` | cada `msg.topic` (y `msg.browseName`) se guarda; `msg.topic = "readmultiple"` los lee (o lee los NodeId del array de `msg.payload`); `"clearitems"` los olvida | por la salida 1, un mensaje por variable como en `read`; por la 3, `{topic: [{nodeId, browseName}], payload: [DataValue]}`; con `msg.payload = "ALL"`, solo este último por la salida 1, con la lista en `msg.items` |
+| `writemultiple` | cada `msg.topic` con su `msg.payload` (y tipo) se guarda; `"writemultiple"` los escribe y `"clearitems"` los olvida; o `msg.payload = [{nodeId, datatype, value, timestamp}]` | `msg.payload` con un código de estado por variable |
+| `info` | `msg.topic` | el mensaje con todos los atributos del nodo: `nodeId`, `nodeClass`, `browseName`, `displayName`, `dataType`, `value`, `accessLevel`… y `statusCode` |
+| `method` | `msg.objectId`, `msg.methodId` y `msg.inputArguments = [{dataType, value, valueRank}]` | `msg.payload` con el valor de salida (o un array si hay varios), `msg.output = [{dataType, arrayType, value}]` y `msg.result` |
+| `history` | `msg.topic`, `msg.aggregate` (`raw`, `min`, `max`, `ave`, `interpolative`), `msg.start` y `msg.end` (ms o ISO 8601; por defecto, la última hora); para `raw`, `msg.numValuesPerNode` y `msg.returnBounds` | `msg.payload = {statusCode, continuationPoint, historyData: {dataValues}}` |
+| `register`, `unregister` | `msg.payload` con un array de NodeId | nada |
+| `connect`, `disconnect`, `reconnect` | | nada; el estado del nodo pasa a `connected` o `disconnected` |
 
 Al escribir sin tipo, se lee antes la variable y se escribe un valor del mismo
 tipo. Los nombres de tipo son los del nodo OpcUa-Item (`Boolean`, `Int32`,
@@ -271,6 +289,30 @@ Los valores que llegan del servidor se convierten así:
 | LocalizedText, QualifiedName | `{"locale", "text"}`, `{"namespaceIndex", "name"}` |
 | Arrays | arrays; los multidimensionales, anidados |
 | ExtensionObject | solo su tipo, `{"typeId", "type"}`: falta decodificar estructuras propias |
+
+Diferencias con node-red-contrib-opcua:
+
+- **Sin implementar**: las acciones `acknowledge`, `readfile`, `writefile` y
+  `build`, cambiar de servidor con `msg.OpcUaEndpoint` y los argumentos o
+  valores de tipo ExtensionObject. Un nodo con esas acciones no se despliega;
+  si llegan en `msg.action`, el mensaje va a la salida de errores.
+- Los **DataValue** (en `readmultiple`, `subscribe` con `multiple` e
+  `history`) llevan el valor ya convertido en `value`, no el
+  `{dataType, value}` de node-opcua.
+- `events` no llama a `ConditionRefresh` al empezar y deja los campos con el
+  nombre que tienen en el tipo de evento (el original renombra los que
+  contienen un NodeId con el nombre del nodo al que apuntan).
+- `monitor` aplica el `deadbandtype` del nodo; el original, por una errata,
+  siempre usa la banda absoluta salvo que llegue `msg.deadbandType`.
+- `unregister` anula el registro (el original vuelve a registrar los nodos).
+- Los errores de `readmultiple`, `writemultiple`, `register`, `history` y
+  `method` (falta de datos en el mensaje, NodeId no válido, fallo del
+  servidor) van a la salida de errores y a los `catch`; el original a veces
+  solo los escribe en el log. `history` sin `msg.aggregate` es un error (el
+  original no hace nada) y `method` sin `msg.inputArguments` llama al método
+  sin argumentos.
+- `setstatusandtime` y `keepsessionalive` no tienen efecto: la sesión se
+  mantiene siempre.
 
 ## SQL Server
 

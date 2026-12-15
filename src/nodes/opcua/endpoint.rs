@@ -13,6 +13,7 @@ use opcua::types::MessageSecurityMode;
 use serde::Deserialize;
 
 use crate::flow::NodeConfig;
+use crate::lenient;
 
 #[derive(Deserialize)]
 struct Config {
@@ -22,14 +23,18 @@ struct Config {
     #[serde(default = "none")]
     secmode: String,
     /// Identidad anónima.
-    #[serde(default = "yes")]
+    #[serde(default = "yes", deserialize_with = "lenient::bool")]
     none: bool,
     /// Usuario y contraseña.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     login: bool,
-    /// Certificado de usuario.
-    #[serde(default)]
+    /// Certificado de usuario: rutas del certificado y de su clave privada.
+    #[serde(default, deserialize_with = "lenient::bool")]
     usercert: bool,
+    #[serde(default)]
+    usercertificate: String,
+    #[serde(default)]
+    userprivatekey: String,
     /// Node-RED guarda las credenciales aparte, en `flows_cred.json` cifrado,
     /// y no las exporta: aquí se pueden poner a mano en el propio nodo.
     #[serde(default)]
@@ -57,7 +62,28 @@ pub struct Endpoint {
     pub url: String,
     policy: SecurityPolicy,
     mode: MessageSecurityMode,
-    user: Option<(String, String)>,
+    identity: Identity,
+}
+
+/// Con quién se presenta el cliente.
+#[derive(Debug, Clone, PartialEq)]
+enum Identity {
+    Anonymous,
+    User(String, String),
+    /// Certificado X.509 y clave privada, en ficheros PEM o DER.
+    Certificate(PathBuf, PathBuf),
+}
+
+/// Lo que pone cada nodo OpcUa-Client a la conexión, además del endpoint.
+#[derive(Default)]
+pub struct ClientOptions {
+    pub application_name: String,
+    /// Certificado y clave propios del cliente, en vez de uno generado.
+    pub certificate: Option<(PathBuf, PathBuf)>,
+    pub max_chunk_count: Option<usize>,
+    pub max_message_size: Option<usize>,
+    pub max_incoming_chunk_size: Option<usize>,
+    pub max_chunk_size: Option<usize>,
 }
 
 /// Directorio de certificados del cliente, relativo al directorio de trabajo.
@@ -94,23 +120,26 @@ impl Endpoint {
         if (policy == SecurityPolicy::None) != (mode == MessageSecurityMode::None) {
             bail!("la política {} no casa con el modo {}", c.secpol, c.secmode);
         }
-        let user = if c.none {
-            None
+        let identity = if c.none {
+            Identity::Anonymous
         } else if c.login {
             let cred = c.credentials.filter(|cr| !cr.user.is_empty()).context(
                 "falta el usuario: añade \"credentials\": {\"user\", \"password\"} al nodo",
             )?;
-            Some((cred.user, cred.password))
+            Identity::User(cred.user, cred.password)
         } else if c.usercert {
-            bail!("la identidad por certificado de usuario no está soportada todavía");
+            if c.usercertificate.is_empty() || c.userprivatekey.is_empty() {
+                bail!("la identidad por certificado necesita usercertificate y userprivatekey");
+            }
+            Identity::Certificate(c.usercertificate.into(), c.userprivatekey.into())
         } else {
-            None
+            Identity::Anonymous
         };
         Ok(Endpoint {
             url: c.endpoint,
             policy,
             mode,
-            user,
+            identity,
         })
     }
 
@@ -118,14 +147,11 @@ impl Endpoint {
     /// bucle de eventos que se devuelve, que además reconecta si se cae.
     pub async fn connect(
         &self,
-        application_name: &str,
+        options: &ClientOptions,
     ) -> Result<(Arc<Session>, SessionEventLoop<TcpConnector>)> {
-        let builder = ClientBuilder::new()
-            .application_name(if application_name.is_empty() {
-                "ferrored"
-            } else {
-                application_name
-            })
+        let name = options.application_name.as_str();
+        let mut builder = ClientBuilder::new()
+            .application_name(if name.is_empty() { "ferrored" } else { name })
             .application_uri("urn:ferrored")
             .product_uri("urn:ferrored")
             .pki_dir(PathBuf::from(PKI_DIR))
@@ -138,19 +164,50 @@ impl Endpoint {
             .session_retry_limit(-1)
             .session_retry_initial(Duration::from_millis(500))
             .session_retry_max(Duration::from_secs(30));
-        // Crear el cliente puede generar un par de claves RSA: tarda.
-        let mut client = tokio::task::spawn_blocking(move || {
+        if let Some((cert, key)) = &options.certificate {
+            // Las rutas relativas lo son al directorio de trabajo, no a `pki`.
+            let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
+            builder = builder
+                .create_sample_keypair(false)
+                .certificate_path(absolute(cert))
+                .private_key_path(absolute(key));
+        }
+        // Los ajustes de transporte del nodo (useTransport).
+        if let Some(n) = options.max_chunk_count {
+            builder = builder.max_chunk_count(n);
+        }
+        if let Some(n) = options.max_message_size {
+            builder = builder.max_message_size(n);
+        }
+        if let Some(n) = options.max_incoming_chunk_size {
+            builder = builder.max_incoming_chunk_size(n);
+        }
+        if let Some(n) = options.max_chunk_size {
+            builder = builder.max_chunk_size(n);
+        }
+        let identity = self.identity.clone();
+        // Crear el cliente puede generar un par de claves RSA, y leer los
+        // certificados es E/S de disco: fuera de las tareas de tokio.
+        let (mut client, identity) = tokio::task::spawn_blocking(move || -> Result<_> {
             let _one_at_a_time = CREATING_CLIENT.lock().unwrap_or_else(|e| e.into_inner());
-            builder.client()
+            let client = builder.client().map_err(|errors| {
+                anyhow!("configuración de cliente no válida: {}", errors.join("; "))
+            })?;
+            let identity = match identity {
+                Identity::Anonymous => IdentityToken::Anonymous,
+                Identity::User(user, password) => IdentityToken::new_user_name(user, password),
+                Identity::Certificate(cert, key) => IdentityToken::new_x509_path(&cert, &key)
+                    .map_err(|e| {
+                        anyhow!(
+                            "no se pudo leer el certificado de usuario {} o su clave {}: {e}",
+                            cert.display(),
+                            key.display()
+                        )
+                    })?,
+            };
+            Ok((client, identity))
         })
-        .await?
-        .map_err(|errors| anyhow!("configuración de cliente no válida: {}", errors.join("; ")))?;
-        let identity = match &self.user {
-            Some((user, password)) => {
-                IdentityToken::new_user_name(user.as_str(), password.as_str())
-            }
-            None => IdentityToken::Anonymous,
-        };
+        .await??;
         let endpoint = (self.url.as_str(), self.policy.to_str(), self.mode);
         client
             .connect_to_matching_endpoint(endpoint, identity)
@@ -194,7 +251,7 @@ mod tests {
         let ep = endpoint(json!({})).unwrap();
         assert_eq!(ep.url, "opc.tcp://localhost:4840");
         assert_eq!(ep.policy, SecurityPolicy::None);
-        assert!(ep.user.is_none());
+        assert_eq!(ep.identity, Identity::Anonymous);
 
         let ep = endpoint(
             json!({"secpol": "Basic256Sha256", "secmode": "SIGNANDENCRYPT",
@@ -208,7 +265,16 @@ mod tests {
                 MessageSecurityMode::SignAndEncrypt
             )
         );
-        assert_eq!(ep.user, Some(("u".into(), "p".into())));
+        assert_eq!(ep.identity, Identity::User("u".into(), "p".into()));
+
+        // Booleanos como cadenas, como los puede guardar el editor.
+        let ep = endpoint(json!({"none": "false", "usercert": "true",
+            "usercertificate": "usuario.pem", "userprivatekey": "usuario.key"}))
+        .unwrap();
+        assert_eq!(
+            ep.identity,
+            Identity::Certificate("usuario.pem".into(), "usuario.key".into())
+        );
     }
 
     #[test]
@@ -217,5 +283,6 @@ mod tests {
         assert!(endpoint(json!({"secpol": "Basic256"})).is_err());
         assert!(endpoint(json!({"none": false, "login": true})).is_err());
         assert!(endpoint(json!({"none": false, "usercert": true})).is_err());
+        assert!(endpoint(json!({"none": false, "usercert": true, "usercertificate": "c.pem"})).is_err());
     }
 }

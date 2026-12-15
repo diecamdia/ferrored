@@ -9,6 +9,7 @@ mod client;
 mod convert;
 mod endpoint;
 mod item;
+mod services;
 
 use crate::runtime::Registry;
 

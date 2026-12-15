@@ -13,11 +13,15 @@ use common::{Arrivals, deploy};
 use ferrored::{Msg, Runtime, Variant, variant};
 use opcua::crypto::SecurityPolicy;
 use opcua::nodes::AccessLevel;
-use opcua::server::address_space::Variable;
+use opcua::nodes::BaseEventType;
+use opcua::server::address_space::{MethodBuilder, Variable};
 use opcua::server::diagnostics::NamespaceMetadata;
 use opcua::server::node_manager::memory::{SimpleNodeManager, simple_node_manager};
 use opcua::server::{ServerBuilder, ServerHandle};
-use opcua::types::{ByteString, DataValue, MessageSecurityMode, NodeId, UAString};
+use opcua::types::{
+    ByteString, DataTypeId, DataValue, MessageSecurityMode, NodeId, ObjectId, ObjectTypeId,
+    StatusCode, UAString, Variant as Ua,
+};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -117,7 +121,30 @@ async fn start_server() -> Server {
             v.set_user_access_level(AccessLevel::CURRENT_READ | AccessLevel::CURRENT_WRITE);
         }
         space.add_variables(vars, &folder);
+        // Un método que devuelve el doble de un Double.
+        let method = NodeId::new(ns, "duplicar");
+        MethodBuilder::new(&method, "duplicar", "Duplicar")
+            .component_of(NodeId::objects_folder_id())
+            .input_args(
+                &mut *space,
+                &NodeId::new(ns, "duplicar-entrada"),
+                &[("x", DataTypeId::Double).into()],
+            )
+            .output_args(
+                &mut *space,
+                &NodeId::new(ns, "duplicar-salida"),
+                &[("doble", DataTypeId::Double).into()],
+            )
+            .executable(true)
+            .user_executable(true)
+            .insert(&mut *space);
     }
+    manager
+        .inner()
+        .add_method_callback(NodeId::new(ns, "duplicar"), |args| match args {
+            [Ua::Double(x)] => Ok(vec![Ua::Double(x * 2.0)]),
+            _ => Err(StatusCode::BadInvalidArgument),
+        });
     tokio::spawn(server.run_with(listener));
     Server { handle, url, ns }
 }
@@ -137,6 +164,22 @@ impl Server {
                 DataValue::new_now(value.into()),
             )
             .unwrap();
+    }
+
+    /// Lanza un evento desde el objeto Server.
+    fn event(&self, message: &str, severity: u16) {
+        let event = BaseEventType::new_now(
+            ObjectTypeId::BaseEventType,
+            ByteString::from(vec![0xca, 0xfe]),
+            message,
+        )
+        .set_source_node(ObjectId::Server.into())
+        .set_source_name(UAString::from("Server"))
+        .set_severity(severity);
+        let server: NodeId = ObjectId::Server.into();
+        self.handle
+            .subscriptions()
+            .notify_events([(&event as &dyn opcua::nodes::Event, &server)].into_iter());
     }
 
     fn node(&self, id: &str) -> String {
@@ -476,11 +519,424 @@ fn rejects_bad_configuration_at_deploy() {
     let flow = |client: Value| json!([{"id": "ep", "type": "OpcUa-Endpoint", "endpoint": "opc.tcp://localhost:4840"}, client]);
     for client in [
         json!({"id": "c", "type": "OpcUa-Client", "endpoint": "falta", "action": "read"}),
-        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "action": "events"}),
+        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "action": "acknowledge"}),
+        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "action": "readfile"}),
+        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "deadbandtype": "x"}),
+        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "certificate": "l"}),
+        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "certificate": "x"}),
         json!({"id": "c", "type": "OpcUa-Item", "item": "esto no es un nodeid"}),
         json!({"id": "c", "type": "OpcUa-Item", "item": "ns=1;i=5", "datatype": "Extension Object"}),
     ] {
         let err = common::try_deploy(flow(client.clone())).err();
         assert!(err.is_some(), "debería fallar: {client}");
     }
+}
+
+/// El texto de error de un mensaje de la salida de errores.
+fn error_text(msg: &Msg) -> String {
+    msg.get("error")
+        .and_then(Variant::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn with(topic_: &str, pairs: &[(&str, Variant)]) -> Msg {
+    let mut msg = topic(topic_);
+    for (key, value) in pairs {
+        msg.set(key, value.clone()).unwrap();
+    }
+    msg
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_by_browse_path_and_index_range() {
+    let server = start_server().await;
+    // Con ajustes de transporte propios, en texto como los guarda el editor.
+    let transport = json!({"useTransport": "true", "maxChunkCount": "64",
+        "maxMessageSize": "2097152", "receiveBufferSize": "65535", "sendBufferSize": "65535"});
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", transport)).await;
+
+    // Los nombres de las variables de prueba están en el espacio 0.
+    let path = "br=/Objects/0:Planta/temperatura";
+    let msg = ask(&rt, &mut rx, topic(path)).await;
+    assert_eq!(msg.get("payload"), Some(&variant!(21.5)));
+
+    // Solo unos elementos del array, con msg.payload.range.
+    let msg = with(&server.node("consignas"), &[("payload", variant!({"range": "1:2"}))]);
+    let msg = ask(&rt, &mut rx, msg).await;
+    assert_eq!(msg.get("payload"), Some(&variant!([2, 3])));
+
+    // Una ruta que no lleva a ningún sitio es un error.
+    rt.send("cliente", topic("br=/Objects/Planta/no-existe"))
+        .await
+        .unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("no se pudo traducir"), "{error}");
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_multiple_items() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "readmultiple", json!({}))).await;
+
+    // Cada topic se guarda; «readmultiple» los lee todos.
+    for id in ["contador", "nombre"] {
+        rt.send("cliente", with(&server.node(id), &[("browseName", variant!(id))]))
+            .await
+            .unwrap();
+    }
+    rt.send("cliente", topic("readmultiple")).await.unwrap();
+    // Cada sink va en su tarea: lo de la tercera salida puede llegar antes.
+    let (mut data, mut all) = (Vec::new(), None);
+    while data.len() < 2 || all.is_none() {
+        match next(&mut rx).await {
+            (sink, msg) if sink == "datos" => data.push(msg),
+            (sink, msg) if sink == "otros" => all = Some(msg),
+            (sink, msg) => eprintln!("(ignorado en {sink}: {msg})"),
+        }
+    }
+    assert_eq!(data[0].get("topic"), Some(&variant!(server.node("contador"))));
+    assert_eq!(data[0].get("payload"), Some(&variant!(7)));
+    assert_eq!(data[1].get("payload"), Some(&variant!("horno")));
+    // Y todos juntos por la tercera salida.
+    let all = all.unwrap();
+    let values = all.get("payload").and_then(Variant::as_array).unwrap();
+    assert_eq!(values[0].get("value"), Some(&variant!(7)));
+    assert_eq!(values[1].get("value"), Some(&variant!("horno")));
+    let items = all.get("topic").and_then(Variant::as_array).unwrap();
+    assert_eq!(items[1].get("browseName"), Some(&variant!("nombre")));
+
+    // Con «ALL», un único mensaje con todo.
+    let msg = with("readmultiple", &[("payload", variant!("ALL"))]);
+    let all = ask(&rt, &mut rx, msg).await;
+    assert_eq!(all.get("payload").and_then(Variant::as_array).map(Vec::len), Some(2));
+    assert_eq!(all.get("items").and_then(Variant::as_array).map(Vec::len), Some(2));
+
+    // Con un array en el payload se leen esos.
+    let msg = with("readmultiple", &[("payload", variant!([server.node("temperatura")]))]);
+    rt.send("cliente", msg).await.unwrap();
+    let mut pending = 2;
+    while pending > 0 {
+        let (sink, msg) = next(&mut rx).await;
+        match sink.as_str() {
+            "datos" => assert_eq!(msg.get("payload"), Some(&variant!(21.5))),
+            "otros" => {}
+            _ => continue,
+        }
+        pending -= 1;
+    }
+
+    // Tras «clearitems» no queda nada que leer.
+    rt.send("cliente", topic("clearitems")).await.unwrap();
+    rt.send("cliente", topic("readmultiple")).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("no hay variables"), "{error}");
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_multiple_items() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "writemultiple", json!({}))).await;
+
+    // Se guardan uno a uno (con tipo o sin él) y se escriben juntos.
+    let msg = with(&server.node("contador"), &[("payload", variant!("11"))]);
+    rt.send("cliente", msg).await.unwrap();
+    let msg = with(
+        &format!("{};datatype=Double", server.node("temperatura")),
+        &[("payload", variant!(18.5))],
+    );
+    rt.send("cliente", msg).await.unwrap();
+    let reply = ask(&rt, &mut rx, topic("writemultiple")).await;
+    assert_eq!(
+        reply.get("payload"),
+        Some(&variant!([{"value": 0, "name": "Good"}, {"value": 0, "name": "Good"}]))
+    );
+
+    // Un array de {nodeId, datatype, value} en el payload.
+    let mut trama = variant!({"nodeId": server.node("trama")});
+    trama
+        .as_object_mut()
+        .unwrap()
+        .insert("value".into(), Variant::bytes(vec![0, 7, 255]));
+    let items = Variant::Array(vec![
+        variant!({"nodeId": server.node("nombre"), "datatype": "String", "value": "prensa"}),
+        trama,
+    ]);
+    let reply = ask(&rt, &mut rx, with("writemultiple", &[("payload", items)])).await;
+    assert_eq!(reply.get("payload").and_then(Variant::as_array).map(Vec::len), Some(2));
+
+    let read = async |rx: &mut Arrivals, id: &str| {
+        let msg = with(&server.node(id), &[("action", variant!("read"))]);
+        ask(&rt, rx, msg).await.get("payload").cloned().unwrap()
+    };
+    assert_eq!(read(&mut rx, "contador").await, variant!(11));
+    assert_eq!(read(&mut rx, "temperatura").await, variant!(18.5));
+    assert_eq!(read(&mut rx, "nombre").await, variant!("prensa"));
+    assert_eq!(read(&mut rx, "trama").await, Variant::bytes(vec![0, 7, 255]));
+
+    // Un valor que no vale para su tipo se rechaza al guardarlo.
+    let msg = with(
+        &format!("{};datatype=Int32", server.node("contador")),
+        &[("payload", variant!("hola"))],
+    );
+    rt.send("cliente", msg).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("no vale como Int32"), "{error}");
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_all_attributes_with_info() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "info", json!({}))).await;
+
+    let msg = ask(&rt, &mut rx, topic(&server.node("temperatura"))).await;
+    assert_eq!(msg.get("nodeId"), Some(&variant!(server.node("temperatura"))));
+    assert_eq!(msg.get("nodeClass"), Some(&variant!(2)));
+    assert_eq!(
+        msg.get("browseName"),
+        Some(&variant!({"namespaceIndex": 0, "name": "temperatura"}))
+    );
+    assert_eq!(msg.get("value"), Some(&variant!(21.5)));
+    assert_eq!(msg.get("dataType"), Some(&variant!("i=11")));
+    assert_eq!(msg.get("topic"), Some(&variant!(server.node("temperatura"))));
+    // Los atributos que una variable no tiene no aparecen.
+    assert_eq!(msg.get("executable"), None);
+
+    rt.send("cliente", topic(&server.node("no-existe")))
+        .await
+        .unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("BadNodeIdUnknown"), "{error}");
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_methods() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "method", json!({}))).await;
+
+    let call = |args: Variant| {
+        with(
+            "metodo",
+            &[
+                ("objectId", variant!("i=85")),
+                ("methodId", variant!(server.node("duplicar"))),
+                ("inputArguments", args),
+            ],
+        )
+    };
+    let msg = ask(&rt, &mut rx, call(variant!([{"dataType": "Double", "value": "2.5"}]))).await;
+    assert_eq!(msg.get("payload"), Some(&variant!(5.0)));
+    assert_eq!(
+        msg.get("output"),
+        Some(&variant!([{"dataType": "Double", "arrayType": "Scalar", "value": 5.0}]))
+    );
+    assert_eq!(
+        msg.get("result").and_then(|r| r.get("statusCode")),
+        Some(&variant!({"value": 0, "name": "Good"}))
+    );
+
+    // Lo que rechaza el método llega a la salida de errores.
+    rt.send("cliente", call(variant!([{"dataType": "String", "value": "x"}])))
+        .await
+        .unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("devolvió"), "{error}");
+
+    // Y un tipo de argumento que no se sabe construir, también.
+    rt.send("cliente", call(variant!([{"dataType": "ExtensionObject", "value": {}}])))
+        .await
+        .unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("no están soportados"), "{error}");
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn monitors_with_deadband() {
+    let server = start_server().await;
+    // La banda muerta llega como texto, como la puede guardar el editor.
+    let extra = json!({"deadbandtype": "a", "deadbandvalue": "5"});
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "monitor", extra)).await;
+
+    let msg = with(&server.node("contador"), &[("extra", variant!("no se copia"))]);
+    rt.send("cliente", msg).await.unwrap();
+    let first = next_at(&mut rx, "datos").await;
+    assert_eq!(first.get("payload"), Some(&variant!(7)));
+    assert_eq!(first.get("topic"), Some(&variant!(server.node("contador"))));
+    assert_eq!(first.get("extra"), None);
+
+    // Un cambio dentro de la banda muerta no avisa; uno mayor, sí.
+    server.set("contador", 9_i32);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.set("contador", 20_i32);
+    let next = next_at(&mut rx, "datos").await;
+    assert_eq!(next.get("payload"), Some(&variant!(20)));
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscribes_to_multiple_items_at_once() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "subscribe", json!({}))).await;
+
+    let items = variant!([{"nodeId": server.node("contador")}, {"nodeId": server.node("nombre")}]);
+    rt.send("cliente", with("multiple", &[("payload", items)]))
+        .await
+        .unwrap();
+    let notice = next_at(&mut rx, "datos").await;
+    assert_eq!(notice.get("topic"), Some(&variant!("subscriptionId")));
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        let msg = next_at(&mut rx, "datos").await;
+        let value = msg.get("payload").and_then(|p| p.get("value")).cloned();
+        seen.push((msg.get("topic").cloned().unwrap(), value.unwrap()));
+    }
+    seen.sort_by_key(|(topic, _)| topic.to_string());
+    assert_eq!(
+        seen,
+        [
+            (variant!(server.node("contador")), variant!(7)),
+            (variant!(server.node("nombre")), variant!("horno"))
+        ]
+    );
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receives_events() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "events", json!({}))).await;
+
+    let msg = with("i=2253", &[("eventTypeIds", variant!("i=2041"))]);
+    rt.send("cliente", msg).await.unwrap();
+    // El evento se repite hasta que llega: no hay aviso de que el elemento
+    // vigilado ya está listo.
+    let event = async {
+        loop {
+            server.event("horno caliente", 700);
+            let arrival = timeout(Duration::from_millis(500), rx.recv()).await;
+            match arrival {
+                Ok(Some((sink, msg))) if sink == "datos" => return msg,
+                Ok(Some((sink, msg))) => assert_ne!(sink, "errores", "{msg}"),
+                _ => {}
+            }
+        }
+    };
+    let msg = timeout(Duration::from_secs(15), event)
+        .await
+        .expect("no llegó ningún evento");
+    let payload = msg.get("payload").unwrap();
+    assert_eq!(payload.get("EventId"), Some(&variant!("0xcafe")));
+    assert_eq!(payload.get("_EventId"), Some(&Variant::bytes(vec![0xca, 0xfe])));
+    assert_eq!(payload.get("Severity"), Some(&variant!(700)));
+    assert_eq!(payload.get("SourceName"), Some(&variant!("Server")));
+    assert_eq!(
+        payload.get("Message").and_then(|m| m.get("text")),
+        Some(&variant!("horno caliente"))
+    );
+    assert_eq!(msg.get("topic"), Some(&variant!("0xcafe")));
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnects_and_connects_on_request() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
+
+    rt.send("cliente", with("", &[("action", variant!("disconnect"))]))
+        .await
+        .unwrap();
+    let status = next_at(&mut rx, "estados").await;
+    assert_eq!(
+        status.get("status").and_then(|s| s.get("text")),
+        Some(&variant!("disconnected"))
+    );
+
+    // Con msg.payload.action también vale.
+    let msg = with("", &[("payload", variant!({"action": "connect"}))]);
+    rt.send("cliente", msg).await.unwrap();
+    loop {
+        let status = next_at(&mut rx, "estados").await;
+        if status.get("status").and_then(|s| s.get("text")) == Some(&variant!("connected")) {
+            break;
+        }
+    }
+    let msg = ask(&rt, &mut rx, topic(&server.node("contador"))).await;
+    assert_eq!(msg.get("payload"), Some(&variant!(7)));
+
+    // Cambiar de servidor desde el mensaje no se sabe hacer.
+    let msg = with(
+        "",
+        &[
+            ("action", variant!("connect")),
+            ("OpcUaEndpoint", variant!({"endpoint": "opc.tcp://otro:4840"})),
+        ],
+    );
+    rt.send("cliente", msg).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("OpcUaEndpoint"), "{error}");
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registers_nodes_and_reads_history() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "register", json!({}))).await;
+
+    // register y unregister no envían nada; un payload sin NodeId es un error.
+    let ids = variant!([server.node("contador")]);
+    rt.send("cliente", with("x", &[("payload", ids.clone())]))
+        .await
+        .unwrap();
+    let msg = with("x", &[("payload", ids), ("action", variant!("unregister"))]);
+    rt.send("cliente", msg).await.unwrap();
+    rt.send("cliente", with("x", &[("payload", variant!("nada"))]))
+        .await
+        .unwrap();
+    // Lo primero que sale de las dos salidas es ese error.
+    let error = loop {
+        match next(&mut rx).await {
+            (sink, msg) if sink == "datos" || sink == "errores" => {
+                assert_eq!(sink, "errores", "{msg}");
+                break msg;
+            }
+            _ => {}
+        }
+    };
+    assert!(error_text(&error).contains("array"), "{error}");
+
+    // El servidor de pruebas no guarda historial: lo dice el statusCode.
+    let msg = with(
+        &server.node("temperatura"),
+        &[
+            ("action", variant!("history")),
+            ("aggregate", variant!("raw")),
+            ("start", variant!(0)),
+        ],
+    );
+    let msg = ask(&rt, &mut rx, msg).await;
+    let status = msg.get("payload").and_then(|p| p.get("statusCode")).unwrap();
+    assert_ne!(status.get("value"), Some(&variant!(0)), "{msg}");
+    assert!(msg.get("payload").and_then(|p| p.get("historyData")).is_some());
+
+    // Sin msg.aggregate no se sabe qué leer.
+    let msg = with(&server.node("temperatura"), &[("action", variant!("history"))]);
+    rt.send("cliente", msg).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("aggregate"), "{error}");
+
+    rt.shutdown().await;
 }
