@@ -395,6 +395,10 @@ fn invalid_tls_configurations_fail_at_deploy() {
             "cifradas",
         ),
         (
+            vec![tls_node(json!({"certType": "pfx"})), request.clone()],
+            "«pfx» no está soportado",
+        ),
+        (
             vec![tls_node(json!({})), tcp_in_server],
             "certificado y clave",
         ),
@@ -496,10 +500,15 @@ async fn mqtt_over_tls() {
     let server = identity();
     let port = tls_terminator(acceptor(&server, None), start_broker()).await;
     let tls = tls_node(json!({"servername": "localhost", "credentials": {"cadata": server.cert}}));
-    // Con el host y `usetls`, y con una dirección `mqtts://`.
+    let url = format!("mqtts://127.0.0.1:{port}");
     for broker in [
+        // Con el host y `usetls`, y con una dirección `mqtts://`.
         broker_node("127.0.0.1", port, json!({})),
-        broker_node(&format!("mqtts://127.0.0.1:{port}"), 0, json!({})),
+        broker_node(&url, 0, json!({})),
+        // Sin tls-config (o sin `usetls`, que es lo mismo) no se verifica
+        // el certificado, porque el `verifyservercert` del broker falta.
+        broker_node("127.0.0.1", port, json!({"tls": ""})),
+        broker_node(&url, 0, json!({"usetls": false})),
     ] {
         let (rt, mut rx) = deploy(json!([
             tls.clone(),

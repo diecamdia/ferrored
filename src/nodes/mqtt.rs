@@ -88,6 +88,10 @@ struct BrokerConfig {
     /// Id del nodo `tls-config`, que solo cuenta con `usetls`.
     #[serde(default)]
     tls: Option<String>,
+    /// De configuraciones antiguas: si el `tls-config` no lo dice, si se
+    /// verifica el certificado del broker.
+    #[serde(default)]
+    verifyservercert: Value,
     #[serde(default, rename = "protocolVersion")]
     protocol_version: Value,
     #[serde(default)]
@@ -180,10 +184,11 @@ fn fixed(topic: String, payload: String, q: &Value, retain: &Value) -> Result<Op
 }
 
 /// La configuración TLS del broker, si `secure`: la del `tls-config`
-/// indicado o, sin él, la de por defecto (CA del sistema y verificación del
-/// servidor).
+/// indicado o, sin él, la de por defecto (CA del sistema). Si el
+/// `tls-config` no dice si se verifica el servidor, manda el
+/// `verifyservercert` del broker, que por defecto es que no, como en Node-RED.
 #[cfg(feature = "tls")]
-fn broker_tls(cfg: &NodeConfig, secure: bool, tls: Option<&str>) -> Result<Option<TlsClient>> {
+fn broker_tls(cfg: &NodeConfig, secure: bool, tls: Option<&str>, verify: bool) -> Result<Option<TlsClient>> {
     if !secure {
         return Ok(None);
     }
@@ -191,11 +196,11 @@ fn broker_tls(cfg: &NodeConfig, secure: bool, tls: Option<&str>) -> Result<Optio
         Some(id) => crate::tls::TlsConfig::resolve(cfg, id)?,
         None => crate::tls::TlsConfig::system(),
     };
-    tls.client_config().map(Some)
+    tls.or_verify(verify).client_config().map(Some)
 }
 
 #[cfg(not(feature = "tls"))]
-fn broker_tls(_cfg: &NodeConfig, secure: bool, _tls: Option<&str>) -> Result<Option<TlsClient>> {
+fn broker_tls(_cfg: &NodeConfig, secure: bool, _tls: Option<&str>, _verify: bool) -> Result<Option<TlsClient>> {
     if secure {
         bail!("MQTT con TLS necesita compilar ferrored con la feature «tls» (cargo build --features tls)");
     }
@@ -254,7 +259,7 @@ fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings
         if c.clientid.is_empty() { format!("nodered{:016x}", fastrand::u64(..)) } else { c.clientid };
     // El tls-config solo se aplica con `usetls`, como en Node-RED.
     let tls_node = c.tls.as_deref().map(str::trim).filter(|id| usetls && !id.is_empty());
-    let tls = broker_tls(user, secure, tls_node)?;
+    let tls = broker_tls(user, secure, tls_node, truthy(&c.verifyservercert))?;
 
     Ok(BrokerSettings {
         id: cfg.id.clone(),

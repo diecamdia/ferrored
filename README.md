@@ -479,8 +479,8 @@ cargo run --features tls -- mis-flujos.json
   desde el editor. Node-RED guarda estos últimos aparte, en
   `flows_cred.json`, así que hay que ponerlos en el propio nodo:
   `"credentials": {"certdata": "-----BEGIN CERTIFICATE-----…", "keydata": "…", "cadata": "…"}`.
-  Solo PEM; las claves cifradas con frase de paso (`passphrase`) fallan al
-  desplegar.
+  Solo ficheros PEM: los tipos de certificado `pfx` y `env` (`certType`) y
+  las claves cifradas con frase de paso (`passphrase`) fallan al desplegar.
 - Sin CA se verifica el servidor con los certificados raíz del sistema
   (Node.js trae su propia lista de Mozilla). Con `verifyservercert`
   desactivado no se comprueba el certificado del servidor.
@@ -488,8 +488,11 @@ cargo run --features tls -- mis-flujos.json
   certificado y clave y, como en Node-RED, no piden certificado a los
   clientes. Si un cliente falla el saludo TLS, se anota en el log.
 - En el `mqtt-broker`, el `tls-config` solo cuenta con «Usar TLS» (`usetls`)
-  marcado; una dirección `mqtts://…` usa TLS aunque no lo esté, con la
-  configuración por defecto. Con `servername`, el certificado del broker se
+  marcado; una dirección `mqtts://…` usa TLS aunque no lo esté. Como en
+  Node-RED, si no hay `tls-config` (o no dice nada de `verifyservercert`),
+  el certificado del broker solo se comprueba si lo pide el
+  `verifyservercert` del propio `mqtt-broker`, que traen las configuraciones
+  antiguas; si no, no se comprueba. Con `servername`, el certificado del broker se
   comprueba con ese nombre, pero el nombre que se envía en el saludo (SNI) es
   el host del broker.
 

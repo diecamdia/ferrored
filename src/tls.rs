@@ -36,14 +36,20 @@ pub struct TlsConfig {
     ca: Vec<CertificateDer<'static>>,
     /// Nombre con el que se verifica el certificado del servidor (y SNI).
     servername: String,
-    /// `verifyservercert`: si se comprueba el certificado del servidor.
-    verify: bool,
+    /// `verifyservercert`: si se comprueba el certificado del servidor. Si
+    /// falta, como en Node.js, se comprueba (salvo que el nodo que lo usa
+    /// diga otra cosa con [`TlsConfig::or_verify`]).
+    verify: Option<bool>,
     /// `alpnprotocol`: protocolo ALPN que se ofrece.
     alpn: String,
 }
 
 #[derive(Deserialize)]
 struct RawConfig {
+    /// `files` (el único que había antes de que existiera el campo), `pfx`
+    /// o `env`.
+    #[serde(default, rename = "certType")]
+    cert_type: Option<String>,
     #[serde(default)]
     cert: Option<String>,
     #[serde(default)]
@@ -74,14 +80,18 @@ struct RawCredentials {
 }
 
 impl TlsConfig {
-    /// La configuración por defecto de Node-RED cuando se pide TLS sin
-    /// `tls-config`: sin certificado propio, verificando el del servidor con
-    /// las CA del sistema.
+    /// La configuración cuando se pide TLS sin `tls-config`: sin
+    /// certificado propio y con las CA del sistema.
     pub fn system() -> Self {
-        TlsConfig {
-            verify: true,
-            ..Default::default()
-        }
+        TlsConfig::default()
+    }
+
+    /// Fija si se verifica el certificado del servidor cuando el
+    /// `tls-config` no lo dice (el `mqtt-broker` tiene su propio
+    /// `verifyservercert` para ese caso).
+    pub fn or_verify(mut self, verify: bool) -> Self {
+        self.verify.get_or_insert(verify);
+        self
     }
 
     /// Busca y lee el `tls-config` con id `id` al que hace referencia `cfg`.
@@ -97,6 +107,12 @@ impl TlsConfig {
 
     fn from_node(node: &NodeConfig) -> Result<Self> {
         let raw: RawConfig = node.parse()?;
+        match raw.cert_type.as_deref().map(str::trim).unwrap_or_default() {
+            "" | "files" => {}
+            other => bail!(
+                "el tipo de certificado «{other}» no está soportado todavía (solo ficheros PEM)"
+            ),
+        }
         let path = |p: &Option<String>| p.as_deref().map(str::trim).unwrap_or_default().to_string();
         let (cert_path, key_path, ca_path) = (path(&raw.cert), path(&raw.key), path(&raw.ca));
         // Como en Node-RED: si hay alguna ruta, mandan los ficheros; si no,
@@ -138,7 +154,7 @@ impl TlsConfig {
             key,
             ca: certificates(&ca, "la CA")?,
             servername: raw.servername.unwrap_or_default().trim().to_string(),
-            verify: raw.verifyservercert.unwrap_or(true),
+            verify: raw.verifyservercert,
             alpn: raw.alpnprotocol.unwrap_or_default().trim().to_string(),
         })
     }
@@ -146,7 +162,7 @@ impl TlsConfig {
     /// La configuración de rustls para conectarse como cliente.
     pub fn client_config(&self) -> Result<Arc<ClientConfig>> {
         let provider = provider();
-        let verifier: Arc<dyn ServerCertVerifier> = if self.verify {
+        let verifier: Arc<dyn ServerCertVerifier> = if self.verify.unwrap_or(true) {
             let mut roots = RootCertStore::empty();
             if self.ca.is_empty() {
                 // Una sola vez al desplegar, como la lectura de los ficheros.
