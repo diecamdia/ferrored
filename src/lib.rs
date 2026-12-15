@@ -12,6 +12,8 @@ mod listeners;
 pub mod msg;
 pub mod nodes;
 pub mod runtime;
+#[cfg(feature = "tls")]
+mod tls;
 pub mod value;
 pub mod variant;
 

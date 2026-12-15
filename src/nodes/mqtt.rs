@@ -2,7 +2,8 @@
 //! conexión descrita en un nodo de configuración `mqtt-broker`. Como en
 //! Node-RED, todos los nodos que usan el mismo broker comparten una conexión.
 //!
-//! Solo MQTT 3.1.1 sobre TCP, sin TLS ni websockets. El cliente es `rumqttc`.
+//! Solo MQTT 3.1.1 sobre TCP, con TLS (feature `tls`, nodo `tls-config`) y
+//! sin websockets. El cliente es `rumqttc`.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,11 +51,19 @@ struct Fixed {
     retain: bool,
 }
 
+/// La configuración TLS del cliente; sin la feature `tls` no puede haberla.
+#[cfg(feature = "tls")]
+type TlsClient = Arc<rustls::ClientConfig>;
+#[cfg(not(feature = "tls"))]
+type TlsClient = std::convert::Infallible;
+
 #[derive(Clone)]
 struct BrokerSettings {
     id: String,
     host: String,
     port: u16,
+    /// Con TLS, la configuración del cliente.
+    tls: Option<TlsClient>,
     client_id: String,
     keepalive: u64,
     clean_session: bool,
@@ -76,6 +85,9 @@ struct BrokerConfig {
     auto_connect: Option<Value>,
     #[serde(default)]
     usetls: Value,
+    /// Id del nodo `tls-config`, que solo cuenta con `usetls`.
+    #[serde(default)]
+    tls: Option<String>,
     #[serde(default, rename = "protocolVersion")]
     protocol_version: Value,
     #[serde(default)]
@@ -167,11 +179,37 @@ fn fixed(topic: String, payload: String, q: &Value, retain: &Value) -> Result<Op
     }))
 }
 
-fn broker_settings(cfg: &NodeConfig) -> Result<BrokerSettings> {
-    let c: BrokerConfig = cfg.parse()?;
-    if truthy(&c.usetls) {
-        bail!("MQTT con TLS no está soportado todavía");
+/// La configuración TLS del broker, si `secure`: la del `tls-config`
+/// indicado o, sin él, la de por defecto (CA del sistema y verificación del
+/// servidor).
+#[cfg(feature = "tls")]
+fn broker_tls(cfg: &NodeConfig, secure: bool, tls: Option<&str>) -> Result<Option<TlsClient>> {
+    if !secure {
+        return Ok(None);
     }
+    let tls = match tls {
+        Some(id) => crate::tls::TlsConfig::resolve(cfg, id)?,
+        None => crate::tls::TlsConfig::system(),
+    };
+    tls.client_config().map(Some)
+}
+
+#[cfg(not(feature = "tls"))]
+fn broker_tls(_cfg: &NodeConfig, secure: bool, _tls: Option<&str>) -> Result<Option<TlsClient>> {
+    if secure {
+        bail!("MQTT con TLS necesita compilar ferrored con la feature «tls» (cargo build --features tls)");
+    }
+    Ok(None)
+}
+
+/// La configuración del broker `cfg`. Su `tls-config` se busca desde `user`,
+/// el nodo que usa el broker (los nodos de configuración que devuelve
+/// `config_node` no resuelven otros).
+fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings> {
+    let c: BrokerConfig = cfg.parse()?;
+    let usetls = truthy(&c.usetls);
+    // Sin esquema en la dirección, `usetls` decide si se usa TLS.
+    let mut secure = usetls;
     if c.auto_connect.as_ref().is_some_and(|v| matches!(v, Value::Bool(false)) || v == "false") {
         bail!("la conexión manual (autoConnect desactivado) no está soportada todavía");
     }
@@ -185,9 +223,12 @@ fn broker_settings(cfg: &NodeConfig) -> Result<BrokerSettings> {
 
     let (mut host, mut port) = (c.broker.trim().to_string(), number(&c.port));
     if let Some((scheme, rest)) = host.split_once("://") {
-        if !matches!(scheme, "mqtt" | "tcp") {
-            bail!("esquema de broker no soportado «{scheme}://»");
-        }
+        // Con esquema, como en Node-RED, lo decide el esquema.
+        secure = match scheme {
+            "mqtt" | "tcp" => false,
+            "mqtts" | "ssl" | "tls" => true,
+            _ => bail!("esquema de broker no soportado «{scheme}://»"),
+        };
         let rest = rest.trim_end_matches('/').to_string();
         match rest.rsplit_once(':') {
             Some((h, p)) if !h.ends_with(':') => {
@@ -211,11 +252,15 @@ fn broker_settings(cfg: &NodeConfig) -> Result<BrokerSettings> {
     }
     let client_id =
         if c.clientid.is_empty() { format!("nodered{:016x}", fastrand::u64(..)) } else { c.clientid };
+    // El tls-config solo se aplica con `usetls`, como en Node-RED.
+    let tls_node = c.tls.as_deref().map(str::trim).filter(|id| usetls && !id.is_empty());
+    let tls = broker_tls(user, secure, tls_node)?;
 
     Ok(BrokerSettings {
         id: cfg.id.clone(),
         host,
         port,
+        tls,
         client_id,
         keepalive: number(&c.keepalive).unwrap_or(60).max(1),
         clean_session,
@@ -235,7 +280,7 @@ fn resolve_broker(cfg: &NodeConfig, id: &str) -> Result<BrokerSettings> {
     if broker.kind != "mqtt-broker" {
         bail!("el nodo «{id}» no es un mqtt-broker sino un «{}»", broker.kind);
     }
-    broker_settings(broker).map_err(|e| anyhow!("broker «{}»: {e:#}", broker.label()))
+    broker_settings(broker, cfg).map_err(|e| anyhow!("broker «{}»: {e:#}", broker.label()))
 }
 
 /// Una suscripción de un nodo `mqtt in`.
@@ -280,6 +325,12 @@ impl Broker {
         if let Some(will) = &settings.will {
             options.set_last_will(LastWill::new(&will.topic, will.payload.clone(), will.qos, will.retain));
         }
+        #[cfg(feature = "tls")]
+        if let Some(tls) = &settings.tls {
+            options.set_transport(rumqttc::Transport::tls_with_config(rumqttc::TlsConfiguration::Rustls(
+                tls.clone(),
+            )));
+        }
         let (client, eventloop) = AsyncClient::new(options, REQUEST_CAPACITY);
         Broker {
             settings,
@@ -295,7 +346,8 @@ impl Broker {
     }
 
     fn label(&self) -> String {
-        format!("mqtt {}:{}", self.settings.host, self.settings.port)
+        let scheme = if self.settings.tls.is_some() { "mqtts" } else { "mqtt" };
+        format!("{scheme} {}:{}", self.settings.host, self.settings.port)
     }
 
     /// Un nodo empieza a usar la conexión; el primero la pone en marcha.

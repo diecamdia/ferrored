@@ -196,11 +196,16 @@ fn unsupported_broker_options_fail_at_deploy() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let sub = json!({"id": "sub", "type": "mqtt in", "broker": "broker", "topic": "a", "wires": []});
-    for (extra, expected) in [
+    let mut cases = vec![
         (json!({"protocolVersion": "5"}), "3.1.1"),
-        (json!({"usetls": true}), "TLS"),
         (json!({"broker": "ws://localhost:8080"}), "ws://"),
-    ] {
+    ];
+    // Sin la feature `tls`, TLS falla al desplegar (con ella lo prueba tests/tls.rs).
+    if cfg!(not(feature = "tls")) {
+        cases.push((json!({"usetls": true}), "feature «tls»"));
+        cases.push((json!({"broker": "mqtts://localhost"}), "feature «tls»"));
+    }
+    for (extra, expected) in cases {
         let err = try_deploy(json!([broker_node(1883, extra), sub])).err().unwrap();
         assert!(format!("{err:#}").contains(expected), "{err:#}");
     }

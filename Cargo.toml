@@ -18,6 +18,10 @@ mssql = ["dep:tiberius", "dep:bb8", "dep:futures-util", "tokio-util/compat"]
 http = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:reqwest", "dep:form_urlencoded", "dep:percent-encoding"]
 # Además, URL https en el nodo http request (rustls): `cargo build --features https`.
 https = ["http", "reqwest/rustls"]
+# TLS en los nodos MQTT y TCP (nodo de configuración `tls-config`), con
+# rustls y su proveedor criptográfico por defecto (aws-lc-rs, el mismo que
+# usa la feature `https`): `cargo build --features tls`.
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "rumqttc/use-rustls-no-provider"]
 
 [dependencies]
 anyhow = "1"
@@ -41,15 +45,19 @@ reqwest = { version = "0.13", default-features = false, optional = true }
 rhai = { version = "1.27", features = ["sync"] }
 rquickjs = { version = "0.15.0", features = ["array-buffer", "futures", "parallel"] }
 rumqttc = { version = "0.25", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds80", "rustls", "chrono", "sql-browser-tokio"], optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "net", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, optional = true }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 async-opcua = { version = "0.19", default-features = false, features = ["server", "client"] }
 rumqttd = { version = "0.20", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
