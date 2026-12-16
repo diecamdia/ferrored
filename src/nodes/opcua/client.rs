@@ -1,23 +1,29 @@
 //! `OpcUa-Client`: habla con un servidor OPC UA. Cada nodo abre su propia
 //! sesión al desplegar y la mantiene (si se cae, reconecta y recrea las
 //! suscripciones). La acción del nodo (`read`, `write`, `subscribe`,
-//! `unsubscribe`, `deletesubscription`, `browse`) se puede cambiar mensaje a
-//! mensaje con `msg.action`; el NodeId va en `msg.topic`.
+//! `monitor`, `events`, `browse`, `readmultiple`, `writemultiple`, `info`,
+//! `method`, `history`, `register`…) se puede cambiar mensaje a mensaje con
+//! `msg.action` (o `msg.payload.action`); el NodeId va en `msg.topic`.
 //!
 //! Salidas, como en node-red-contrib-opcua: la 1 lleva los datos; la 2, los
-//! errores (`{error, endpoint, status}`); la 3 no se usa todavía.
+//! errores (`{error, endpoint, status}`); la 3, todos los valores de
+//! `readmultiple` en un solo mensaje.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use opcua::client::{DataChangeCallback, Session};
+use opcua::client::{MonitoredItem, OnSubscriptionNotification, Session};
 use opcua::types::{
-    AttributeId, BrowseDescription, BrowseDirection, BrowseResultMask, ByteString, DataValue,
-    ExpandedNodeId, MonitoredItemCreateRequest, MonitoringMode, MonitoringParameters, NodeId,
-    NumericRange, ReadValueId, ReferenceDescription, TimestampsToReturn, WriteValue,
+    AttributeId, BrowseDescription, BrowseDirection, BrowseResultMask, ByteString,
+    DataChangeFilter, DataChangeTrigger, DataValue, ExpandedNodeId, ExtensionObject,
+    MonitoredItemCreateRequest, MonitoringMode, MonitoringParameters, NodeId, NumericRange,
+    QualifiedName, ReadValueId, ReferenceDescription, TimestampsToReturn, Variant as Ua,
+    WriteValue,
 };
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
@@ -25,11 +31,10 @@ use tokio::time::{sleep, timeout};
 use tracing::warn;
 
 use super::convert::{
-    DataType, date_to_variant, from_variant, localized_text, parse_node_id, status_to_variant,
-    to_variant,
+    DataType, data_value_to_variant, from_variant, localized_text, status_to_variant, to_variant,
 };
-use super::endpoint::Endpoint;
-use super::item::item_id;
+use super::endpoint::{ClientOptions, Endpoint};
+use super::services::{self, ReadItems, WriteItems, resolve_node_id, set_data_value};
 use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::msg::Msg;
@@ -50,6 +55,29 @@ struct Config {
     time_unit: Option<String>,
     #[serde(default, rename = "applicationName")]
     application_name: String,
+    /// Banda muerta de `monitor`: `a` (absoluta) o `p` (porcentaje).
+    #[serde(default)]
+    deadbandtype: String,
+    #[serde(default, deserialize_with = "lenient::opt_f64")]
+    deadbandvalue: Option<f64>,
+    /// Certificado del cliente: `n` (generado) o `l` (ficheros locales).
+    #[serde(default)]
+    certificate: String,
+    #[serde(default)]
+    localfile: String,
+    #[serde(default)]
+    localkeyfile: String,
+    /// Ajustes de transporte propios.
+    #[serde(default, rename = "useTransport", deserialize_with = "lenient::opt_bool")]
+    use_transport: Option<bool>,
+    #[serde(default, rename = "maxChunkCount", deserialize_with = "lenient::opt_f64")]
+    max_chunk_count: Option<f64>,
+    #[serde(default, rename = "maxMessageSize", deserialize_with = "lenient::opt_f64")]
+    max_message_size: Option<f64>,
+    #[serde(default, rename = "receiveBufferSize", deserialize_with = "lenient::opt_f64")]
+    receive_buffer_size: Option<f64>,
+    #[serde(default, rename = "sendBufferSize", deserialize_with = "lenient::opt_f64")]
+    send_buffer_size: Option<f64>,
 }
 
 fn read() -> String {
@@ -60,33 +88,87 @@ const ACTIONS: &[&str] = &[
     "read",
     "write",
     "subscribe",
+    "monitor",
     "unsubscribe",
     "deletesubscription",
     "deletesubscribtion",
     "browse",
+    "events",
+    "readmultiple",
+    "writemultiple",
+    "info",
+    "method",
+    "history",
+    "register",
+    "unregister",
+    "connect",
+    "disconnect",
+    "reconnect",
 ];
 
 /// Lo que espera un mensaje a que haya sesión antes de darse por fallido.
 const SESSION_WAIT: Duration = Duration::from_secs(5);
 
-/// Cambios que llegan de una suscripción: el identificador que le dimos al
-/// elemento vigilado y el valor nuevo.
-type Notification = (u32, DataValue);
+/// Lo que llega de una suscripción, con el identificador que le dimos al
+/// elemento vigilado: un valor nuevo o los campos de un evento.
+enum Notification {
+    Data(u32, DataValue),
+    Event(u32, Vec<Ua>),
+}
+
+/// Pasa lo que llega de la suscripción a la tarea que envía los mensajes.
+struct Notifier(mpsc::UnboundedSender<Notification>);
+
+impl OnSubscriptionNotification for Notifier {
+    fn on_data_value(&mut self, dv: DataValue, item: &MonitoredItem) {
+        let _ = self.0.send(Notification::Data(item.client_handle(), dv));
+    }
+
+    fn on_event(&mut self, fields: Option<Vec<Ua>>, item: &MonitoredItem) {
+        let fields = fields.unwrap_or_default();
+        let _ = self.0.send(Notification::Event(item.client_handle(), fields));
+    }
+}
+
+/// Qué mensaje sale por cada aviso de un elemento vigilado.
+#[derive(Clone)]
+enum Delivery {
+    /// Una copia de este mensaje con el valor, como en `read`.
+    Value(Msg),
+    /// `{topic, payload}` con el DataValue entero: `subscribe` con
+    /// `msg.topic = "multiple"`.
+    DataValue(String),
+    /// Un mensaje con estos campos del evento.
+    Event(Vec<String>),
+}
+
+/// La banda muerta de `monitor`.
+#[derive(Clone, Copy)]
+struct Deadband {
+    percent: bool,
+    value: f64,
+}
 
 struct Client {
     endpoint: Arc<Endpoint>,
+    options: Arc<ClientOptions>,
     action: String,
     interval: Duration,
-    application_name: String,
+    deadband: Deadband,
     session: watch::Receiver<Option<Arc<Session>>>,
-    session_tx: Option<watch::Sender<Option<Arc<Session>>>>,
+    session_tx: Arc<watch::Sender<Option<Arc<Session>>>>,
+    /// Cada intento de conexión lleva un número; uno que ya no es el último
+    /// (porque llegó `disconnect` o `reconnect`) se abandona.
+    attempt: Arc<AtomicU64>,
+    started: bool,
     subscription: Option<Subscription>,
-    /// Por cada elemento vigilado, el mensaje que pidió la suscripción: de
-    /// él salen los mensajes con los cambios.
-    templates: Arc<Mutex<HashMap<u32, Msg>>>,
+    /// Por cada elemento vigilado, qué hay que enviar cuando avise.
+    deliveries: Arc<Mutex<HashMap<u32, Delivery>>>,
     next_handle: u32,
     changes_tx: mpsc::UnboundedSender<Notification>,
     changes_rx: Option<mpsc::UnboundedReceiver<Notification>>,
+    read_items: ReadItems,
+    write_items: WriteItems,
 }
 
 struct Subscription {
@@ -105,20 +187,53 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         c.time.unwrap_or(10.0),
         c.time_unit.as_deref().unwrap_or("s"),
     )?;
+    let deadband = Deadband {
+        percent: match c.deadbandtype.as_str() {
+            "" | "a" => false,
+            "p" => true,
+            other => bail!("tipo de banda muerta desconocido: «{other}»"),
+        },
+        value: c.deadbandvalue.unwrap_or(1.0),
+    };
+    let certificate = match c.certificate.as_str() {
+        "" | "n" => None,
+        "l" => {
+            if c.localfile.is_empty() || c.localkeyfile.is_empty() {
+                bail!("con certificate = \"l\" hacen falta localfile y localkeyfile");
+            }
+            Some((PathBuf::from(c.localfile), PathBuf::from(c.localkeyfile)))
+        }
+        other => bail!("tipo de certificado desconocido: «{other}»"),
+    };
+    let size = |v: Option<f64>| v.filter(|n| *n >= 0.0).map(|n| n as usize);
+    let transport = c.use_transport.unwrap_or(false);
+    let options = ClientOptions {
+        application_name: c.application_name,
+        certificate,
+        max_chunk_count: size(c.max_chunk_count).filter(|_| transport),
+        max_message_size: size(c.max_message_size).filter(|_| transport),
+        max_incoming_chunk_size: size(c.receive_buffer_size).filter(|_| transport),
+        max_chunk_size: size(c.send_buffer_size).filter(|_| transport),
+    };
     let (session_tx, session) = watch::channel(None);
     let (changes_tx, changes_rx) = mpsc::unbounded_channel();
     Ok(Box::new(Client {
         endpoint: Arc::new(endpoint),
+        options: Arc::new(options),
         action: c.action,
         interval,
-        application_name: c.application_name,
+        deadband,
         session,
-        session_tx: Some(session_tx),
+        session_tx: Arc::new(session_tx),
+        attempt: Arc::default(),
+        started: false,
         subscription: None,
-        templates: Arc::default(),
+        deliveries: Arc::default(),
         next_handle: 1,
         changes_tx,
         changes_rx: Some(changes_rx),
+        read_items: ReadItems::default(),
+        write_items: WriteItems::default(),
     }))
 }
 
@@ -137,23 +252,34 @@ fn interval(time: f64, unit: &str) -> Result<Duration> {
 #[async_trait]
 impl Node for Client {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        if let Some(tx) = self.session_tx.take() {
-            ctx.spawn(connect(
-                self.endpoint.clone(),
-                self.application_name.clone(),
-                tx,
-                ctx.clone(),
-            ));
+        if !self.started {
+            self.started = true;
+            self.connect(ctx);
         }
         if let Some(mut rx) = self.changes_rx.take() {
-            let (templates, out) = (self.templates.clone(), ctx.clone());
+            let (deliveries, out) = (self.deliveries.clone(), ctx.clone());
             ctx.spawn(async move {
-                while let Some((handle, dv)) = rx.recv().await {
-                    let template = templates.lock().unwrap().get(&handle).cloned();
-                    if let Some(mut msg) = template {
-                        set_data_value(&mut msg, &dv);
-                        out.send(msg).await;
-                    }
+                while let Some(notification) = rx.recv().await {
+                    let handle = match &notification {
+                        Notification::Data(handle, _) | Notification::Event(handle, _) => *handle,
+                    };
+                    let delivery = deliveries.lock().unwrap().get(&handle).cloned();
+                    let msg = match (delivery, notification) {
+                        (Some(Delivery::Value(mut msg)), Notification::Data(_, dv)) => {
+                            set_data_value(&mut msg, &dv, false);
+                            msg
+                        }
+                        (Some(Delivery::DataValue(topic)), Notification::Data(_, dv)) => {
+                            let mut msg = Msg::with_payload(data_value_to_variant(&dv));
+                            let _ = msg.set("topic", topic);
+                            msg
+                        }
+                        (Some(Delivery::Event(fields)), Notification::Event(_, values)) => {
+                            services::event_msg(&fields, &values)
+                        }
+                        _ => continue,
+                    };
+                    out.send(msg).await;
                 }
             });
         }
@@ -161,10 +287,13 @@ impl Node for Client {
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let action = match msg.get("action").and_then(Variant::as_str) {
-            Some(a) if !a.is_empty() => a.to_string(),
-            _ => self.action.clone(),
-        };
+        let action = [msg.get("action"), msg.get("payload").and_then(|p| p.get("action"))]
+            .into_iter()
+            .flatten()
+            .filter_map(Variant::as_str)
+            .filter(|a| !a.is_empty())
+            .last()
+            .map_or_else(|| self.action.clone(), str::to_string);
         let result = self.run(&action, &mut msg, ctx).await;
         if let Err(e) = &result {
             let status = if self.session.borrow().is_some() {
@@ -181,7 +310,8 @@ impl Node for Client {
     }
 
     async fn stop(&mut self, _ctx: &NodeContext) -> Result<()> {
-        let session = self.session.borrow().clone();
+        self.attempt.fetch_add(1, Ordering::SeqCst);
+        let session = self.session_tx.send_replace(None);
         if let Some(session) = session {
             let _ = timeout(Duration::from_secs(3), session.disconnect()).await;
         }
@@ -190,17 +320,22 @@ impl Node for Client {
 }
 
 /// Abre la sesión, reintentando si el servidor no responde, y la publica.
+/// Si mientras tanto empieza otro intento (`attempt` deja de ser `mine`),
+/// lo deja.
 async fn connect(
     endpoint: Arc<Endpoint>,
-    name: String,
-    tx: watch::Sender<Option<Arc<Session>>>,
+    options: Arc<ClientOptions>,
+    tx: Arc<watch::Sender<Option<Arc<Session>>>>,
+    attempt: Arc<AtomicU64>,
+    mine: u64,
     ctx: NodeContext,
 ) {
+    let current = || attempt.load(Ordering::SeqCst) == mine;
     let mut delay = Duration::from_secs(1);
-    loop {
+    while current() {
         ctx.status(variant!({"fill": "yellow", "shape": "ring", "text": "connecting"}))
             .await;
-        match endpoint.connect(&name).await {
+        match endpoint.connect(&options).await {
             Ok((session, event_loop)) => {
                 let label = ctx.label().to_string();
                 ctx.spawn(async move {
@@ -210,6 +345,10 @@ async fn connect(
                     }
                 });
                 if session.wait_for_connection().await {
+                    if !current() {
+                        let _ = timeout(Duration::from_secs(3), session.disconnect()).await;
+                        return;
+                    }
                     // Primero la sesión y luego el estado: quien vea
                     // «connected» ya puede usarla.
                     let _ = tx.send(Some(session));
@@ -234,6 +373,33 @@ async fn connect(
 }
 
 impl Client {
+    /// Empieza un intento de conexión nuevo; el anterior, si lo hay, se
+    /// abandona.
+    fn connect(&self, ctx: &NodeContext) {
+        let mine = self.attempt.fetch_add(1, Ordering::SeqCst) + 1;
+        ctx.spawn(connect(
+            self.endpoint.clone(),
+            self.options.clone(),
+            self.session_tx.clone(),
+            self.attempt.clone(),
+            mine,
+            ctx.clone(),
+        ));
+    }
+
+    /// Cierra la sesión (y con ella las suscripciones) y no reconecta.
+    async fn disconnect(&mut self, ctx: &NodeContext) {
+        self.attempt.fetch_add(1, Ordering::SeqCst);
+        let session = self.session_tx.send_replace(None);
+        self.subscription = None;
+        self.deliveries.lock().unwrap().clear();
+        if let Some(session) = session {
+            let _ = timeout(Duration::from_secs(3), session.disconnect()).await;
+        }
+        ctx.status(variant!({"fill": "red", "shape": "ring", "text": "disconnected"}))
+            .await;
+    }
+
     async fn session(&self) -> Result<Arc<Session>> {
         let mut rx = self.session.clone();
         match timeout(SESSION_WAIT, rx.wait_for(Option::is_some)).await {
@@ -243,71 +409,149 @@ impl Client {
     }
 
     async fn run(&mut self, action: &str, msg: &mut Msg, ctx: &NodeContext) -> Result<()> {
+        if matches!(action, "connect" | "disconnect" | "reconnect") {
+            if msg.get("OpcUaEndpoint").is_some_and(|e| !e.is_null()) {
+                bail!("cambiar de servidor con msg.OpcUaEndpoint no está soportado todavía");
+            }
+            if action != "connect" {
+                self.disconnect(ctx).await;
+            }
+            if action != "disconnect" && self.session.borrow().is_none() {
+                self.connect(ctx);
+            }
+            return Ok(());
+        }
         let session = self.session().await?;
         match action {
             "read" => read_value(&session, msg).await?,
             "write" => write_value(&session, msg).await?,
             "subscribe" => return self.subscribe(&session, msg, ctx).await,
+            "monitor" => return self.monitor(&session, msg).await,
+            "events" => return self.events(&session, msg).await,
             "unsubscribe" => return self.unsubscribe(&session, msg).await,
             "deletesubscription" | "deletesubscribtion" => {
                 return self.delete_subscription(&session).await;
             }
             "browse" => browse(&session, msg, ctx).await?,
+            "readmultiple" => {
+                let (status, out) = self
+                    .read_items
+                    .handle(&session, std::mem::take(msg))
+                    .await?;
+                status_text(ctx, status).await;
+                for (port, msg) in out {
+                    ctx.send_to(port, msg).await;
+                }
+                return Ok(());
+            }
+            "writemultiple" => {
+                let (status, out) = self
+                    .write_items
+                    .handle(&session, std::mem::take(msg))
+                    .await?;
+                status_text(ctx, status).await;
+                if let Some(msg) = out {
+                    ctx.send(msg).await;
+                }
+                return Ok(());
+            }
+            "info" => {
+                let (node_id, _) = target(&session, msg).await?;
+                for (key, value) in services::read_all_attributes(&session, &node_id).await? {
+                    msg.set(&key, value)?;
+                }
+            }
+            "method" => {
+                services::call_method(&session, msg).await?;
+                status_text(ctx, "Method executed").await;
+            }
+            "history" => {
+                let (node_id, _) = target(&session, msg).await?;
+                let history = services::read_history(&session, &node_id, msg).await?;
+                msg.set("payload", history)?;
+            }
+            "register" | "unregister" => {
+                let ids = services::payload_node_ids(msg)?;
+                if action == "register" {
+                    session
+                        .register_nodes(&ids)
+                        .await
+                        .map_err(|e| anyhow!("no se pudieron registrar los nodos: {e}"))?;
+                } else {
+                    session
+                        .unregister_nodes(&ids)
+                        .await
+                        .map_err(|e| anyhow!("no se pudieron anular los registros: {e}"))?;
+                }
+                // Como node-red-contrib-opcua, no envía nada.
+                return Ok(());
+            }
             other => bail!("la acción «{other}» no está soportada todavía"),
         }
         ctx.send(std::mem::take(msg)).await;
         Ok(())
     }
 
-    async fn subscribe(&mut self, session: &Session, msg: &Msg, ctx: &NodeContext) -> Result<()> {
-        let (node_id, _) = target(msg)?;
-        let millis = |key: &str| {
-            msg.get(key)
-                .and_then(Variant::as_f64)
-                .filter(|ms| *ms > 0.0)
-        };
-        let sampling = millis("interval").unwrap_or(self.interval.as_secs_f64() * 1000.0);
-
-        if self.subscription.is_none() {
-            let tx = self.changes_tx.clone();
-            let callback = DataChangeCallback::new(move |dv, item| {
-                let _ = tx.send((item.client_handle(), dv));
-            });
-            let publishing = Duration::from_secs_f64(sampling / 1000.0);
-            let id = session
-                .create_subscription(publishing, 60, 10, 0, 0, true, callback)
-                .await
-                .map_err(|e| anyhow!("no se pudo crear la suscripción: {e}"))?;
-            self.subscription = Some(Subscription {
-                id,
-                items: HashMap::new(),
-            });
+    /// La suscripción del nodo; se crea con el primer elemento vigilado.
+    /// Con `announce`, al crearla envía `{topic: "subscriptionId"}`.
+    async fn subscription_id(
+        &mut self,
+        session: &Session,
+        publishing_ms: f64,
+        announce: Option<&NodeContext>,
+    ) -> Result<u32> {
+        if let Some(subscription) = &self.subscription {
+            return Ok(subscription.id);
+        }
+        let publishing = Duration::try_from_secs_f64(publishing_ms / 1000.0)
+            .unwrap_or(Duration::from_millis(100));
+        let id = session
+            .create_subscription(
+                publishing,
+                60,
+                10,
+                0,
+                0,
+                true,
+                Notifier(self.changes_tx.clone()),
+            )
+            .await
+            .map_err(|e| anyhow!("no se pudo crear la suscripción: {e}"))?;
+        self.subscription = Some(Subscription {
+            id,
+            items: HashMap::new(),
+        });
+        if let Some(ctx) = announce {
             let mut notice = Msg::with_payload(id);
             notice.set("topic", "subscriptionId")?;
             ctx.send(notice).await;
         }
-        let subscription = self.subscription.as_mut().expect("recién creada");
+        Ok(id)
+    }
 
-        let key = node_id.to_string();
+    /// Vigila un nodo en la suscripción (que ya tiene que existir). Si ya se
+    /// vigilaba con esa clave, no hace nada.
+    async fn watch(
+        &mut self,
+        session: &Session,
+        key: String,
+        item: ReadValueId,
+        mut parameters: MonitoringParameters,
+        delivery: Delivery,
+    ) -> Result<()> {
+        let subscription = self
+            .subscription
+            .as_mut()
+            .context("no hay ninguna suscripción")?;
         if subscription.items.contains_key(&key) {
             return Ok(());
         }
         let handle = self.next_handle;
         self.next_handle += 1;
-        let queue_size = msg.get("queueSize").and_then(Variant::as_u64).unwrap_or(10);
-        let request = MonitoredItemCreateRequest::new(
-            ReadValueId::from(node_id),
-            MonitoringMode::Reporting,
-            MonitoringParameters {
-                client_handle: handle,
-                sampling_interval: sampling,
-                queue_size: u32::try_from(queue_size).unwrap_or(u32::MAX),
-                discard_oldest: true,
-                ..Default::default()
-            },
-        );
+        parameters.client_handle = handle;
+        let request = MonitoredItemCreateRequest::new(item, MonitoringMode::Reporting, parameters);
         // Se apunta antes de crearlo: el primer valor puede llegar enseguida.
-        self.templates.lock().unwrap().insert(handle, msg.clone());
+        self.deliveries.lock().unwrap().insert(handle, delivery);
         let created = session
             .create_monitored_items(subscription.id, TimestampsToReturn::Both, vec![request])
             .await
@@ -325,14 +569,147 @@ impl Client {
                 Ok(())
             }
             Err(e) => {
-                self.templates.lock().unwrap().remove(&handle);
+                self.deliveries.lock().unwrap().remove(&handle);
                 Err(e)
             }
         }
     }
 
+    async fn subscribe(&mut self, session: &Session, msg: &Msg, ctx: &NodeContext) -> Result<()> {
+        let millis = |key: &str| {
+            msg.get(key)
+                .and_then(Variant::as_f64)
+                .filter(|ms| *ms > 0.0)
+        };
+        let sampling = millis("interval").unwrap_or(self.interval.as_secs_f64() * 1000.0);
+        let multiple = msg.get("topic").and_then(Variant::as_str) == Some("multiple");
+        let nodes = if multiple {
+            let Some(Variant::Array(items)) = msg.get("payload") else {
+                bail!("con msg.topic = \"multiple\", msg.payload debe ser un array de {{nodeId}}");
+            };
+            let mut nodes = Vec::with_capacity(items.len());
+            for item in items {
+                let text = item
+                    .get("nodeId")
+                    .and_then(Variant::as_str)
+                    .with_context(|| format!("al elemento {item} le falta nodeId"))?;
+                nodes.push((text.to_string(), resolve_node_id(session, text).await?));
+            }
+            nodes
+        } else {
+            vec![(String::new(), target(session, msg).await?.0)]
+        };
+        self.subscription_id(session, sampling, Some(ctx)).await?;
+        for (text, node_id) in nodes {
+            let (queue_size, delivery) = if multiple {
+                (1, Delivery::DataValue(text))
+            } else {
+                let queue_size = msg.get("queueSize").and_then(Variant::as_u64).unwrap_or(10);
+                (queue_size, Delivery::Value(msg.clone()))
+            };
+            let parameters = MonitoringParameters {
+                sampling_interval: sampling,
+                queue_size: u32::try_from(queue_size).unwrap_or(u32::MAX),
+                discard_oldest: true,
+                ..Default::default()
+            };
+            let key = node_id.to_string();
+            self.watch(session, key, ReadValueId::from(node_id), parameters, delivery)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Como `subscribe`, pero con banda muerta y con mensajes nuevos
+    /// (`{topic, payload, statusCode, …}`) en vez de copias del de entrada.
+    async fn monitor(&mut self, session: &Session, msg: &Msg) -> Result<()> {
+        let (node_id, _) = target(session, msg).await?;
+        let number = |key: &str| match msg.get(key) {
+            Some(Variant::String(s)) => s.trim().parse::<f64>().ok(),
+            Some(v) => v.as_f64(),
+            None => None,
+        };
+        let sampling = number("interval")
+            .or_else(|| number("payload"))
+            .filter(|ms| *ms > 100.0)
+            .unwrap_or(100.0);
+        let queue_size = number("queueSize").filter(|n| *n > 0.0).unwrap_or(10.0);
+        let percent = match msg.get("deadbandType").and_then(Variant::as_str) {
+            Some("a") => false,
+            Some("p") => true,
+            _ => self.deadband.percent,
+        };
+        let deadband = number("deadbandValue")
+            .filter(|v| *v != 0.0)
+            .unwrap_or(self.deadband.value);
+        let filter = DataChangeFilter {
+            trigger: DataChangeTrigger::StatusValue,
+            deadband_type: if percent { 2 } else { 1 },
+            deadband_value: deadband,
+        };
+        let parameters = MonitoringParameters {
+            sampling_interval: sampling,
+            queue_size: queue_size as u32,
+            discard_oldest: true,
+            filter: ExtensionObject::from_message(filter),
+            ..Default::default()
+        };
+        let publishing = self.interval.as_secs_f64() * 1000.0;
+        self.subscription_id(session, publishing, None).await?;
+        let mut template = Msg::new();
+        template.set("topic", msg.get("topic").cloned().unwrap_or_default())?;
+        let key = node_id.to_string();
+        let delivery = Delivery::Value(template);
+        self.watch(session, key, ReadValueId::from(node_id), parameters, delivery)
+            .await
+    }
+
+    /// Vigila los eventos del nodo de `msg.topic` (normalmente el objeto
+    /// Server, `i=2253`) del tipo `msg.eventTypeIds`, con los campos de ese
+    /// tipo y los de `msg.customEventFields`.
+    async fn events(&mut self, session: &Session, msg: &Msg) -> Result<()> {
+        let (node_id, _) = target(session, msg).await?;
+        let event_type = match msg.get("eventTypeIds") {
+            Some(Variant::String(s)) if !s.is_empty() => Some(resolve_node_id(session, s).await?),
+            None | Some(Variant::Null) | Some(Variant::String(_)) => None,
+            Some(other) => bail!("msg.eventTypeIds debe ser un NodeId en texto, no {other}"),
+        };
+        let base = NodeId::new(0, 2041_u32);
+        let mut fields =
+            services::event_fields(session, event_type.as_ref().unwrap_or(&base)).await?;
+        match msg.get("customEventFields") {
+            Some(Variant::Array(extra)) => {
+                fields.extend(extra.iter().filter_map(Variant::as_str).map(str::to_string));
+            }
+            None | Some(Variant::Null) => {}
+            Some(other) => bail!("msg.customEventFields debe ser un array, no {other}"),
+        }
+        let sampling = msg
+            .get("payload")
+            .and_then(Variant::as_f64)
+            .unwrap_or(100.0);
+        let parameters = MonitoringParameters {
+            sampling_interval: sampling,
+            queue_size: 100_000,
+            discard_oldest: true,
+            filter: services::event_filter(&fields, event_type.as_ref()),
+            ..Default::default()
+        };
+        let publishing = self.interval.as_secs_f64() * 1000.0;
+        self.subscription_id(session, publishing, None).await?;
+        let item = ReadValueId {
+            node_id: node_id.clone(),
+            attribute_id: AttributeId::EventNotifier as u32,
+            index_range: NumericRange::None,
+            data_encoding: QualifiedName::null(),
+        };
+        let key = node_id.to_string();
+        self.watch(session, key, item, parameters, Delivery::Event(fields))
+            .await
+    }
+
     async fn unsubscribe(&mut self, session: &Session, msg: &Msg) -> Result<()> {
-        let (node_id, _) = target(msg)?;
+        let (node_id, _) = target(session, msg).await?;
         let key = node_id.to_string();
         let subscription = self
             .subscription
@@ -342,7 +719,7 @@ impl Client {
             .items
             .remove(&key)
             .with_context(|| format!("{key} no está suscrito"))?;
-        self.templates.lock().unwrap().remove(&handle);
+        self.deliveries.lock().unwrap().remove(&handle);
         session
             .delete_monitored_items(subscription.id, &[item_id])
             .await
@@ -356,9 +733,9 @@ impl Client {
             .take()
             .context("no hay ninguna suscripción")?;
         {
-            let mut templates = self.templates.lock().unwrap();
+            let mut deliveries = self.deliveries.lock().unwrap();
             for (_, handle) in subscription.items.values() {
-                templates.remove(handle);
+                deliveries.remove(handle);
             }
         }
         session
@@ -369,9 +746,15 @@ impl Client {
     }
 }
 
-/// El NodeId de `msg.topic` y el tipo de dato, de `msg.datatype` o del
-/// sufijo `;datatype=…` del topic.
-fn target(msg: &Msg) -> Result<(NodeId, Option<DataType>)> {
+/// Un estado verde con texto, como `set_node_status_to` del original.
+async fn status_text(ctx: &NodeContext, text: &str) {
+    ctx.status(variant!({"fill": "green", "shape": "dot", "text": text}))
+        .await;
+}
+
+/// El NodeId de `msg.topic` (un NodeId o una ruta `br=/Objects/…`) y el tipo
+/// de dato, de `msg.datatype` o del sufijo `;datatype=…` del topic.
+async fn target(session: &Session, msg: &Msg) -> Result<(NodeId, Option<DataType>)> {
     let topic = msg
         .get("topic")
         .and_then(Variant::as_str)
@@ -379,10 +762,7 @@ fn target(msg: &Msg) -> Result<(NodeId, Option<DataType>)> {
     if topic.is_empty() {
         bail!("falta el NodeId en msg.topic");
     }
-    if topic.starts_with("br=") {
-        bail!("las rutas de navegación (br=…) no están soportadas todavía");
-    }
-    let node_id = parse_node_id(item_id(topic))?;
+    let node_id = resolve_node_id(session, topic).await?;
     let from_msg = msg
         .get("datatype")
         .and_then(Variant::as_str)
@@ -394,52 +774,48 @@ fn target(msg: &Msg) -> Result<(NodeId, Option<DataType>)> {
     Ok((node_id, datatype))
 }
 
-/// Lee el atributo Value de un nodo.
-async fn read_one(session: &Session, node_id: &NodeId) -> Result<DataValue> {
+/// Lee el atributo Value de un nodo (o solo los elementos `range` de un array).
+async fn read_one(session: &Session, node_id: &NodeId, range: NumericRange) -> Result<DataValue> {
+    let mut item = ReadValueId::from(node_id.clone());
+    item.index_range = range;
     let values = session
-        .read(
-            &[ReadValueId::from(node_id.clone())],
-            TimestampsToReturn::Both,
-            0.0,
-        )
+        .read(&[item], TimestampsToReturn::Both, 0.0)
         .await
         .map_err(|e| anyhow!("no se pudo leer {node_id}: {e}"))?;
     values.into_iter().next().context("respuesta vacía")
 }
 
-fn set_data_value(msg: &mut Msg, dv: &DataValue) {
-    let payload = dv.value.as_ref().map_or(Variant::Null, to_variant);
-    let _ = msg.set("payload", payload);
-    let _ = msg.set(
-        "statusCode",
-        status_to_variant(dv.status.unwrap_or_default()),
-    );
-    if let Some(ts) = &dv.source_timestamp {
-        let _ = msg.set("sourceTimestamp", date_to_variant(ts));
-    }
-    if let Some(ts) = &dv.server_timestamp {
-        let _ = msg.set("serverTimestamp", date_to_variant(ts));
-    }
-}
-
+/// Lee el valor de `msg.topic`; con `msg.payload.range` (`"2"`, `"2:5"`),
+/// solo esos elementos del array.
 async fn read_value(session: &Session, msg: &mut Msg) -> Result<()> {
-    let (node_id, _) = target(msg)?;
-    let dv = read_one(session, &node_id).await?;
+    let (node_id, _) = target(session, msg).await?;
+    let range = match msg.get("payload").and_then(|p| p.get("range")) {
+        None | Some(Variant::Null) => NumericRange::None,
+        Some(range) => {
+            let text = match range {
+                Variant::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            text.parse()
+                .map_err(|_| anyhow!("msg.payload.range no válido: «{text}»"))?
+        }
+    };
+    let dv = read_one(session, &node_id, range).await?;
     if let Some(status) = dv.status.filter(|s| s.is_bad()) {
         bail!("no se pudo leer {node_id}: {status}");
     }
-    set_data_value(msg, &dv);
+    set_data_value(msg, &dv, false);
     Ok(())
 }
 
 /// Escribe `msg.payload`. Sin tipo de dato, se lee antes el valor actual y
 /// se escribe uno del mismo tipo. Devuelve el código de estado en el payload.
 async fn write_value(session: &Session, msg: &mut Msg) -> Result<()> {
-    let (node_id, datatype) = target(msg)?;
+    let (node_id, datatype) = target(session, msg).await?;
     let datatype = match datatype {
         Some(t) => t,
         None => {
-            let current = read_one(session, &node_id).await?;
+            let current = read_one(session, &node_id, NumericRange::None).await?;
             current
                 .value
                 .as_ref()
@@ -480,7 +856,7 @@ async fn browse(session: &Session, msg: &mut Msg, ctx: &NodeContext) -> Result<(
         .and_then(Variant::as_str)
         .filter(|t| !t.is_empty())
     {
-        Some(topic) => parse_node_id(item_id(topic))?,
+        Some(topic) => resolve_node_id(session, topic).await?,
         None => NodeId::objects_folder_id(),
     };
     let description = BrowseDescription {
