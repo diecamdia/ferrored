@@ -504,12 +504,12 @@ Los nodos TCP (`tcp in`, `tcp out` y `tcp request`, como cliente y como
 servidor) y el `mqtt-broker` cifran la conexión con TLS cuando apuntan a un
 nodo `tls-config`, igual que en Node-RED. Va detrás de la feature `tls`
 ([rustls](https://github.com/rustls/rustls) con su proveedor criptográfico
-por defecto, aws-lc-rs, el mismo que usa `https`), que no está entre las de
-por defecto y suma unos 4,8 MB al binario; sin ella, un nodo con TLS falla
-al desplegar:
+por defecto, aws-lc-rs, el mismo que usa `https`), que está entre las de
+por defecto y suma unos 4,8 MB al binario. Para compilar sin ella (un nodo
+con TLS fallará entonces al desplegar):
 
 ```sh
-cargo run --features tls -- mis-flujos.json
+cargo build --no-default-features --features opcua
 ```
 
 - El `tls-config` lee el certificado, la clave y la CA de las rutas de
