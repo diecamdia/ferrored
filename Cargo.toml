@@ -6,7 +6,7 @@ description = "Un runtime al estilo Node-RED escrito en Rust (proyecto experimen
 license = "MIT"
 
 [features]
-default = ["opcua"]
+default = ["opcua", "tls"]
 # Nodos OPC UA (cliente). Casi duplican el tamaño del binario: sin ellos,
 # `cargo build --no-default-features`.
 opcua = ["dep:async-opcua"]
@@ -20,7 +20,7 @@ http = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:reqwest", "dep
 https = ["http", "reqwest/rustls"]
 # TLS en los nodos MQTT y TCP (nodo de configuración `tls-config`), con
 # rustls y su proveedor criptográfico por defecto (aws-lc-rs, el mismo que
-# usa la feature `https`): `cargo build --features tls`.
+# usa la feature `https`). Por defecto; sin ella, `--no-default-features`.
 tls = ["dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "rumqttc/use-rustls-no-provider"]
 
 [dependencies]
