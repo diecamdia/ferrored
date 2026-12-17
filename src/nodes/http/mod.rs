@@ -6,7 +6,8 @@
 //! `http in`. Escucha en la dirección de [`HttpSettings::listen`]
 //! (`0.0.0.0:1880` si no se indica otra, el `uiPort` de Node-RED), o
 //! comparte el servidor de la API de administración si se le da un
-//! [`HttpMount`], como hace Node-RED con su puerto 1880.
+//! [`HttpMount`], como hace Node-RED con su puerto 1880. Con la feature
+//! `websocket`, los `websocket-listener` atienden en ese mismo servidor.
 
 mod request;
 mod server;
@@ -58,6 +59,14 @@ impl Default for HttpSettings {
 
 /// Respuesta de los servidores HTTP de ferrored.
 pub type HttpResponse = Response<Full<Bytes>>;
+
+/// Atiende una petición de upgrade a WebSocket en la ruta de un
+/// `websocket-listener`: contesta al saludo y se queda con la conexión.
+#[cfg(feature = "websocket")]
+pub(crate) type UpgradeHandler = Arc<dyn Fn(Request<Incoming>, SocketAddr) -> HttpResponse + Send + Sync>;
+
+#[cfg(feature = "websocket")]
+pub(crate) use server::mount_websocket;
 
 type BoxedResponse = Pin<Box<dyn Future<Output = HttpResponse> + Send>>;
 type Handler = Arc<dyn Fn(Request<Incoming>, SocketAddr) -> BoxedResponse + Send + Sync>;
@@ -112,8 +121,12 @@ impl std::fmt::Debug for HttpMount {
 }
 
 /// Registra `http in`, `http response` y `http request` con estos ajustes.
-/// Si ya estaban registrados, los sustituye.
+/// Si ya estaban registrados, los sustituye. Con la feature `websocket`,
+/// también los nodos WebSocket, cuyos `websocket-listener` usan el mismo
+/// servidor.
 pub fn register(registry: &mut Registry, settings: HttpSettings) {
+    #[cfg(feature = "websocket")]
+    super::websocket::register(registry, &settings);
     let settings = Arc::new(settings);
     let for_in = settings.clone();
     registry.register("http in", move |cfg| server::build_in(cfg, &for_in));

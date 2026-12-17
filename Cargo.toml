@@ -18,6 +18,11 @@ mssql = ["dep:tiberius", "dep:bb8", "dep:futures-util", "tokio-util/compat"]
 http = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:reqwest", "dep:form_urlencoded", "dep:percent-encoding"]
 # Además, URL https en el nodo http request (rustls): `cargo build --features https`.
 https = ["http", "reqwest/rustls"]
+# Nodos WebSocket (websocket in, websocket out, websocket-listener y
+# websocket-client), con tokio-tungstenite. Los websocket-listener atienden
+# en el servidor de los nodos HTTP, así que incluye la feature `http`:
+# `cargo build --features websocket`.
+websocket = ["http", "dep:tokio-tungstenite", "dep:futures-util", "futures-util/sink"]
 # TLS en los nodos MQTT y TCP (nodo de configuración `tls-config`), con
 # rustls y su proveedor criptográfico por defecto (aws-lc-rs, el mismo que
 # usa la feature `https`). Por defecto; sin ella, `--no-default-features`.
@@ -52,6 +57,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds80", "rustls", "chrono", "sql-browser-tokio"], optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "net", "io-util", "fs"] }
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"], optional = true }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = "0.3"

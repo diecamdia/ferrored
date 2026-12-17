@@ -18,6 +18,7 @@ cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
+cargo run --features websocket -- examples/websocket.json   # servidor de eco WebSocket en ws://localhost:1880/ws/eco y un cliente
 cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broker en localhost:1883)
 cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
@@ -74,10 +75,14 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
 | `http response` | con la feature `http`: código de estado del nodo o de `msg.statusCode`, cabeceras del nodo y de `msg.headers`, `msg.cookies`; objetos como JSON y bytes tal cual | |
 | `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https` | `tls-config`, proxy, autenticación básica/digest/bearer |
+| `websocket in` | con la feature `websocket`: servidor (`websocket-listener`) o cliente (`websocket-client`); texto como cadena y binario como bytes, o el mensaje entero (`wholemsg`); `msg._session`; estado con las conexiones: ver [más abajo](#los-nodos-websocket) | |
+| `websocket out` | con la feature `websocket`: a todas las conexiones o solo a la de `msg._session`; bytes como binario y lo demás como texto, o el mensaje entero como JSON | |
+| `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
+| `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` | `msg.topicAlias` (MQTT 5) |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión y propiedades de los mensajes fijos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls` | websockets, MQTT 3.1, conexión manual |
-| `tls-config` | con la feature `tls`, para los nodos TCP y MQTT: certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso; usarlo en `http request` |
+| `tls-config` | con la feature `tls`, para los nodos TCP, MQTT y `websocket-client`: certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso; usarlo en `http request` |
 | `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `acknowledge`, `readfile`, `writefile`, `build`, `msg.OpcUaEndpoint`, ExtensionObject |
 | `OpcUa-Item` | completo                                                                 |                                             |
 | `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo, usuario y contraseña o certificado de usuario |                                  |
@@ -464,6 +469,57 @@ Diferencias con Node-RED:
 - Las credenciales de la autenticación del nodo viven en `flows_cred.json`,
   que ferrored no lee: con `authType` el despliegue falla. Pon la cabecera
   `Authorization` a mano o el usuario en la URL.
+
+## Los nodos WebSocket
+
+`websocket in`, `websocket out` y sus nodos de configuración
+`websocket-listener` (servidor) y `websocket-client` (cliente) usan los mismos
+campos que los del núcleo de Node-RED (versión 4). Van detrás de la feature
+`websocket`, que no está entre las de por defecto e incluye la feature
+`http` (unos 600 KB más que `http` en el binario de release):
+
+```sh
+cargo run --features websocket -- examples/websocket.json
+```
+
+Como en Node-RED, un `websocket-listener` no abre un puerto propio: atiende
+en su ruta del mismo servidor que los `http in` (`0.0.0.0:1880` o lo que diga
+`--http`) o, con `--admin`/`--editor`, en el de la API de administración,
+igual que el puerto 1880 de Node-RED sirve el editor, los `http in` y los
+WebSocket. Las peticiones a esa ruta que no piden WebSocket siguen yendo a los
+`http in`. Un `websocket-client` conecta en cuanto lo usa algún nodo y, si se
+pierde la conexión (o no hay latido: `hb`), lo vuelve a intentar cada 3 s.
+
+Lo que llega por una conexión sale de cada `websocket in` del mismo nodo de
+configuración como `msg.payload` (el texto como cadena y lo binario como
+bytes) con `msg._session = {type: "websocket", id}`; con «mensaje entero»
+(`wholemsg`), el JSON recibido es el mensaje y lo que no sea un objeto va en
+`payload`. Un `websocket out` envía `msg.payload` (los bytes como binario, lo
+demás como texto; un texto vacío no se envía) o, con `wholemsg`, el mensaje
+entero sin `_session` como JSON; si el mensaje trae `msg._session`, solo a esa
+conexión del servidor. Como en Node-RED, un `websocket-client` no contesta a
+una `_session` (no la conoce): para enviar por él, quita antes `msg._session`.
+El estado de los nodos dice `conectado`, cuántas conexiones hay
+(`2 conectados`), `desconectado` o `error`, con `event` y `_session` como en
+Node-RED.
+
+Diferencias con Node-RED:
+
+- La ruta de un `websocket-listener` no puede ser una URL `ws://` ni la de un
+  `websocket-client` una ruta: Node-RED decide si es servidor o cliente por
+  la forma de la ruta, no por el tipo de nodo; aquí falla al desplegar.
+- No hay `httpNodeRoot`: las rutas cuelgan de `/`. Dos `websocket-listener`
+  en la misma ruta: el segundo no arranca (error en el log), como en Node-RED.
+- No hay `wss://` en el servidor (el servidor HTTP de ferrored no tiene TLS)
+  ni `webSocketNodeVerifyClient`, y el cliente no usa proxy (`http_proxy`).
+- Las cabeceras de tipo `env` se leen al desplegar y solo con el nombre de
+  la variable (sin `${…}`).
+- Enviar por un cliente desconectado deja un aviso en el log (en Node-RED, en
+  la barra de depuración); como en Node-RED, no llega a un `catch`.
+- Al parar o volver a desplegar, las conexiones se cierran con orden (trama
+  de cierre); Node-RED corta las del servidor.
+- Los mensajes de más de 64 MiB (16 MiB por trama) se rechazan; en Node-RED
+  el límite es 100 MiB.
 
 ## Los nodos de ficheros
 

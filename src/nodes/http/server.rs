@@ -190,6 +190,9 @@ struct Server {
     settings: HttpSettings,
     routes: Mutex<Vec<Route>>,
     pending: Arc<Pending>,
+    /// Rutas de los `websocket-listener`: atienden las peticiones de upgrade.
+    #[cfg(feature = "websocket")]
+    upgrades: Mutex<HashMap<String, super::UpgradeHandler>>,
     /// Se abre una sola vez, con el primer `http in` que arranca.
     listening: OnceCell<std::result::Result<SocketAddr, String>>,
 }
@@ -201,6 +204,8 @@ impl Server {
             settings: settings.clone(),
             routes: Mutex::new(Vec::new()),
             pending,
+            #[cfg(feature = "websocket")]
+            upgrades: Mutex::new(HashMap::new()),
             listening: OnceCell::new(),
         })
     }
@@ -266,6 +271,7 @@ impl Server {
                 // Un error aquí es de la conexión (el cliente se fue, basura…).
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
+                    .with_upgrades()
                     .await;
             });
         }
@@ -286,6 +292,10 @@ impl Server {
     }
 
     async fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> Response<Full<Bytes>> {
+        #[cfg(feature = "websocket")]
+        if let Some(handler) = self.upgrade_for(&req) {
+            return handler(req, peer);
+        }
         let method = req.method().clone();
         let path = req.uri().path().to_string();
         let Some((ctx, params)) = self.route_for(&method, &path) else {
@@ -359,6 +369,47 @@ impl Server {
             }
         }
     }
+}
+
+#[cfg(feature = "websocket")]
+impl Server {
+    /// El `websocket-listener` que atiende la petición, si es un upgrade a
+    /// WebSocket en una de sus rutas (la ruta exacta, como Node-RED).
+    fn upgrade_for(&self, req: &Request<Incoming>) -> Option<super::UpgradeHandler> {
+        let wants_websocket = req
+            .headers()
+            .get(hyper::header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("websocket")));
+        if !wants_websocket {
+            return None;
+        }
+        self.upgrades
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(req.uri().path())
+            .cloned()
+    }
+}
+
+/// Monta la ruta `path` de un `websocket-listener` en el servidor HTTP del
+/// despliegue (y lo abre si aún no lo estaba). Falla si otra ya la tiene.
+#[cfg(feature = "websocket")]
+pub(crate) async fn mount_websocket(
+    ctx: &NodeContext,
+    settings: &HttpSettings,
+    path: &str,
+    handler: super::UpgradeHandler,
+) -> Result<SocketAddr> {
+    let server = Server::of(ctx, settings);
+    {
+        let mut upgrades = server.upgrades.lock().unwrap_or_else(|e| e.into_inner());
+        if upgrades.contains_key(path) {
+            bail!("no puede haber dos websocket-listener en la misma ruta: {path}");
+        }
+        upgrades.insert(path.to_string(), handler);
+    }
+    server.listen(ctx).await
 }
 
 fn text_response(status: StatusCode, text: String) -> Response<Full<Bytes>> {
