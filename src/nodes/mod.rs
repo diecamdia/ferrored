@@ -17,12 +17,15 @@ mod mssql;
 #[cfg(feature = "opcua")]
 mod opcua;
 mod mqtt;
+mod range;
+mod rbe;
 mod relay;
 mod rhai;
 mod split;
 mod switch;
 mod tcp;
 mod template;
+mod trigger;
 
 use crate::runtime::Registry;
 
@@ -34,6 +37,9 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("delay", delay::build);
     registry.register("split", split::build);
     registry.register("join", join::build);
+    registry.register("range", range::build);
+    registry.register("trigger", trigger::build);
+    registry.register("rbe", rbe::build);
     registry.register("function", function::build);
     registry.register("rhai", rhai::build);
     registry.register("json", json::build);

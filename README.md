@@ -18,6 +18,9 @@ cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
 cargo run -- examples/template.json  # nodo template: plantillas Mustache
 cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave y por tiempo
+cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
+cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
+cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
@@ -65,6 +68,9 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
 | `split`    | cadenas por texto, por bytes o en trozos de longitud fija; bytes igual; arrays en trozos de `arraySplt`; objetos clave a clave con «copiar la clave a»; modo stream; `msg.parts` como Node-RED: ver [más abajo](#los-nodos-split-y-join) | |
 | `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset` | modo «reduce» (necesita JSONata) |
+| `range`    | escalar, limitar (`clamp`), dar la vuelta (`roll`) y descartar (`drop`); redondeo, cualquier propiedad; ver [más abajo](#range-trigger-y-filter) | |
+| `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
+| `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
 | `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
 | `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
@@ -301,6 +307,47 @@ Diferencias:
 - El nodo `complete` se dispara al procesar cada mensaje; Node-RED, en modo
   stream o al juntar, espera a que salga la secuencia. No hay límite de
   mensajes pendientes (`nodeMessageBufferMaxLength`).
+## range, trigger y filter
+
+Los tres usan los mismos campos que los nodos del núcleo de Node-RED 4.x
+(`16-range.js`, `89-trigger.js` y `rbe.js`), así que se exportan del editor
+sin cambios. El nodo «filter» de la paleta se guarda en flows.json con el
+tipo `rbe`.
+
+- **`range`** convierte números, booleanos (1 y 0) y textos numéricos; un
+  mensaje sin la propiedad pasa tal cual. Como en Node-RED, un rango de
+  entrada al revés (mínimo mayor que máximo) se endereza junto con el de
+  salida y, con redondeo, el rango de salida se ajusta a enteros.
+- **`trigger`** envía el primer valor al llegar un mensaje y el segundo al
+  acabar la espera. El segundo valor se calcula al disparar, salvo los de
+  `flow`, `global` y la fecha, que se leen al acabar la espera. Con
+  «alargar» (`extend`) el segundo envío sale del último mensaje recibido. Con
+  `overrideDelay`, `msg.delay` da la espera en milisegundos. El estado es un
+  punto azul mientras hay esperas y, si hay varias (por topic), cuántas.
+- **`rbe`** recuerda el último valor de cada topic (`topi`) o, sin
+  `septopics`, uno solo. Los objetos, arrays y bytes se comparan por
+  contenido. Un mensaje con `msg.reset` olvida su topic (o todo, si no tiene)
+  y después se filtra como cualquier otro.
+
+Diferencias con Node-RED:
+
+- `range` descarta un valor que no es un número y lo manda a los `catch`
+  como error; Node-RED solo lo escribe en el log. También cuentan como no
+  numéricos `null`, los bytes y los números infinitos. Un rango de entrada
+  vacío (mínimo igual a máximo) falla al desplegar; Node-RED da `NaN`.
+- `rbe`, en los modos de banda, avisa en el log (y en la barra de depuración
+  del editor) de un valor que no es un número, como Node-RED, pero un array
+  siempre cuenta como no numérico (Node-RED toma el primer número de
+  `String(array)`). `msg.reset` olvida el topic leído de `topi`; Node-RED
+  usa siempre `msg.topic`.
+- `trigger` no admite los formatos de fecha `iso` y `object` ni las
+  secciones de mustache (`{{#…}}`): fallan al desplegar. En las plantillas,
+  un objeto sale como `[object Object]` y un array con sus elementos
+  separados por comas, como en mustache.js. `overrideDelay` guardado como el
+  texto `"false"` se toma como falso (Node-RED lo tomaría como verdadero) y
+  un valor de reset numérico se compara como texto (Node-RED ignora el 0).
+- Unidades, modos o tipos desconocidos fallan al desplegar en los tres
+  nodos; Node-RED los trata como el valor por defecto o los ignora.
 
 ## Los nodos OPC UA
 
@@ -490,7 +537,7 @@ cargo test --features mssql --test mssql -- --ignored
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
   nodos `status`; con el [editor](#el-editor-de-node-red), también debajo de cada nodo. De los nodos incluidos, lo publican `function`, `rhai`,
-  los de TCP y MQTT, `OpcUa-Client` y `MSSQL`.
+  los de TCP y MQTT, `OpcUa-Client`, `MSSQL` y `trigger`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
   ocurre al encolar el mensaje, no al soltarlo.
