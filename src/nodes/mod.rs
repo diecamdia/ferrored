@@ -33,6 +33,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("file", file::build_out);
     registry.register("file in", file::build_in);
     registry.register("mqtt-broker", config::build);
+    registry.register("tls-config", config::build);
     registry.register("mqtt in", mqtt::build_in);
     registry.register("mqtt out", mqtt::build_out);
     #[cfg(feature = "http")]

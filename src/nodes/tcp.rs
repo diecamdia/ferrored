@@ -1,6 +1,7 @@
 //! Nodos TCP: `tcp in` (servidor o cliente que recibe), `tcp out` (cliente,
 //! servidor o respuesta a una sesión de `tcp in`) y `tcp request` (petición y
-//! respuesta). Usan los mismos campos que en Node-RED.
+//! respuesta). Usan los mismos campos que en Node-RED, incluido el `tls`
+//! que apunta a un nodo `tls-config` (con la feature `tls`).
 //!
 //! Las conexiones aceptadas o abiertas por un `tcp in` se apuntan en un
 //! registro compartido por el despliegue, con el id que viaja en
@@ -17,8 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::OwnedReadHalf;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout_at};
@@ -50,6 +50,103 @@ enum Cmd {
 
 type Writer = mpsc::UnboundedSender<Cmd>;
 
+/// Una conexión, en claro o cifrada con TLS.
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+type Conn = Box<dyn Stream>;
+
+/// La mitad de lectura de una conexión.
+type ConnReader = ReadHalf<Conn>;
+
+/// El id del `tls-config` de un nodo; vacío es sin TLS.
+fn tls_id(tls: &Value) -> Option<&str> {
+    match tls {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim()),
+        _ => None,
+    }
+}
+
+#[cfg(not(feature = "tls"))]
+const NO_TLS: &str = "TCP con TLS necesita compilar ferrored con la feature «tls» (cargo build --features tls)";
+
+/// Abre las conexiones salientes, en claro o con TLS.
+#[derive(Clone, Default)]
+struct Dialer {
+    #[cfg(feature = "tls")]
+    tls: Option<crate::tls::Connector>,
+}
+
+impl Dialer {
+    /// Según el campo `tls` del nodo.
+    #[cfg(feature = "tls")]
+    fn new(cfg: &NodeConfig, tls: &Value) -> Result<Self> {
+        let tls = match tls_id(tls) {
+            Some(id) => Some(crate::tls::TlsConfig::resolve(cfg, id)?.connector()?),
+            None => None,
+        };
+        Ok(Dialer { tls })
+    }
+
+    /// Según el campo `tls` del nodo.
+    #[cfg(not(feature = "tls"))]
+    fn new(_cfg: &NodeConfig, tls: &Value) -> Result<Self> {
+        if tls_id(tls).is_some() {
+            bail!(NO_TLS);
+        }
+        Ok(Dialer::default())
+    }
+
+    async fn connect(&self, host: &str, port: u16) -> std::io::Result<Conn> {
+        let tcp = TcpStream::connect((host, port)).await?;
+        let _ = tcp.set_nodelay(true);
+        #[cfg(feature = "tls")]
+        if let Some(tls) = &self.tls {
+            return Ok(Box::new(tls.connect(host, tcp).await?));
+        }
+        Ok(Box::new(tcp))
+    }
+}
+
+/// Atiende las conexiones entrantes, en claro o con TLS.
+#[derive(Clone, Default)]
+struct Acceptor {
+    #[cfg(feature = "tls")]
+    tls: Option<tokio_rustls::TlsAcceptor>,
+}
+
+impl Acceptor {
+    /// Según el campo `tls` del nodo.
+    #[cfg(feature = "tls")]
+    fn new(cfg: &NodeConfig, tls: &Value) -> Result<Self> {
+        let tls = match tls_id(tls) {
+            Some(id) => Some(crate::tls::TlsConfig::resolve(cfg, id)?.acceptor()?),
+            None => None,
+        };
+        Ok(Acceptor { tls })
+    }
+
+    /// Según el campo `tls` del nodo.
+    #[cfg(not(feature = "tls"))]
+    fn new(_cfg: &NodeConfig, tls: &Value) -> Result<Self> {
+        if tls_id(tls).is_some() {
+            bail!(NO_TLS);
+        }
+        Ok(Acceptor::default())
+    }
+
+    /// Prepara una conexión aceptada (con TLS, hace el saludo).
+    async fn accept(&self, tcp: TcpStream) -> std::io::Result<Conn> {
+        let _ = tcp.set_nodelay(true);
+        #[cfg(feature = "tls")]
+        if let Some(tls) = &self.tls {
+            return Ok(Box::new(tls.accept(tcp).await?));
+        }
+        Ok(Box::new(tcp))
+    }
+}
+
 /// Conexiones de los `tcp in`, por id de sesión.
 #[derive(Default)]
 struct Sessions(Mutex<HashMap<String, Writer>>);
@@ -71,9 +168,8 @@ fn session_id() -> String {
 /// Separa la conexión: la escritura pasa a una tarea propia que obedece las
 /// órdenes del canal; la lectura se devuelve junto con un token que se
 /// cancela cuando alguien pide cerrar.
-fn split(stream: TcpStream, ctx: &NodeContext) -> (OwnedReadHalf, Writer, CancellationToken) {
-    let _ = stream.set_nodelay(true);
-    let (rd, mut wr) = stream.into_split();
+fn split(stream: Conn, ctx: &NodeContext) -> (ConnReader, Writer, CancellationToken) {
+    let (rd, mut wr) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let closed = CancellationToken::new();
     let token = closed.clone();
@@ -100,7 +196,7 @@ fn split(stream: TcpStream, ctx: &NodeContext) -> (OwnedReadHalf, Writer, Cancel
 }
 
 /// Lee un trozo. `None` al terminar la conexión (fin, error o cierre pedido).
-async fn read_chunk(rd: &mut OwnedReadHalf, buf: &mut [u8], closed: &CancellationToken) -> Option<usize> {
+async fn read_chunk(rd: &mut ConnReader, buf: &mut [u8], closed: &CancellationToken) -> Option<usize> {
     tokio::select! {
         _ = closed.cancelled() => None,
         read = rd.read(buf) => match read {
@@ -150,13 +246,6 @@ fn truthy(value: &Value) -> bool {
 /// Los escapes `\n`, `\r` y `\t` que se escriben en el editor.
 fn unescape(s: &str) -> String {
     s.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
-}
-
-fn reject_tls(tls: &Value) -> Result<()> {
-    match tls {
-        Value::String(s) if !s.is_empty() => bail!("TCP con TLS no está soportado todavía"),
-        _ => Ok(()),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,17 +355,23 @@ struct TcpIn {
     server: bool,
     host: String,
     port: u16,
+    dialer: Dialer,
+    acceptor: Acceptor,
     topic: String,
     framer: Framer,
 }
 
 pub fn build_in(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     let c: TcpInConfig = cfg.parse()?;
-    reject_tls(&c.tls)?;
     let server = match &c.server {
         Value::Bool(b) => *b,
         Value::String(s) => s == "server",
         _ => false,
+    };
+    let (dialer, acceptor) = if server {
+        (Dialer::default(), Acceptor::new(cfg, &c.tls)?)
+    } else {
+        (Dialer::new(cfg, &c.tls)?, Acceptor::default())
     };
     if !server && c.host.is_empty() {
         bail!("falta el host al que conectar");
@@ -290,6 +385,8 @@ pub fn build_in(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         server,
         host: c.host,
         port: required_port(&c.port)?,
+        dialer,
+        acceptor,
         topic: c.topic,
         framer: Framer {
             datatype: DataType::parse(&c.datatype)?,
@@ -310,9 +407,9 @@ impl Node for TcpIn {
                 .await
                 .with_context(|| format!("no se pudo escuchar en el puerto {}", self.port))?;
             info!("[{}] escuchando en el puerto {}", ctx.label(), self.port);
-            ctx.spawn(accept_loop(listener, reader));
+            ctx.spawn(accept_loop(listener, self.acceptor.clone(), reader));
         } else {
-            ctx.spawn(client_loop(self.host.clone(), self.port, reader));
+            ctx.spawn(client_loop(self.host.clone(), self.port, self.dialer.clone(), reader));
         }
         Ok(())
     }
@@ -349,7 +446,7 @@ impl Reader {
     }
 
     /// Atiende una conexión hasta que termina. Devuelve si llegó algún dato.
-    async fn serve(&self, stream: TcpStream, peer: Option<std::net::SocketAddr>) -> bool {
+    async fn serve(&self, stream: Conn, peer: Option<std::net::SocketAddr>) -> bool {
         let id = session_id();
         let sessions = Sessions::of(&self.ctx);
         let (mut rd, writer, closed) = split(stream, &self.ctx);
@@ -374,7 +471,7 @@ impl Reader {
     }
 }
 
-async fn accept_loop(listener: TcpListener, reader: Reader) {
+async fn accept_loop(listener: TcpListener, acceptor: Acceptor, reader: Reader) {
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -386,10 +483,18 @@ async fn accept_loop(listener: TcpListener, reader: Reader) {
             }
         };
         let reader = reader.clone();
+        let acceptor = acceptor.clone();
         let count = count.clone();
         let ctx = reader.ctx.clone();
         ctx.spawn(async move {
             use std::sync::atomic::Ordering::SeqCst;
+            let stream = match acceptor.accept(stream).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    warn!("[{}] falló el saludo TLS con {peer}: {e}", reader.ctx.label());
+                    return;
+                }
+            };
             let n = count.fetch_add(1, SeqCst) + 1;
             reader.ctx.status(format!("{n} conexión(es)")).await;
             reader.serve(stream, Some(peer)).await;
@@ -399,11 +504,11 @@ async fn accept_loop(listener: TcpListener, reader: Reader) {
     }
 }
 
-async fn client_loop(host: String, port: u16, reader: Reader) {
+async fn client_loop(host: String, port: u16, dialer: Dialer, reader: Reader) {
     let ctx = reader.ctx.clone();
     loop {
         ctx.status(crate::variant!({"fill": "grey", "shape": "dot", "text": "conectando"})).await;
-        let wait = match TcpStream::connect((host.as_str(), port)).await {
+        let wait = match dialer.connect(&host, port).await {
             Ok(stream) => {
                 ctx.status(crate::variant!({"fill": "green", "shape": "dot", "text": "conectado"})).await;
                 let got_data = reader.serve(stream, None).await;
@@ -441,9 +546,9 @@ struct TcpOutConfig {
 enum OutMode {
     /// Conexión saliente persistente: lo que no se pueda escribir porque no
     /// hay conexión se pierde, como en Node-RED.
-    Client { host: String, port: u16, conn: Arc<Mutex<Option<Writer>>> },
+    Client { host: String, port: u16, dialer: Dialer, conn: Arc<Mutex<Option<Writer>>> },
     /// Escucha y escribe a todos los que estén conectados.
-    Server { port: u16, conns: Arc<Mutex<HashMap<u64, Writer>>> },
+    Server { port: u16, acceptor: Acceptor, conns: Arc<Mutex<HashMap<u64, Writer>>> },
     /// Responde por la conexión de `msg._session` (o a todas).
     Reply,
 }
@@ -456,15 +561,25 @@ struct TcpOut {
 
 pub fn build_out(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     let c: TcpOutConfig = cfg.parse()?;
-    reject_tls(&c.tls)?;
     let mode = match c.beserver.as_str() {
         "" | "client" => {
             if c.host.is_empty() {
                 bail!("falta el host al que conectar");
             }
-            OutMode::Client { host: c.host, port: required_port(&c.port)?, conn: Default::default() }
+            OutMode::Client {
+                host: c.host,
+                port: required_port(&c.port)?,
+                dialer: Dialer::new(cfg, &c.tls)?,
+                conn: Default::default(),
+            }
         }
-        "server" => OutMode::Server { port: required_port(&c.port)?, conns: Default::default() },
+        "server" => OutMode::Server {
+            port: required_port(&c.port)?,
+            acceptor: Acceptor::new(cfg, &c.tls)?,
+            conns: Default::default(),
+        },
+        // Responde por la conexión del `tcp in`, que ya trae su TLS: el
+        // campo `tls` no cuenta (el editor ni lo muestra).
         "reply" => OutMode::Reply,
         other => bail!("tipo de conexión desconocido «{other}»"),
     };
@@ -475,14 +590,14 @@ pub fn build_out(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
 impl Node for TcpOut {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
         match &self.mode {
-            OutMode::Client { host, port, conn } => {
-                ctx.spawn(out_client_loop(host.clone(), *port, conn.clone(), ctx.clone()));
+            OutMode::Client { host, port, dialer, conn } => {
+                ctx.spawn(out_client_loop(host.clone(), *port, dialer.clone(), conn.clone(), ctx.clone()));
             }
-            OutMode::Server { port, conns } => {
+            OutMode::Server { port, acceptor, conns } => {
                 let listener = TcpListener::bind(("0.0.0.0", *port))
                     .await
                     .with_context(|| format!("no se pudo escuchar en el puerto {port}"))?;
-                ctx.spawn(out_accept_loop(listener, conns.clone(), ctx.clone()));
+                ctx.spawn(out_accept_loop(listener, acceptor.clone(), conns.clone(), ctx.clone()));
             }
             OutMode::Reply => {}
         }
@@ -547,9 +662,15 @@ impl Node for TcpOut {
     }
 }
 
-async fn out_client_loop(host: String, port: u16, slot: Arc<Mutex<Option<Writer>>>, ctx: NodeContext) {
+async fn out_client_loop(
+    host: String,
+    port: u16,
+    dialer: Dialer,
+    slot: Arc<Mutex<Option<Writer>>>,
+    ctx: NodeContext,
+) {
     loop {
-        let wait = match TcpStream::connect((host.as_str(), port)).await {
+        let wait = match dialer.connect(&host, port).await {
             Ok(stream) => {
                 ctx.status(crate::variant!({"fill": "green", "shape": "dot", "text": "conectado"})).await;
                 let (mut rd, writer, closed) = split(stream, &ctx);
@@ -577,19 +698,33 @@ async fn out_client_loop(host: String, port: u16, slot: Arc<Mutex<Option<Writer>
     }
 }
 
-async fn out_accept_loop(listener: TcpListener, conns: Arc<Mutex<HashMap<u64, Writer>>>, ctx: NodeContext) {
+async fn out_accept_loop(
+    listener: TcpListener,
+    acceptor: Acceptor,
+    conns: Arc<Mutex<HashMap<u64, Writer>>>,
+    ctx: NodeContext,
+) {
     let mut next = 0u64;
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
+        let Ok((stream, peer)) = listener.accept().await else {
             sleep(Duration::from_millis(100)).await;
             continue;
         };
         next += 1;
         let key = next;
-        let (mut rd, writer, closed) = split(stream, &ctx);
-        conns.lock().unwrap_or_else(|e| e.into_inner()).insert(key, writer);
         let conns = conns.clone();
+        let acceptor = acceptor.clone();
+        let node = ctx.clone();
         ctx.spawn(async move {
+            let stream = match acceptor.accept(stream).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    warn!("[{}] falló el saludo TLS con {peer}: {e}", node.label());
+                    return;
+                }
+            };
+            let (mut rd, writer, closed) = split(stream, &node);
+            conns.lock().unwrap_or_else(|e| e.into_inner()).insert(key, writer);
             let mut buf = vec![0; READ_BUFFER];
             while read_chunk(&mut rd, &mut buf, &closed).await.is_some() {}
             if let Some(writer) = conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
@@ -648,6 +783,7 @@ struct RequestSettings {
 struct TcpRequest {
     host: String,
     port: Option<u16>,
+    dialer: Dialer,
     settings: Arc<RequestSettings>,
     /// Una cola por destino `host:puerto`, atendida por su propia tarea.
     workers: HashMap<String, mpsc::UnboundedSender<Msg>>,
@@ -691,7 +827,6 @@ fn split_number(splitc: &Value) -> Result<f64> {
 
 pub fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     let c: TcpRequestConfig = cfg.parse()?;
-    reject_tls(&c.tls)?;
     let until = match c.out.as_str() {
         "" | "time" => Until::Time(split_number(&c.splitc)?.max(0.0) as u64),
         "char" => Until::Char(split_char(&c.splitc)?),
@@ -708,6 +843,7 @@ pub fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     Ok(Box::new(TcpRequest {
         host: c.server,
         port: port(&c.port)?.filter(|&p| p != 0),
+        dialer: Dialer::new(cfg, &c.tls)?,
         settings: Arc::new(RequestSettings {
             until,
             string,
@@ -770,11 +906,12 @@ impl Node for TcpRequest {
         let _ = tx.send(msg);
         self.workers.insert(key, tx);
         let settings = self.settings.clone();
+        let dialer = self.dialer.clone();
         let worker_ctx = ctx.clone();
         ctx.spawn(async move {
             match settings.until {
-                Until::Stay => stay_worker(host, port, settings, rx, worker_ctx).await,
-                _ => request_worker(host, port, settings, rx, worker_ctx).await,
+                Until::Stay => stay_worker(host, port, dialer, settings, rx, worker_ctx).await,
+                _ => request_worker(host, port, dialer, settings, rx, worker_ctx).await,
             }
         });
         Ok(())
@@ -793,7 +930,7 @@ fn reply(request: &Msg, data: &[u8], settings: &RequestSettings) -> Msg {
     msg
 }
 
-async fn write_payload(stream: &mut TcpStream, msg: &Msg) -> std::io::Result<()> {
+async fn write_payload(stream: &mut Conn, msg: &Msg) -> std::io::Result<()> {
     match msg.get("payload") {
         Some(Variant::Bytes(b)) => stream.write_all(b).await,
         Some(Variant::String(s)) => stream.write_all(s.as_bytes()).await,
@@ -805,14 +942,14 @@ async fn write_payload(stream: &mut TcpStream, msg: &Msg) -> std::io::Result<()>
 async fn request_worker(
     host: String,
     port: u16,
+    dialer: Dialer,
     settings: Arc<RequestSettings>,
     mut rx: mpsc::UnboundedReceiver<Msg>,
     ctx: NodeContext,
 ) {
     while let Some(msg) = rx.recv().await {
         let result = async {
-            let mut stream = TcpStream::connect((host.as_str(), port)).await?;
-            let _ = stream.set_nodelay(true);
+            let mut stream = dialer.connect(&host, port).await?;
             write_payload(&mut stream, &msg).await?;
             read_response(&mut stream, settings.until).await
         }
@@ -826,7 +963,7 @@ async fn request_worker(
 }
 
 /// Lee la respuesta según el modo. `None` si no hay respuesta que entregar.
-async fn read_response(stream: &mut TcpStream, until: Until) -> std::io::Result<Option<Vec<u8>>> {
+async fn read_response(stream: &mut Conn, until: Until) -> std::io::Result<Option<Vec<u8>>> {
     let mut data = Vec::new();
     let mut buf = vec![0; READ_BUFFER];
     match until {
@@ -877,6 +1014,7 @@ async fn read_response(stream: &mut TcpStream, until: Until) -> std::io::Result<
 async fn stay_worker(
     host: String,
     port: u16,
+    dialer: Dialer,
     settings: Arc<RequestSettings>,
     mut rx: mpsc::UnboundedReceiver<Msg>,
     ctx: NodeContext,
@@ -886,7 +1024,7 @@ async fn stay_worker(
     while let Some(msg) = rx.recv().await {
         *last.lock().unwrap_or_else(|e| e.into_inner()) = msg.clone();
         if writer.as_ref().is_none_or(|w| w.is_closed()) {
-            match TcpStream::connect((host.as_str(), port)).await {
+            match dialer.connect(&host, port).await {
                 Ok(stream) => {
                     let (rd, tx, closed) = split(stream, &ctx);
                     writer = Some(tx);
@@ -914,7 +1052,7 @@ async fn stay_worker(
 }
 
 async fn stay_reader(
-    mut rd: OwnedReadHalf,
+    mut rd: ConnReader,
     closed: CancellationToken,
     last: Arc<Mutex<Msg>>,
     settings: Arc<RequestSettings>,

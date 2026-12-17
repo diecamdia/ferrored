@@ -262,3 +262,24 @@ fn unsupported_options_fail_at_deploy() {
     .unwrap();
     assert!(format!("{err:#}").contains("host"), "{err:#}");
 }
+
+/// Sin la feature `tls`, un nodo con `tls-config` falla al desplegar (con
+/// ella lo prueba tests/tls.rs).
+#[cfg(not(feature = "tls"))]
+#[test]
+fn tls_needs_the_feature() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let tls = json!({"id": "tls", "type": "tls-config", "cert": "", "key": "", "ca": "", "certname": "",
+                     "keyname": "", "caname": "", "servername": "", "verifyservercert": true, "alpnprotocol": ""});
+    for node in [
+        json!({"id": "n", "type": "tcp in", "server": "server", "port": "1", "tls": "tls", "wires": []}),
+        json!({"id": "n", "type": "tcp out", "beserver": "client", "host": "localhost", "port": "1",
+               "tls": "tls", "wires": []}),
+        json!({"id": "n", "type": "tcp request", "server": "localhost", "port": "1", "out": "time",
+               "tls": "tls", "wires": []}),
+    ] {
+        let err = try_deploy(json!([tls.clone(), node])).err().unwrap();
+        assert!(format!("{err:#}").contains("feature «tls»"), "{err:#}");
+    }
+}

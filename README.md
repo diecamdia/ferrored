@@ -68,15 +68,16 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `junction` | completo                                                                   |                                             |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
-| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64 | TLS                    |
-| `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset` | TLS                         |
-| `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg` | TLS             |
+| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; TLS con la feature `tls` | |
+| `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset`; TLS con la feature `tls` | |
+| `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; TLS con la feature `tls` | |
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
 | `http response` | con la feature `http`: código de estado del nodo o de `msg.statusCode`, cabeceras del nodo y de `msg.headers`, `msg.cookies`; objetos como JSON y bytes tal cual | |
 | `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https` | `tls-config`, proxy, autenticación básica/digest/bearer |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64 | suscripción dinámica (`msg.action`), MQTT 5 |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON  | propiedades de MQTT 5                       |
-| `mqtt-broker` | MQTT 3.1.1, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; una conexión compartida por todos sus nodos | TLS, websockets, MQTT 5, conexión manual |
+| `mqtt-broker` | MQTT 3.1.1, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls` | websockets, MQTT 5, conexión manual |
+| `tls-config` | con la feature `tls`, para los nodos TCP y MQTT: certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso; usarlo en `http request` |
 | `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `acknowledge`, `readfile`, `writefile`, `build`, `msg.OpcUaEndpoint`, ExtensionObject |
 | `OpcUa-Item` | completo                                                                 |                                             |
 | `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo, usuario y contraseña o certificado de usuario |                                  |
@@ -501,6 +502,42 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
   `"credentials": {"user": "…", "password": "…"}`.
 - Los tests de MQTT arrancan un broker `rumqttd` dentro del propio test.
 
+### TLS
+
+Los nodos TCP (`tcp in`, `tcp out` y `tcp request`, como cliente y como
+servidor) y el `mqtt-broker` cifran la conexión con TLS cuando apuntan a un
+nodo `tls-config`, igual que en Node-RED. Va detrás de la feature `tls`
+([rustls](https://github.com/rustls/rustls) con su proveedor criptográfico
+por defecto, aws-lc-rs, el mismo que usa `https`), que está entre las de
+por defecto y suma unos 4,8 MB al binario. Para compilar sin ella (un nodo
+con TLS fallará entonces al desplegar):
+
+```sh
+cargo build --no-default-features --features opcua
+```
+
+- El `tls-config` lee el certificado, la clave y la CA de las rutas de
+  `cert`, `key` y `ca` o, si no hay ninguna ruta, de los ficheros subidos
+  desde el editor. Node-RED guarda estos últimos aparte, en
+  `flows_cred.json`, así que hay que ponerlos en el propio nodo:
+  `"credentials": {"certdata": "-----BEGIN CERTIFICATE-----…", "keydata": "…", "cadata": "…"}`.
+  Solo ficheros PEM: los tipos de certificado `pfx` y `env` (`certType`) y
+  las claves cifradas con frase de paso (`passphrase`) fallan al desplegar.
+- Sin CA se verifica el servidor con los certificados raíz del sistema
+  (Node.js trae su propia lista de Mozilla). Con `verifyservercert`
+  desactivado no se comprueba el certificado del servidor.
+- Los servidores TLS (`tcp in` y `tcp out` en modo servidor) necesitan
+  certificado y clave y, como en Node-RED, no piden certificado a los
+  clientes. Si un cliente falla el saludo TLS, se anota en el log.
+- En el `mqtt-broker`, el `tls-config` solo cuenta con «Usar TLS» (`usetls`)
+  marcado; una dirección `mqtts://…` usa TLS aunque no lo esté. Como en
+  Node-RED, si no hay `tls-config` (o no dice nada de `verifyservercert`),
+  el certificado del broker solo se comprueba si lo pide el
+  `verifyservercert` del propio `mqtt-broker`, que traen las configuraciones
+  antiguas; si no, no se comprueba. Con `servername`, el certificado del broker se
+  comprueba con ese nombre, pero el nombre que se envía en el saludo (SNI) es
+  el host del broker.
+
 ## El editor de Node-RED
 
 Con la feature `http`, ferrored abre la API de administración de Node-RED (la
@@ -656,7 +693,7 @@ buenos ejemplos.
 ## Ideas para seguir
 
 - Portar a tests los casos de los specs de Node-RED, nodo a nodo.
-- TLS para TCP y MQTT, MQTT 5 y suscripción dinámica en `mqtt in`.
+- MQTT 5 y suscripción dinámica en `mqtt in`.
 
 - OPC UA: eventos, métodos y estructuras propias (ExtensionObject).
 - `link in` / `link out` y subflujos.
