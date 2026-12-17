@@ -6,6 +6,7 @@
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
+use tracing::info;
 
 use crate::flow::NodeConfig;
 use crate::lenient;
@@ -150,7 +151,10 @@ impl Node for Range {
             return Ok(());
         };
         let Some(n) = numeric(value) else {
-            bail!("no es un número: {value}");
+            // Como Node-RED (`node.log`): se apunta en el log y se descarta,
+            // sin llegar a los `catch`.
+            info!("[{}] no es un número: {value}", ctx.label());
+            return Ok(());
         };
         if let Some(scaled) = self.map(n) {
             msg.set(&self.property, js_number(scaled))?;

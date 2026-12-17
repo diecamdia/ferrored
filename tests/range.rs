@@ -103,7 +103,7 @@ async fn rounds_inverted_ranges_and_other_properties() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn not_a_number_reaches_catch() {
+async fn not_a_number_is_dropped_without_catch() {
     let (rt, mut rx) = deploy(json!([
         {"id": "tab", "type": "tab", "label": "Flujo 1"},
         {"id": "r", "type": "range", "z": "tab", "minin": "0", "maxin": "10", "minout": "0",
@@ -123,12 +123,8 @@ async fn not_a_number_reaches_catch() {
     ];
     for msg in not_numbers {
         rt.send("r", msg).await.unwrap();
-        let (to, msg) = next(&mut rx).await;
-        assert_eq!(to, "errores");
-        let error = msg.get("error.message").and_then(|m| m.as_str()).unwrap();
-        assert!(error.contains("no es un número"), "{error}");
-        assert_eq!(msg.get("error.source.id"), Some(&variant!("r")));
     }
+    // Node-RED solo lo apunta en el log: no sale nada ni llega a los `catch`.
     assert_quiet(&mut rx).await;
     rt.shutdown().await;
 }

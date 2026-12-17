@@ -331,10 +331,9 @@ tipo `rbe`.
 
 Diferencias con Node-RED:
 
-- `range` descarta un valor que no es un número y lo manda a los `catch`
-  como error; Node-RED solo lo escribe en el log. También cuentan como no
-  numéricos `null`, los bytes y los números infinitos. Un rango de entrada
-  vacío (mínimo igual a máximo) falla al desplegar; Node-RED da `NaN`.
+- `range` descarta un valor que no es un número y lo apunta en el log, como
+  Node-RED, pero aquí también cuentan como no numéricos `null`, los bytes y
+  los números infinitos. Un rango de entrada vacío (mínimo igual a máximo) falla al desplegar; Node-RED da `NaN`.
 - `rbe`, en los modos de banda, avisa en el log (y en la barra de depuración
   del editor) de un valor que no es un número, como Node-RED, pero un array
   siempre cuenta como no numérico (Node-RED toma el primer número de
