@@ -2,8 +2,11 @@
 //! conexión descrita en un nodo de configuración `mqtt-broker`. Como en
 //! Node-RED, todos los nodos que usan el mismo broker comparten una conexión.
 //!
-//! Solo MQTT 3.1.1 sobre TCP, con TLS (feature `tls`, nodo `tls-config`) y
-//! sin websockets. El cliente es `rumqttc`.
+//! MQTT 3.1.1 y MQTT 5 (con sus propiedades: `msg.userProperties`,
+//! `msg.contentType`…) sobre TCP, con TLS (feature `tls`, nodo `tls-config`)
+//! y sin websockets. El cliente es `rumqttc`.
+
+mod proto;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,7 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use rumqttc::mqttbytes::{matches, valid_filter, valid_topic};
-use rumqttc::{AsyncClient, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, Publish, QoS};
+use rumqttc::QoS;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -28,6 +31,7 @@ use crate::msg::Msg;
 use crate::runtime::{Node, NodeContext};
 use crate::value::to_js_string;
 use crate::variant::{Object, Variant};
+use proto::{Client, Ev, Events, Props, Received, SubOptions};
 
 /// Espera entre reintentos de conexión (`mqttReconnectTime`).
 const RECONNECT: Duration = Duration::from_secs(5);
@@ -49,6 +53,8 @@ struct Fixed {
     payload: Bytes,
     qos: QoS,
     retain: bool,
+    /// Con MQTT 5, sus propiedades (`birthMsg`, `closeMsg`, `willMsg`).
+    props: Props,
 }
 
 /// La configuración TLS del cliente; sin la feature `tls` no puede haberla.
@@ -64,6 +70,12 @@ struct BrokerSettings {
     port: u16,
     /// Con TLS, la configuración del cliente.
     tls: Option<TlsClient>,
+    /// MQTT 5 (`protocolVersion` 5) en vez de 3.1.1.
+    v5: bool,
+    /// MQTT 5: propiedades de usuario de la conexión (`userProps`).
+    user_properties: Vec<(String, String)>,
+    /// MQTT 5: duración de la sesión en segundos (`sessionExpiry`).
+    session_expiry: Option<u32>,
     client_id: String,
     keepalive: u64,
     clean_session: bool,
@@ -128,6 +140,18 @@ struct BrokerConfig {
     will_qos: Value,
     #[serde(default, rename = "willRetain")]
     will_retain: Value,
+    /// MQTT 5: propiedades de los mensajes de nacimiento, cierre y última
+    /// voluntad.
+    #[serde(default, rename = "birthMsg")]
+    birth_msg: Value,
+    #[serde(default, rename = "closeMsg")]
+    close_msg: Value,
+    #[serde(default, rename = "willMsg")]
+    will_msg: Value,
+    #[serde(default, rename = "userProps")]
+    user_props: Value,
+    #[serde(default, rename = "sessionExpiry")]
+    session_expiry: Value,
 }
 
 #[derive(Deserialize)]
@@ -171,7 +195,8 @@ fn number(value: &Value) -> Option<u64> {
     }
 }
 
-fn fixed(topic: String, payload: String, q: &Value, retain: &Value) -> Result<Option<Fixed>> {
+/// Un mensaje fijo; `props` solo cuenta con MQTT 5.
+fn fixed(topic: String, payload: String, q: &Value, retain: &Value, props: Option<&Value>) -> Result<Option<Fixed>> {
     if topic.is_empty() {
         return Ok(None);
     }
@@ -180,6 +205,7 @@ fn fixed(topic: String, payload: String, q: &Value, retain: &Value) -> Result<Op
         payload: Bytes::from(payload),
         qos: qos(q)?.unwrap_or(QoS::AtMostOnce),
         retain: truthy(retain),
+        props: props.map(Props::from_config).unwrap_or_default(),
     }))
 }
 
@@ -218,13 +244,14 @@ fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings
     if c.auto_connect.as_ref().is_some_and(|v| matches!(v, Value::Bool(false)) || v == "false") {
         bail!("la conexión manual (autoConnect desactivado) no está soportada todavía");
     }
-    match number(&c.protocol_version) {
-        None | Some(4) => {}
-        Some(v) => bail!("solo se admite MQTT 3.1.1 (protocolVersion 4), no {v}"),
+    if truthy(&c.compatmode) || number(&c.protocol_version) == Some(3) {
+        bail!("MQTT 3.1 (modo de compatibilidad) no está soportado todavía; solo MQTT 3.1.1 y 5");
     }
-    if truthy(&c.compatmode) {
-        bail!("solo se admite MQTT 3.1.1, no el modo de compatibilidad 3.1");
-    }
+    let v5 = match number(&c.protocol_version) {
+        None | Some(4) => false,
+        Some(5) => true,
+        Some(v) => bail!("versión de MQTT desconocida (protocolVersion {v}); se admiten 4 (3.1.1) y 5"),
+    };
 
     let (mut host, mut port) = (c.broker.trim().to_string(), number(&c.port));
     if let Some((scheme, rest)) = host.split_once("://") {
@@ -266,13 +293,20 @@ fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings
         host,
         port,
         tls,
+        v5,
+        user_properties: match (&c.user_props, v5) {
+            (Value::String(text), true) => proto::user_properties_json(text),
+            _ => Vec::new(),
+        },
+        // Como en Node-RED, 0 o vacío es no enviarla.
+        session_expiry: if v5 { number(&c.session_expiry).and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) } else { None },
         client_id,
         keepalive: number(&c.keepalive).unwrap_or(60).max(1),
         clean_session,
         credentials: c.credentials.filter(|c| !c.user.is_empty()).map(|c| (c.user, c.password)),
-        birth: fixed(c.birth_topic, c.birth_payload, &c.birth_qos, &c.birth_retain)?,
-        close: fixed(c.close_topic, c.close_payload, &c.close_qos, &c.close_retain)?,
-        will: fixed(c.will_topic, c.will_payload, &c.will_qos, &c.will_retain)?,
+        birth: fixed(c.birth_topic, c.birth_payload, &c.birth_qos, &c.birth_retain, v5.then_some(&c.birth_msg))?,
+        close: fixed(c.close_topic, c.close_payload, &c.close_qos, &c.close_retain, v5.then_some(&c.close_msg))?,
+        will: fixed(c.will_topic, c.will_payload, &c.will_qos, &c.will_retain, v5.then_some(&c.will_msg))?,
     })
 }
 
@@ -293,15 +327,17 @@ struct Sub {
     node: String,
     filter: String,
     qos: QoS,
-    tx: mpsc::UnboundedSender<Publish>,
+    /// MQTT 5: `nl`, `rap` y `rh`.
+    options: SubOptions,
+    tx: mpsc::UnboundedSender<Received>,
 }
 
 /// La conexión con un broker, compartida por sus nodos.
 struct Broker {
     settings: BrokerSettings,
-    client: AsyncClient,
+    client: Client,
     /// Se la lleva el primer nodo que arranca, que lanza el bucle de eventos.
-    eventloop: Mutex<Option<EventLoop>>,
+    eventloop: Mutex<Option<Events>>,
     subs: Mutex<Vec<Sub>>,
     /// Nodos que reciben los cambios de estado de la conexión.
     users: Mutex<Vec<NodeContext>>,
@@ -318,25 +354,7 @@ impl Broker {
     }
 
     fn new(settings: BrokerSettings) -> Broker {
-        let mut options = MqttOptions::new(&settings.client_id, &settings.host, settings.port);
-        options
-            .set_keep_alive(Duration::from_secs(settings.keepalive))
-            .set_clean_session(settings.clean_session)
-            .set_max_packet_size(MAX_PACKET, MAX_PACKET)
-            .set_request_channel_capacity(REQUEST_CAPACITY);
-        if let Some((user, password)) = &settings.credentials {
-            options.set_credentials(user, password);
-        }
-        if let Some(will) = &settings.will {
-            options.set_last_will(LastWill::new(&will.topic, will.payload.clone(), will.qos, will.retain));
-        }
-        #[cfg(feature = "tls")]
-        if let Some(tls) = &settings.tls {
-            options.set_transport(rumqttc::Transport::tls_with_config(rumqttc::TlsConfiguration::Rustls(
-                tls.clone(),
-            )));
-        }
-        let (client, eventloop) = AsyncClient::new(options, REQUEST_CAPACITY);
+        let (client, eventloop) = proto::connect(&settings);
         Broker {
             settings,
             client,
@@ -367,25 +385,29 @@ impl Broker {
     }
 
     /// Apunta la suscripción de un nodo. Al broker se le pide cada filtro una
-    /// sola vez, con el QoS más alto de los nodos que lo usan.
+    /// sola vez, con el QoS más alto de los nodos que lo usan (y, con MQTT 5,
+    /// las opciones del primero que lo pidió con ese QoS).
     fn subscribe(&self, sub: Sub) {
         let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
         let current = subs.iter().filter(|s| s.filter == sub.filter).map(|s| qos_number(s.qos)).max();
         if self.connected.load(Ordering::SeqCst) && current.is_none_or(|q| q < qos_number(sub.qos)) {
-            let _ = self.client.try_subscribe(&sub.filter, sub.qos);
+            self.client.try_subscribe(&sub.filter, sub.qos, sub.options);
         }
         subs.push(sub);
     }
 
     /// Los filtros a pedir al broker, cada uno con su QoS más alto.
-    fn filters(&self) -> Vec<(String, QoS)> {
+    fn filters(&self) -> Vec<(String, QoS, SubOptions)> {
         let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-        let mut filters: Vec<(String, QoS)> = Vec::new();
+        let mut filters: Vec<(String, QoS, SubOptions)> = Vec::new();
         for sub in subs.iter() {
-            match filters.iter_mut().find(|(f, _)| *f == sub.filter) {
-                Some((_, qos)) if qos_number(*qos) < qos_number(sub.qos) => *qos = sub.qos,
+            match filters.iter_mut().find(|(f, _, _)| *f == sub.filter) {
+                Some((_, qos, options)) if qos_number(*qos) < qos_number(sub.qos) => {
+                    *qos = sub.qos;
+                    *options = sub.options;
+                }
                 Some(_) => {}
-                None => filters.push((sub.filter.clone(), sub.qos)),
+                None => filters.push((sub.filter.clone(), sub.qos, sub.options)),
             }
         }
         filters
@@ -402,10 +424,9 @@ impl Broker {
         self.closing.store(true, Ordering::SeqCst);
         if self.connected.load(Ordering::SeqCst) {
             if let Some(close) = &self.settings.close {
-                let _ =
-                    self.client.publish(&close.topic, close.qos, close.retain, close.payload.clone()).await;
+                self.client.publish_fixed(close).await;
             }
-            let _ = self.client.disconnect().await;
+            self.client.disconnect().await;
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.finished.cancelled()).await;
         }
     }
@@ -427,33 +448,28 @@ impl Broker {
     }
 
     /// El bucle de eventos de rumqttc: conecta, reconecta y reparte lo que llega.
-    async fn run(self: Arc<Self>, mut eventloop: EventLoop) {
+    async fn run(self: Arc<Self>, mut eventloop: Events) {
         loop {
             match eventloop.poll().await {
-                Ok(Event::Incoming(Packet::ConnAck(_))) => {
+                Ok(Ev::ConnAck) => {
                     info!("[{}] conectado", self.label());
                     self.connected.store(true, Ordering::SeqCst);
                     // Con sesión limpia el broker olvida las suscripciones.
-                    for (filter, qos) in self.filters() {
-                        let _ = self.client.try_subscribe(filter, qos);
+                    for (filter, qos, options) in self.filters() {
+                        self.client.try_subscribe(&filter, qos, options);
                     }
                     if let Some(birth) = &self.settings.birth {
-                        let _ = self.client.try_publish(
-                            &birth.topic,
-                            birth.qos,
-                            birth.retain,
-                            birth.payload.clone(),
-                        );
+                        self.client.try_publish(birth);
                     }
                     self.announce().await;
                 }
-                Ok(Event::Incoming(Packet::Publish(publish))) => {
+                Ok(Ev::Publish(publish)) => {
                     let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
                     for sub in subs.iter().filter(|s| matches(&publish.topic, &s.filter)) {
                         let _ = sub.tx.send(publish.clone());
                     }
                 }
-                Ok(Event::Outgoing(Outgoing::Disconnect)) => {
+                Ok(Ev::Disconnected) => {
                     self.connected.store(false, Ordering::SeqCst);
                     self.finished.cancel();
                     return;
@@ -503,12 +519,22 @@ struct InConfig {
     datatype: String,
     #[serde(default)]
     inputs: Value,
+    /// MQTT 5: no recibir lo que publica esta misma conexión.
+    #[serde(default)]
+    nl: Value,
+    /// MQTT 5: conservar la marca de retenido con que se publicó.
+    #[serde(default)]
+    rap: Value,
+    /// MQTT 5: cuándo enviar los mensajes retenidos.
+    #[serde(default)]
+    rh: Value,
 }
 
 struct MqttIn {
     broker: BrokerSettings,
     filter: String,
     qos: QoS,
+    options: SubOptions,
     datatype: DataType,
     conn: Option<Arc<Broker>>,
 }
@@ -535,36 +561,81 @@ pub fn build_in(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         broker: resolve_broker(cfg, &c.broker)?,
         filter: c.topic,
         qos: qos(&c.qos)?.unwrap_or(QoS::ExactlyOnce),
+        options: SubOptions::from_config(&c.nl, &c.rap, &c.rh),
         datatype,
         conn: None,
     }))
 }
 
-/// El payload recibido según el tipo de salida elegido. `Err` con el texto
-/// del error si se pidió JSON y no lo es.
-fn decode(datatype: DataType, payload: &Bytes) -> Result<Variant, &'static str> {
+/// Qué es un payload según su tipo de contenido (MQTT 5), con la misma
+/// tabla de tipos conocidos que Node-RED.
+enum Media {
+    Text,
+    Json,
+    Binary,
+}
+
+fn media(content_type: &str) -> Option<Media> {
+    Some(match content_type {
+        "text/css" | "text/html" | "text/plain" | "application/xml" => Media::Text,
+        "application/json" => Media::Json,
+        "application/octet-stream" | "application/pdf" | "application/x-gtar" | "application/x-gzip"
+        | "application/x-tar" | "application/zip" | "audio/aac" | "audio/ac3" | "audio/basic" | "audio/mp4"
+        | "audio/ogg" | "image/bmp" | "image/gif" | "image/jpeg" | "image/tiff" | "image/png" => Media::Binary,
+        _ => return None,
+    })
+}
+
+const NOT_JSON: &str = "no se pudo interpretar el payload como JSON";
+
+/// Texto en modo auto: con auto-detect, si es JSON, el valor.
+fn auto_text(text: String, detect: bool) -> Variant {
+    if detect && let Ok(json) = serde_json::from_str::<Value>(&text) {
+        return Variant::from(json);
+    }
+    Variant::String(text)
+}
+
+/// El payload recibido según el tipo de salida elegido y, con MQTT 5, el
+/// indicador de formato y el tipo de contenido. `Err` con el texto del error
+/// si se pidió (o se anunció) JSON y no lo es.
+fn decode(datatype: DataType, payload: &Bytes, props: Option<&Props>) -> Result<Variant, &'static str> {
     let text = || std::str::from_utf8(payload).ok();
+    let lossy = || String::from_utf8_lossy(payload).into_owned();
+    // MQTT 5: el publicador puede decir que el payload es UTF-8 y qué es.
+    let utf8 = props.is_some_and(|p| p.payload_format == Some(true));
+    let content_type = props.and_then(|p| p.content_type.as_deref());
     Ok(match datatype {
         DataType::Buffer => Variant::Bytes(payload.clone()),
         DataType::Base64 => Variant::String(BASE64.encode(payload)),
-        DataType::Utf8 => Variant::String(String::from_utf8_lossy(payload).into_owned()),
+        DataType::Utf8 => Variant::String(lossy()),
         DataType::Json => {
-            let text = text().ok_or("el payload no es una cadena JSON")?;
-            let json: Value =
-                serde_json::from_str(text).map_err(|_| "no se pudo interpretar el payload como JSON")?;
-            Variant::from(json)
+            let text = match text() {
+                Some(text) => text.to_string(),
+                None if utf8 => lossy(),
+                None => return Err("el payload no es una cadena JSON"),
+            };
+            Variant::from(serde_json::from_str::<Value>(&text).map_err(|_| NOT_JSON)?)
         }
-        DataType::Auto => match text() {
-            Some(text) => Variant::String(text.to_string()),
-            None => Variant::Bytes(payload.clone()),
-        },
-        DataType::AutoDetect => match text() {
-            Some(text) => match serde_json::from_str::<Value>(text) {
-                Ok(json) => Variant::from(json),
-                Err(_) => Variant::String(text.to_string()),
-            },
-            None => Variant::Bytes(payload.clone()),
-        },
+        DataType::Auto | DataType::AutoDetect => {
+            let detect = matches!(datatype, DataType::AutoDetect);
+            let kind = content_type.and_then(|t| media(&t.to_lowercase()));
+            match kind {
+                Some(Media::Text) => Variant::String(lossy()),
+                Some(Media::Binary) => Variant::Bytes(payload.clone()),
+                // Anunciado como JSON: si no lo es, es un error.
+                Some(Media::Json) => {
+                    let text = lossy();
+                    let json = serde_json::from_str::<Value>(&text).map_err(|_| NOT_JSON)?;
+                    if detect { Variant::from(json) } else { Variant::String(text) }
+                }
+                None => match text() {
+                    Some(text) => auto_text(text.to_string(), detect),
+                    None if utf8 => auto_text(lossy(), detect),
+                    None => Variant::Bytes(payload.clone()),
+                },
+            }
+        }
     })
 }
 
@@ -580,8 +651,14 @@ fn qos_number(qos: QoS) -> u64 {
 impl Node for MqttIn {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
         let conn = Broker::of(ctx, &self.broker);
-        let (tx, mut rx) = mpsc::unbounded_channel::<Publish>();
-        conn.subscribe(Sub { node: ctx.id().to_string(), filter: self.filter.clone(), qos: self.qos, tx });
+        let (tx, mut rx) = mpsc::unbounded_channel::<Received>();
+        conn.subscribe(Sub {
+            node: ctx.id().to_string(),
+            filter: self.filter.clone(),
+            qos: self.qos,
+            options: self.options,
+            tx,
+        });
         conn.register(ctx).await;
         self.conn = Some(conn);
 
@@ -594,8 +671,11 @@ impl Node for MqttIn {
                 map.insert("payload".into(), Variant::Null);
                 map.insert("qos".into(), Variant::from(qos_number(publish.qos)));
                 map.insert("retain".into(), Variant::Bool(publish.retain));
-                match decode(datatype, &publish.payload) {
+                match decode(datatype, &publish.payload, publish.props.as_ref()) {
                     Ok(payload) => {
+                        if let Some(props) = &publish.props {
+                            props.write(&mut map);
+                        }
                         map.insert("payload".into(), payload);
                         node.send(Msg::from_object(map)).await;
                     }
@@ -641,6 +721,9 @@ struct MqttOut {
     topic: String,
     qos: Option<QoS>,
     retain: bool,
+    /// MQTT 5: las propiedades del nodo (`respTopic`, `correl`,
+    /// `contentType`, `expiry`, `userProps`), que mandan sobre las de `msg`.
+    props: Props,
     conn: Option<Arc<Broker>>,
 }
 
@@ -654,6 +737,7 @@ pub fn build_out(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         topic: c.topic,
         qos: qos(&c.qos)?,
         retain: truthy(&c.retain),
+        props: Props::from_config(&Value::Object(cfg.props.clone())),
         conn: None,
     }))
 }
@@ -683,11 +767,19 @@ impl Node for MqttOut {
         let Some(conn) = &self.conn else {
             return Ok(());
         };
-        let topic = if self.topic.is_empty() {
+        let mut topic = if self.topic.is_empty() {
             msg.get("topic").and_then(Variant::as_str).unwrap_or_default().to_string()
         } else {
             self.topic.clone()
         };
+        // MQTT 5: las propiedades del nodo y, en lo que no diga, las de `msg`.
+        // Sin tema, como en Node-RED, se publica en el de respuesta.
+        let props = if self.broker.v5 { self.props.or(Props::from_msg(&msg)) } else { Props::default() };
+        if topic.is_empty()
+            && let Some(response) = &props.response_topic
+        {
+            topic = response.clone();
+        }
         if topic.is_empty() || !valid_topic(&topic) {
             bail!("tema no válido para publicar: «{topic}»");
         }
@@ -704,7 +796,7 @@ impl Node for MqttOut {
             || matches!(msg.get("retain"), Some(Variant::Bool(true)))
             || msg.get("retain").and_then(Variant::as_str) == Some("true");
         conn.client
-            .publish(topic, qos, retain, encode(msg.get("payload")))
+            .publish(topic, qos, retain, encode(msg.get("payload")), &props)
             .await
             .map_err(|e| anyhow!("no se pudo publicar: {e}"))
     }
