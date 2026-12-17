@@ -11,6 +11,7 @@ mod function;
 pub mod http;
 mod inject;
 mod json;
+mod join;
 #[cfg(feature = "mssql")]
 mod mssql;
 #[cfg(feature = "opcua")]
@@ -18,6 +19,7 @@ mod opcua;
 mod mqtt;
 mod relay;
 mod rhai;
+mod split;
 mod switch;
 mod tcp;
 mod template;
@@ -30,6 +32,8 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("change", change::build);
     registry.register("switch", switch::build);
     registry.register("delay", delay::build);
+    registry.register("split", split::build);
+    registry.register("join", join::build);
     registry.register("function", function::build);
     registry.register("rhai", rhai::build);
     registry.register("json", json::build);

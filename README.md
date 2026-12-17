@@ -17,6 +17,7 @@ cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
 cargo run -- examples/template.json  # nodo template: plantillas Mustache
+cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave y por tiempo
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
@@ -62,6 +63,8 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `change`   | fijar, buscar y reemplazar (texto, regex u otra propiedad), borrar, mover; sobre `msg`, `flow` y `global` | JSONata                                     |
 | `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
+| `split`    | cadenas por texto, por bytes o en trozos de longitud fija; bytes igual; arrays en trozos de `arraySplt`; objetos clave a clave con «copiar la clave a»; modo stream; `msg.parts` como Node-RED: ver [más abajo](#los-nodos-split-y-join) | |
+| `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset` | modo «reduce» (necesita JSONata) |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
 | `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
 | `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
@@ -267,6 +270,37 @@ sistema (con [croner](https://crates.io/crates/croner)). Si hay `repeat` y
 al arrancar», ese primer disparo va antes y la repetición empieza después.
 Si el reloj del sistema cambia o el equipo se suspende, no se repiten ni se
 recuperan los disparos perdidos: se sigue con el siguiente.
+
+## Los nodos split y join
+
+`split` y `join` leen la misma configuración que los del núcleo de Node-RED
+4.x y rellenan y leen `msg.parts` igual (`id`, `index`, `count`, `type`, `ch`,
+`key`, `len`, `property` y, si el mensaje ya era parte de otra secuencia, la
+de fuera en `parts.parts`), así que se pueden combinar con nodos de Node-RED
+o con `file in`. El modo «reduce» de `join` usa JSONata y falla al desplegar.
+Diferencias:
+
+- `split` en trozos de longitud fija cuenta caracteres Unicode; Node-RED
+  cuenta unidades UTF-16, así que un emoji ocupa allí dos posiciones.
+- `split` de bytes por separador: si los bytes acaban en el separador,
+  ferrored envía también el último trozo, vacío. Node-RED lo cuenta en
+  `parts.count` pero no lo envía, y el `join` automático se queda esperándolo.
+- `join` de una cadena partida con un separador binario une con esos bytes
+  como texto; Node-RED une con los números separados por comas (`"13,10"`).
+- `join` como cadena convierte los objetos y arrays en JSON (Node-RED pone
+  `[object Object]` o los elementos separados por comas).
+- Una configuración inválida (longitud 0, separador binario que no es un
+  array de bytes o está vacío) falla al desplegar; Node-RED deja el nodo sin
+  funcionar con un error en el log. `accumulate` admite también `"true"` como
+  cadena.
+- `split` con `msg.payload` a `null` envía el error al `catch`, como Node-RED;
+  los números y booleanos se descartan en silencio.
+- Los avisos de `join` (mensaje sin `msg.parts` en modo automático, sin
+  clave al construir un objeto, mezclar algo que no es un objeto) van al log,
+  no a la barra de depuración.
+- El nodo `complete` se dispara al procesar cada mensaje; Node-RED, en modo
+  stream o al juntar, espera a que salga la secuencia. No hay límite de
+  mensajes pendientes (`nodeMessageBufferMaxLength`).
 
 ## Los nodos OPC UA
 
