@@ -81,7 +81,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` | `msg.topicAlias` (MQTT 5) |
-| `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión y propiedades de los mensajes fijos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls` | websockets, MQTT 3.1, conexión manual |
+| `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión y propiedades de los mensajes fijos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1, conexión manual, proxy para websockets |
 | `tls-config` | con la feature `tls`, para los nodos TCP, MQTT y `websocket-client`: certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso; usarlo en `http request` |
 | `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `acknowledge`, `readfile`, `writefile`, `build`, `msg.OpcUaEndpoint`, ExtensionObject |
 | `OpcUa-Item` | completo                                                                 |                                             |
@@ -476,7 +476,8 @@ Diferencias con Node-RED:
 `websocket-listener` (servidor) y `websocket-client` (cliente) usan los mismos
 campos que los del núcleo de Node-RED (versión 4). Van detrás de la feature
 `websocket`, que no está entre las de por defecto e incluye la feature
-`http` (unos 600 KB más que `http` en el binario de release):
+`http` (en el binario de release, 1 MB más que solo con `http`: unos
+600 KB los nodos WebSocket y 400 KB MQTT sobre websockets):
 
 ```sh
 cargo run --features websocket -- examples/websocket.json
@@ -520,6 +521,13 @@ Diferencias con Node-RED:
   de cierre); Node-RED corta las del servidor.
 - Los mensajes de más de 64 MiB (16 MiB por trama) se rechazan; en Node-RED
   el límite es 100 MiB.
+
+Con la feature `websocket`, el nodo `mqtt-broker` también se conecta por
+websockets si su dirección es una URL `ws://…` o `wss://…` (por ejemplo
+`ws://localhost:8080/mqtt`), como en Node-RED: el puerto sale de la URL y el
+`tls-config` se aplica a `wss://` como a `mqtts://`. Lo hace rumqttc, que
+comparte con estos nodos la implementación de WebSocket (tungstenite). Sin
+la feature, una dirección así falla al desplegar.
 
 ## Los nodos de ficheros
 

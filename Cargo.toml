@@ -20,9 +20,10 @@ http = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:reqwest", "dep
 https = ["http", "reqwest/rustls"]
 # Nodos WebSocket (websocket in, websocket out, websocket-listener y
 # websocket-client), con tokio-tungstenite. Los websocket-listener atienden
-# en el servidor de los nodos HTTP, así que incluye la feature `http`:
+# en el servidor de los nodos HTTP, así que incluye la feature `http`.
+# También MQTT sobre websockets (`ws://` o `wss://` en el mqtt-broker):
 # `cargo build --features websocket`.
-websocket = ["http", "dep:tokio-tungstenite", "dep:futures-util", "futures-util/sink"]
+websocket = ["http", "dep:tokio-tungstenite", "dep:futures-util", "futures-util/sink", "rumqttc/websocket"]
 # TLS en los nodos MQTT y TCP (nodo de configuración `tls-config`), con
 # rustls y su proveedor criptográfico por defecto (aws-lc-rs, el mismo que
 # usa la feature `https`). Por defecto; sin ella, `--no-default-features`.
