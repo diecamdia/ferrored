@@ -43,6 +43,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
+      # Sin --all-targets: las dependencias de desarrollo pueden activar
+      # features de tokio que el binario no pide, y así se notaría.
+      - name: build
+        run: cargo build --locked ${{ matrix.features }}
       - name: clippy
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
       - name: tests
