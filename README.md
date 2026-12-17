@@ -15,6 +15,8 @@ cargo run -- examples/hola.json      # inject, switch, change, delay, debug
 cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
+cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
+cargo run -- examples/template.json  # nodo template: plantillas Mustache
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
@@ -61,6 +63,8 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
+| `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
+| `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
 | `rhai`     | experimental: como `function`, pero en Rhai; ver [más abajo](#el-nodo-rhai-experimental) | no existe en Node-RED              |
 | `catch`    | toda la pestaña, nodos elegidos, mismo grupo, «solo no capturados»         |                                             |
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
@@ -173,13 +177,58 @@ msg.payload = msg.payload * 2;
 En la prueba de carga (`cargo run --release --example carga -- 10000 rhai`)
 va entre 2 y 4 veces más rápido que `function` con el mismo trabajo.
 
+## Los nodos json y template
+
+Se configuran igual que en Node-RED (4.x) y se leen los mismos campos de
+flows.json: `property`, `action` y `pretty` en `json`; `field`, `fieldType`,
+`syntax`, `template` y `output` en `template` (`format` solo elige el
+resaltado del editor y no cambia nada).
+
+`json` convierte una cadena (o unos bytes, leídos como texto UTF-8) en objeto
+y un objeto, array, número, booleano o `null` en texto JSON; si la propiedad
+no existe, el mensaje sigue igual. Un JSON mal formado es un error que llega
+a los nodos `catch` con el mensaje tal como entró.
+
+`template` usa un motor Mustache propio que se comporta como mustache.js, la
+librería de Node-RED: `{{x}}` con escape HTML, `{{{x}}}` y `{{& x}}` sin él,
+secciones `{{#x}}…{{/x}}` sobre listas, objetos y booleanos, secciones
+invertidas `{{^x}}`, comentarios `{{! …}}`, cambio de delimitadores
+`{{=<% %>=}}`, rutas con puntos (`{{payload.lineas.length}}`) y `{{.}}`. Las
+claves se buscan en el mensaje y, si no están, en `flow.clave`,
+`global.clave` (o con almacén, `flow[file].clave`) y `env.VARIABLE`. Con la
+salida «JSON», las cadenas del mensaje se escapan para caber dentro de un
+literal JSON y el resultado se convierte en objeto. Si el nodo no tiene
+plantilla, se usa la de `msg.template`.
+
+Diferencias con Node-RED:
+
+- `json`: la validación con `msg.schema` (JSON Schema, con ajv en Node-RED)
+  no está soportada: si llega un `msg.schema`, el nodo da un error que llega a
+  `catch` en lugar de validar. Los textos de error de JSON mal formado no son
+  los de JavaScript (`JSON no válido: …`). Los números enteros guardados como
+  decimales (`2.0`) se escriben `2`, como en JavaScript, pero los muy grandes
+  o muy pequeños no usan su misma notación exponencial (`1e21` en vez de
+  `1e+21`).
+- `template`: la salida YAML no está soportada y falla al desplegar. Los
+  parciales (`{{> nombre}}`) no pintan nada, igual que en Node-RED, que no
+  define ninguno. Una plantilla del nodo mal formada (una sección sin cerrar)
+  falla al desplegar en vez de dar un error con cada mensaje; la que llega en
+  `msg.template` sí da el error con el mensaje, que llega a `catch`. `env.`
+  solo ve las variables de entorno del proceso (no las de la pestaña ni las
+  de Node-RED como `NR_NODE_ID`). Las claves de `flow.`/`global.` se leen al
+  pintar, no antes, así que una que solo aparece en un comentario o en una
+  sección que no se pinta no da error aunque su almacén no exista. Los
+  valores se convierten a texto como en JavaScript (`[object Object]` para
+  objetos, listas separadas por comas, bytes como su texto UTF-8).
+
 ## Contexto
 
 Como en Node-RED, cada nodo tiene su contexto propio (`context`), los nodos
 de una misma pestaña comparten el de flujo (`flow`) y todos comparten el
 `global`. Se usa desde `function`, `rhai`, `change` (fijar, mover, borrar y
 reemplazar en `flow.` y `global.`), `switch` (como propiedad a evaluar o como
-valor de una regla) e `inject` (como valor de una propiedad).
+valor de una regla), `inject` (como valor de una propiedad) y `template`
+(`{{flow.clave}}` en la plantilla y como destino del resultado).
 
 **Almacenes.** Sin opciones, todo vive en memoria y se pierde al parar. Con
 `--contexto fichero.json` el almacén predeterminado pasa a ser `file`, que
