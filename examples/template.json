@@ -1,0 +1,98 @@
+[
+    {
+        "id": "f1a0c0de0000000b",
+        "type": "tab",
+        "label": "Nodo template",
+        "disabled": false,
+        "info": "Plantillas Mustache con datos del mensaje y del contexto."
+    },
+    {
+        "id": "b5b2c3d400000001",
+        "type": "change",
+        "z": "f1a0c0de0000000b",
+        "name": "",
+        "rules": [
+            { "t": "set", "p": "tienda", "pt": "flow", "to": "Ferretería Óxido", "tot": "str" }
+        ],
+        "x": 330,
+        "y": 100,
+        "wires": [["b5b2c3d400000003", "b5b2c3d400000005"]]
+    },
+    {
+        "id": "b5b2c3d400000002",
+        "type": "inject",
+        "z": "f1a0c0de0000000b",
+        "name": "pedido",
+        "props": [{ "p": "payload" }, { "p": "topic", "vt": "str" }],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.2",
+        "topic": "Ana",
+        "payload": "{\"numero\": 42, \"lineas\": [{\"articulo\": \"tornillos <M4>\", \"cantidad\": 100}, {\"articulo\": \"tuercas\", \"cantidad\": 50}], \"urgente\": false}",
+        "payloadType": "json",
+        "x": 130,
+        "y": 100,
+        "wires": [["b5b2c3d400000001"]]
+    },
+    {
+        "id": "b5b2c3d400000003",
+        "type": "template",
+        "z": "f1a0c0de0000000b",
+        "name": "texto del pedido",
+        "field": "payload",
+        "fieldType": "msg",
+        "format": "handlebars",
+        "syntax": "mustache",
+        "template": "{{flow.tienda}}: pedido {{payload.numero}} de {{topic}}\n{{#payload.lineas}}\n- {{cantidad}} × {{{articulo}}}\n{{/payload.lineas}}\n{{^payload.urgente}}\n(sin prisa)\n{{/payload.urgente}}",
+        "output": "str",
+        "x": 560,
+        "y": 60,
+        "wires": [["b5b2c3d400000004"]]
+    },
+    {
+        "id": "b5b2c3d400000004",
+        "type": "debug",
+        "z": "f1a0c0de0000000b",
+        "name": "texto",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 770,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "b5b2c3d400000005",
+        "type": "template",
+        "z": "f1a0c0de0000000b",
+        "name": "resumen JSON",
+        "field": "resumen",
+        "fieldType": "msg",
+        "format": "json",
+        "syntax": "mustache",
+        "template": "{\n    \"cliente\": \"{{{topic}}}\",\n    \"pedido\": {{payload.numero}},\n    \"lineas\": {{payload.lineas.length}}\n}",
+        "output": "json",
+        "x": 560,
+        "y": 140,
+        "wires": [["b5b2c3d400000006"]]
+    },
+    {
+        "id": "b5b2c3d400000006",
+        "type": "debug",
+        "z": "f1a0c0de0000000b",
+        "name": "resumen",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "resumen",
+        "targetType": "msg",
+        "x": 770,
+        "y": 140,
+        "wires": []
+    }
+]

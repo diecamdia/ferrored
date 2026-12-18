@@ -15,6 +15,12 @@ cargo run -- examples/hola.json      # inject, switch, change, delay, debug
 cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
+cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
+cargo run -- examples/template.json  # nodo template: plantillas Mustache
+cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave y por tiempo
+cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
+cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
+cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
@@ -60,7 +66,14 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `change`   | fijar, buscar y reemplazar (texto, regex u otra propiedad), borrar, mover; sobre `msg`, `flow` y `global` | JSONata                                     |
 | `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
+| `split`    | cadenas por texto, por bytes o en trozos de longitud fija; bytes igual; arrays en trozos de `arraySplt`; objetos clave a clave con «copiar la clave a»; modo stream; `msg.parts` como Node-RED: ver [más abajo](#los-nodos-split-y-join) | |
+| `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset` | modo «reduce» (necesita JSONata) |
+| `range`    | escalar, limitar (`clamp`), dar la vuelta (`roll`) y descartar (`drop`); redondeo, cualquier propiedad; ver [más abajo](#range-trigger-y-filter) | |
+| `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
+| `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
+| `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
+| `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
 | `rhai`     | experimental: como `function`, pero en Rhai; ver [más abajo](#el-nodo-rhai-experimental) | no existe en Node-RED              |
 | `catch`    | toda la pestaña, nodos elegidos, mismo grupo, «solo no capturados»         |                                             |
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
@@ -173,13 +186,58 @@ msg.payload = msg.payload * 2;
 En la prueba de carga (`cargo run --release --example carga -- 10000 rhai`)
 va entre 2 y 4 veces más rápido que `function` con el mismo trabajo.
 
+## Los nodos json y template
+
+Se configuran igual que en Node-RED (4.x) y se leen los mismos campos de
+flows.json: `property`, `action` y `pretty` en `json`; `field`, `fieldType`,
+`syntax`, `template` y `output` en `template` (`format` solo elige el
+resaltado del editor y no cambia nada).
+
+`json` convierte una cadena (o unos bytes, leídos como texto UTF-8) en objeto
+y un objeto, array, número, booleano o `null` en texto JSON; si la propiedad
+no existe, el mensaje sigue igual. Un JSON mal formado es un error que llega
+a los nodos `catch` con el mensaje tal como entró.
+
+`template` usa un motor Mustache propio que se comporta como mustache.js, la
+librería de Node-RED: `{{x}}` con escape HTML, `{{{x}}}` y `{{& x}}` sin él,
+secciones `{{#x}}…{{/x}}` sobre listas, objetos y booleanos, secciones
+invertidas `{{^x}}`, comentarios `{{! …}}`, cambio de delimitadores
+`{{=<% %>=}}`, rutas con puntos (`{{payload.lineas.length}}`) y `{{.}}`. Las
+claves se buscan en el mensaje y, si no están, en `flow.clave`,
+`global.clave` (o con almacén, `flow[file].clave`) y `env.VARIABLE`. Con la
+salida «JSON», las cadenas del mensaje se escapan para caber dentro de un
+literal JSON y el resultado se convierte en objeto. Si el nodo no tiene
+plantilla, se usa la de `msg.template`.
+
+Diferencias con Node-RED:
+
+- `json`: la validación con `msg.schema` (JSON Schema, con ajv en Node-RED)
+  no está soportada: si llega un `msg.schema`, el nodo da un error que llega a
+  `catch` en lugar de validar. Los textos de error de JSON mal formado no son
+  los de JavaScript (`JSON no válido: …`). Los números enteros guardados como
+  decimales (`2.0`) se escriben `2`, como en JavaScript, pero los muy grandes
+  o muy pequeños no usan su misma notación exponencial (`1e21` en vez de
+  `1e+21`).
+- `template`: la salida YAML no está soportada y falla al desplegar. Los
+  parciales (`{{> nombre}}`) no pintan nada, igual que en Node-RED, que no
+  define ninguno. Una plantilla del nodo mal formada (una sección sin cerrar)
+  falla al desplegar en vez de dar un error con cada mensaje; la que llega en
+  `msg.template` sí da el error con el mensaje, que llega a `catch`. `env.`
+  solo ve las variables de entorno del proceso (no las de la pestaña ni las
+  de Node-RED como `NR_NODE_ID`). Las claves de `flow.`/`global.` se leen al
+  pintar, no antes, así que una que solo aparece en un comentario o en una
+  sección que no se pinta no da error aunque su almacén no exista. Los
+  valores se convierten a texto como en JavaScript (`[object Object]` para
+  objetos, listas separadas por comas, bytes como su texto UTF-8).
+
 ## Contexto
 
 Como en Node-RED, cada nodo tiene su contexto propio (`context`), los nodos
 de una misma pestaña comparten el de flujo (`flow`) y todos comparten el
 `global`. Se usa desde `function`, `rhai`, `change` (fijar, mover, borrar y
 reemplazar en `flow.` y `global.`), `switch` (como propiedad a evaluar o como
-valor de una regla) e `inject` (como valor de una propiedad).
+valor de una regla), `inject` (como valor de una propiedad) y `template`
+(`{{flow.clave}}` en la plantilla y como destino del resultado).
 
 **Almacenes.** Sin opciones, todo vive en memoria y se pierde al parar. Con
 `--contexto fichero.json` el almacén predeterminado pasa a ser `file`, que
@@ -218,6 +276,77 @@ sistema (con [croner](https://crates.io/crates/croner)). Si hay `repeat` y
 al arrancar», ese primer disparo va antes y la repetición empieza después.
 Si el reloj del sistema cambia o el equipo se suspende, no se repiten ni se
 recuperan los disparos perdidos: se sigue con el siguiente.
+
+## Los nodos split y join
+
+`split` y `join` leen la misma configuración que los del núcleo de Node-RED
+4.x y rellenan y leen `msg.parts` igual (`id`, `index`, `count`, `type`, `ch`,
+`key`, `len`, `property` y, si el mensaje ya era parte de otra secuencia, la
+de fuera en `parts.parts`), así que se pueden combinar con nodos de Node-RED
+o con `file in`. El modo «reduce» de `join` usa JSONata y falla al desplegar.
+Diferencias:
+
+- `split` en trozos de longitud fija cuenta caracteres Unicode; Node-RED
+  cuenta unidades UTF-16, así que un emoji ocupa allí dos posiciones.
+- `split` de bytes por separador: si los bytes acaban en el separador,
+  ferrored envía también el último trozo, vacío. Node-RED lo cuenta en
+  `parts.count` pero no lo envía, y el `join` automático se queda esperándolo.
+- `join` de una cadena partida con un separador binario une con esos bytes
+  como texto; Node-RED une con los números separados por comas (`"13,10"`).
+- `join` como cadena convierte los objetos y arrays en JSON (Node-RED pone
+  `[object Object]` o los elementos separados por comas).
+- Una configuración inválida (longitud 0, separador binario que no es un
+  array de bytes o está vacío) falla al desplegar; Node-RED deja el nodo sin
+  funcionar con un error en el log. `accumulate` admite también `"true"` como
+  cadena.
+- `split` con `msg.payload` a `null` envía el error al `catch`, como Node-RED;
+  los números y booleanos se descartan en silencio.
+- Los avisos de `join` (mensaje sin `msg.parts` en modo automático, sin
+  clave al construir un objeto, mezclar algo que no es un objeto) van al log,
+  no a la barra de depuración.
+- El nodo `complete` se dispara al procesar cada mensaje; Node-RED, en modo
+  stream o al juntar, espera a que salga la secuencia. No hay límite de
+  mensajes pendientes (`nodeMessageBufferMaxLength`).
+## range, trigger y filter
+
+Los tres usan los mismos campos que los nodos del núcleo de Node-RED 4.x
+(`16-range.js`, `89-trigger.js` y `rbe.js`), así que se exportan del editor
+sin cambios. El nodo «filter» de la paleta se guarda en flows.json con el
+tipo `rbe`.
+
+- **`range`** convierte números, booleanos (1 y 0) y textos numéricos; un
+  mensaje sin la propiedad pasa tal cual. Como en Node-RED, un rango de
+  entrada al revés (mínimo mayor que máximo) se endereza junto con el de
+  salida y, con redondeo, el rango de salida se ajusta a enteros.
+- **`trigger`** envía el primer valor al llegar un mensaje y el segundo al
+  acabar la espera. El segundo valor se calcula al disparar, salvo los de
+  `flow`, `global` y la fecha, que se leen al acabar la espera. Con
+  «alargar» (`extend`) el segundo envío sale del último mensaje recibido. Con
+  `overrideDelay`, `msg.delay` da la espera en milisegundos. El estado es un
+  punto azul mientras hay esperas y, si hay varias (por topic), cuántas.
+- **`rbe`** recuerda el último valor de cada topic (`topi`) o, sin
+  `septopics`, uno solo. Los objetos, arrays y bytes se comparan por
+  contenido. Un mensaje con `msg.reset` olvida su topic (o todo, si no tiene)
+  y después se filtra como cualquier otro.
+
+Diferencias con Node-RED:
+
+- `range` descarta un valor que no es un número y lo apunta en el log, como
+  Node-RED, pero aquí también cuentan como no numéricos `null`, los bytes y
+  los números infinitos. Un rango de entrada vacío (mínimo igual a máximo) falla al desplegar; Node-RED da `NaN`.
+- `rbe`, en los modos de banda, avisa en el log (y en la barra de depuración
+  del editor) de un valor que no es un número, como Node-RED, pero un array
+  siempre cuenta como no numérico (Node-RED toma el primer número de
+  `String(array)`). `msg.reset` olvida el topic leído de `topi`; Node-RED
+  usa siempre `msg.topic`.
+- `trigger` no admite los formatos de fecha `iso` y `object` ni las
+  secciones de mustache (`{{#…}}`): fallan al desplegar. En las plantillas,
+  un objeto sale como `[object Object]` y un array con sus elementos
+  separados por comas, como en mustache.js. `overrideDelay` guardado como el
+  texto `"false"` se toma como falso (Node-RED lo tomaría como verdadero) y
+  un valor de reset numérico se compara como texto (Node-RED ignora el 0).
+- Unidades, modos o tipos desconocidos fallan al desplegar en los tres
+  nodos; Node-RED los trata como el valor por defecto o los ignora.
 
 ## Los nodos OPC UA
 
@@ -407,7 +536,7 @@ cargo test --features mssql --test mssql -- --ignored
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
   nodos `status`; con el [editor](#el-editor-de-node-red), también debajo de cada nodo. De los nodos incluidos, lo publican `function`, `rhai`,
-  los de TCP y MQTT, `OpcUa-Client` y `MSSQL`.
+  los de TCP y MQTT, `OpcUa-Client`, `MSSQL` y `trigger`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
   ocurre al encolar el mensaje, no al soltarlo.
