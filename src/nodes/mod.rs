@@ -19,6 +19,10 @@ mod relay;
 mod rhai;
 mod switch;
 mod tcp;
+// Los nodos WebSocket se registran desde `http::register`, porque los
+// `websocket-listener` usan el servidor HTTP de sus ajustes.
+#[cfg(feature = "websocket")]
+mod websocket;
 
 use crate::runtime::Registry;
 

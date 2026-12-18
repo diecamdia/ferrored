@@ -4,7 +4,8 @@
 //!
 //! MQTT 3.1.1 y MQTT 5 (con sus propiedades: `msg.userProperties`,
 //! `msg.contentType`…) sobre TCP, con TLS (feature `tls`, nodo `tls-config`)
-//! y sin websockets. El cliente es `rumqttc`.
+//! y, con la feature `websocket`, sobre websockets (`ws://` o `wss://` en el
+//! broker). El cliente es `rumqttc`.
 
 mod proto;
 
@@ -68,6 +69,8 @@ struct BrokerSettings {
     id: String,
     host: String,
     port: u16,
+    /// Sobre websockets (`ws://…` o `wss://…` en `broker`), la URL entera.
+    ws: Option<String>,
     /// Con TLS, la configuración del cliente.
     tls: Option<TlsClient>,
     /// MQTT 5 (`protocolVersion` 5) en vez de 3.1.1.
@@ -254,7 +257,14 @@ fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings
     };
 
     let (mut host, mut port) = (c.broker.trim().to_string(), number(&c.port));
-    if let Some((scheme, rest)) = host.split_once("://") {
+    let mut ws = None;
+    if let Some((ws_host, ws_port, ws_secure)) = ws_url(&host)? {
+        // Sobre websockets, como en Node-RED, la URL se usa tal cual.
+        secure = ws_secure;
+        ws = Some(host.clone());
+        port = Some(u64::from(ws_port));
+        host = ws_host;
+    } else if let Some((scheme, rest)) = host.split_once("://") {
         // Con esquema, como en Node-RED, lo decide el esquema.
         secure = match scheme {
             "mqtt" | "tcp" => false,
@@ -292,6 +302,7 @@ fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings
         id: cfg.id.clone(),
         host,
         port,
+        ws,
         tls,
         v5,
         user_properties: match (&c.user_props, v5) {
@@ -308,6 +319,30 @@ fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings
         close: fixed(c.close_topic, c.close_payload, &c.close_qos, &c.close_retain, v5.then_some(&c.close_msg))?,
         will: fixed(c.will_topic, c.will_payload, &c.will_qos, &c.will_retain, v5.then_some(&c.will_msg))?,
     })
+}
+
+/// Si `broker` es una URL `ws://` o `wss://`: su servidor, su puerto y si
+/// es `wss://`.
+#[cfg(feature = "websocket")]
+fn ws_url(broker: &str) -> Result<Option<(String, u16, bool)>> {
+    let secure = match broker.split_once("://") {
+        Some(("ws", _)) => false,
+        Some(("wss", _)) => true,
+        _ => return Ok(None),
+    };
+    let uri: tokio_tungstenite::tungstenite::http::Uri =
+        broker.parse().map_err(|e| anyhow!("URL de broker no válida «{broker}»: {e}"))?;
+    let host = uri.host().filter(|h| !h.is_empty()).ok_or_else(|| anyhow!("falta el servidor en «{broker}»"))?;
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+    Ok(Some((host.trim_matches(['[', ']']).to_string(), port, secure)))
+}
+
+#[cfg(not(feature = "websocket"))]
+fn ws_url(broker: &str) -> Result<Option<(String, u16, bool)>> {
+    if broker.starts_with("ws://") || broker.starts_with("wss://") {
+        bail!("MQTT sobre websockets («{broker}») necesita compilar ferrored con la feature «websocket» (cargo build --features websocket)");
+    }
+    Ok(None)
 }
 
 /// Busca y valida el broker al que apunta un nodo `mqtt in`/`mqtt out`.
@@ -369,6 +404,9 @@ impl Broker {
     }
 
     fn label(&self) -> String {
+        if let Some(url) = &self.settings.ws {
+            return url.clone();
+        }
         let scheme = if self.settings.tls.is_some() { "mqtts" } else { "mqtt" };
         format!("{scheme} {}:{}", self.settings.host, self.settings.port)
     }

@@ -198,8 +198,14 @@ fn unsupported_broker_options_fail_at_deploy() {
     let sub = json!({"id": "sub", "type": "mqtt in", "broker": "broker", "topic": "a", "wires": []});
     let mut cases = vec![
         (json!({"protocolVersion": "3"}), "3.1"),
-        (json!({"broker": "ws://localhost:8080"}), "ws://"),
+        (json!({"broker": "ws://"}), "ws://"),
     ];
+    // Sin la feature `websocket`, MQTT sobre websockets falla al desplegar
+    // (con ella lo prueba `mqtt_over_websocket` más abajo).
+    if cfg!(not(feature = "websocket")) {
+        cases.push((json!({"broker": "ws://localhost:8080"}), "feature «websocket»"));
+        cases.push((json!({"broker": "wss://localhost/mqtt"}), "feature «websocket»"));
+    }
     // Sin la feature `tls`, TLS falla al desplegar (con ella lo prueba tests/tls.rs).
     if cfg!(not(feature = "tls")) {
         cases.push((json!({"usetls": true}), "feature «tls»"));
@@ -239,4 +245,28 @@ async fn close_message_on_shutdown() {
     other.shutdown().await;
     let (_, msg) = next(&mut rx).await;
     assert_eq!(msg.get("payload"), Some(&variant!("parado")));
+}
+
+#[cfg(feature = "websocket")]
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_over_websocket() {
+    let port = start_broker();
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let bridge = common::ws_bridge(port, seen_tx).await;
+    // La URL en `broker`, como la guarda el editor (el puerto del nodo no cuenta).
+    let (rt, mut rx) = deploy(json!([
+        broker_node(1883, json!({"broker": format!("ws://127.0.0.1:{bridge}/mqtt")})),
+        {"id": "pub", "type": "mqtt out", "broker": "broker", "topic": "ws/prueba", "qos": "1", "retain": "",
+         "wires": []},
+        {"id": "sub", "type": "mqtt in", "broker": "broker", "topic": "ws/#", "qos": "1",
+         "datatype": "buffer", "wires": [["s"]]},
+        {"id": "s", "type": "sink", "wires": []}
+    ]));
+    let (path, protocols) = timeout(WAIT, seen.recv()).await.unwrap().unwrap();
+    assert_eq!((path.as_str(), protocols.as_str()), ("/mqtt", "mqtt"));
+
+    let data = Variant::bytes(vec![0u8, 255, 10, 13]);
+    let got = publish_until_flowing(&rt, &mut rx, "pub", Msg::with_payload(data.clone()), &["s"]).await;
+    assert_eq!(got[0].get("payload"), Some(&data));
+    assert_eq!(got[0].get("topic"), Some(&variant!("ws/prueba")));
 }
