@@ -243,6 +243,78 @@ async fn birth_message_carries_its_properties() {
     );
 }
 
+/// Un mensaje para `mqtt out` con tema, alias y payload.
+fn aliased(topic: &str, alias: Value, payload: &str) -> Msg {
+    let mut msg = Msg::with_payload(payload);
+    msg.set("topic", topic).unwrap();
+    msg.set("topicAlias", Variant::from(alias)).unwrap();
+    msg
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn topic_alias_publishes_reach_their_topic() {
+    let port = start_broker();
+    let (rt, mut rx) = deploy(json!([
+        broker_node(port, json!({})),
+        mqtt_out(json!({})),
+        mqtt_in("sub", "alias/#", "utf8", "s"),
+        {"id": "s", "type": "sink", "wires": []}
+    ]));
+    let mut ready = Msg::with_payload("listo");
+    ready.set("topic", "alias/listo").unwrap();
+    publish_until_flowing(&rt, &mut rx, ready).await;
+
+    // La primera vez el alias viaja con el tema y después solo el alias;
+    // rumqttd (que admite 4096 alias) los resuelve. Un alias fuera de rango
+    // se ignora, como en Node-RED, sin romper la conexión.
+    let sent = [
+        ("alias/a", json!(1), "1"),
+        ("alias/a", json!("1"), "2"),
+        ("alias/b", json!(2), "3"),
+        ("alias/a", json!(1), "4"),
+        ("alias/c", json!(1), "5"),
+        ("alias/c", json!(1), "6"),
+        ("alias/b", json!(2), "7"),
+        ("alias/d", json!(5000), "8"),
+        ("alias/a", json!(0), "9"),
+    ];
+    for (topic, alias, payload) in &sent {
+        rt.send("pub", aliased(topic, alias.clone(), payload))
+            .await
+            .unwrap();
+    }
+    for (topic, _, payload) in &sent {
+        let (_, got) = next(&mut rx).await;
+        assert_eq!(got.get("topic"), Some(&variant!(*topic)));
+        assert_eq!(got.get("payload"), Some(&variant!(*payload)));
+        assert!(got.get("topicAlias").is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn incoming_topic_aliases_are_resolved() {
+    let port = start_broker();
+    // Con topicAliasMaximum el broker puede enviar alias: rumqttd los usa a
+    // partir del segundo mensaje de cada suscripción, con el tema vacío.
+    let (rt, mut rx) = deploy(json!([
+        broker_node(port, json!({"topicAliasMaximum": "10"})),
+        mqtt_out(json!({"topic": "alias/entrada"})),
+        mqtt_in("sub", "alias/entrada", "utf8", "s"),
+        {"id": "s", "type": "sink", "wires": []}
+    ]));
+    publish_until_flowing(&rt, &mut rx, Msg::with_payload("listo")).await;
+    for n in 0..3 {
+        rt.send("pub", Msg::with_payload(n.to_string()))
+            .await
+            .unwrap();
+    }
+    for n in 0..3 {
+        let (_, got) = next(&mut rx).await;
+        assert_eq!(got.get("topic"), Some(&variant!("alias/entrada")));
+        assert_eq!(got.get("payload"), Some(&Variant::from(n.to_string())));
+    }
+}
+
 #[test]
 fn unsupported_protocol_versions_fail_at_deploy() {
     let rt = tokio::runtime::Runtime::new().unwrap();

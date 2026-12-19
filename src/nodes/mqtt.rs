@@ -3,7 +3,7 @@
 //! Node-RED, todos los nodos que usan el mismo broker comparten una conexión.
 //!
 //! MQTT 3.1.1 y MQTT 5 (con sus propiedades: `msg.userProperties`,
-//! `msg.contentType`…) sobre TCP, con TLS (feature `tls`, nodo `tls-config`)
+//! `msg.contentType`…, y alias de tema) sobre TCP, con TLS (feature `tls`, nodo `tls-config`)
 //! y sin websockets. El cliente es `rumqttc`.
 
 mod proto;
@@ -76,6 +76,9 @@ struct BrokerSettings {
     user_properties: Vec<(String, String)>,
     /// MQTT 5: duración de la sesión en segundos (`sessionExpiry`).
     session_expiry: Option<u32>,
+    /// MQTT 5: cuántos alias de tema se admiten en lo que envía el broker
+    /// (`topicAliasMaximum`); sin él, ninguno.
+    topic_alias_max: Option<u16>,
     client_id: String,
     keepalive: u64,
     clean_session: bool,
@@ -152,6 +155,8 @@ struct BrokerConfig {
     user_props: Value,
     #[serde(default, rename = "sessionExpiry")]
     session_expiry: Value,
+    #[serde(default, rename = "topicAliasMaximum")]
+    topic_alias_maximum: Value,
 }
 
 #[derive(Deserialize)]
@@ -300,6 +305,7 @@ fn broker_settings(cfg: &NodeConfig, user: &NodeConfig) -> Result<BrokerSettings
         },
         // Como en Node-RED, 0 o vacío es no enviarla.
         session_expiry: if v5 { number(&c.session_expiry).and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) } else { None },
+        topic_alias_max: if v5 { number(&c.topic_alias_maximum).and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0) } else { None },
         client_id,
         keepalive: number(&c.keepalive).unwrap_or(60).max(1),
         clean_session,
@@ -775,10 +781,14 @@ impl Node for MqttOut {
         // MQTT 5: las propiedades del nodo y, en lo que no diga, las de `msg`.
         // Sin tema, como en Node-RED, se publica en el de respuesta.
         let props = if self.broker.v5 { self.props.or(Props::from_msg(&msg)) } else { Props::default() };
+        // MQTT 5: `msg.topicAlias`, que como en Node-RED no se usa si se
+        // publica en el tema de respuesta.
+        let mut alias = if self.broker.v5 { proto::topic_alias(msg.get("topicAlias")) } else { None };
         if topic.is_empty()
             && let Some(response) = &props.response_topic
         {
             topic = response.clone();
+            alias = None;
         }
         if topic.is_empty() || !valid_topic(&topic) {
             bail!("tema no válido para publicar: «{topic}»");
@@ -796,7 +806,7 @@ impl Node for MqttOut {
             || matches!(msg.get("retain"), Some(Variant::Bool(true)))
             || msg.get("retain").and_then(Variant::as_str) == Some("true");
         conn.client
-            .publish(topic, qos, retain, encode(msg.get("payload")), &props)
+            .publish(topic, qos, retain, encode(msg.get("payload")), &props, alias)
             .await
             .map_err(|e| anyhow!("no se pudo publicar: {e}"))
     }

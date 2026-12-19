@@ -1,11 +1,14 @@
 //! Lo que cambia entre MQTT 3.1.1 y MQTT 5 en los nodos MQTT: el cliente de
 //! rumqttc de cada versión, lo que se recibe del broker y las propiedades de
 //! MQTT 5 (`msg.userProperties`, `msg.contentType`…), que se leen y escriben
-//! como en Node-RED.
+//! como en Node-RED, y sus alias de tema (`msg.topicAlias`).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use rumqttc::v5::Request as Request5;
 use rumqttc::v5::mqttbytes::QoS as QoS5;
 use rumqttc::v5::mqttbytes::v5::{
     Filter, LastWill as LastWill5, LastWillProperties, Packet as Packet5, PublishProperties,
@@ -13,6 +16,7 @@ use rumqttc::v5::mqttbytes::v5::{
 };
 use rumqttc::{Event, LastWill, Outgoing, Packet, QoS};
 use serde_json::Value;
+use tracing::warn;
 
 use super::{BrokerSettings, Fixed, MAX_PACKET, REQUEST_CAPACITY, truthy};
 use crate::msg::Msg;
@@ -126,11 +130,11 @@ impl Props {
         }
     }
 
-    fn to_publish(&self) -> PublishProperties {
+    fn to_publish(&self, topic_alias: Option<u16>) -> PublishProperties {
         PublishProperties {
             payload_format_indicator: self.payload_format.map(u8::from),
             message_expiry_interval: self.message_expiry,
-            topic_alias: None,
+            topic_alias,
             response_topic: self.response_topic.clone(),
             correlation_data: self.correlation_data.clone(),
             user_properties: self.user_properties.clone(),
@@ -243,6 +247,105 @@ fn int_prefix(s: &str) -> Option<u32> {
     s[..end].parse().ok()
 }
 
+/// `msg.topicAlias` como lo lee Node-RED: un número, o un texto que sea un
+/// número, del que se toma la parte entera (`parseInt`). Lo demás, o un
+/// número negativo, es no usar alias.
+pub(super) fn topic_alias(value: Option<&Variant>) -> Option<u32> {
+    match value? {
+        Variant::String(s) if s.trim().parse::<f64>().is_ok() => int_prefix(s),
+        Variant::String(_) | Variant::Bool(_) => None,
+        other => other.as_f64().and_then(float_u32),
+    }
+}
+
+/// Los alias de tema de lo que se publica en una conexión de MQTT 5, como en
+/// Node-RED: la primera vez que se usa un alias para un tema se envían los
+/// dos y, mientras el alias siga siendo de ese tema, solo el alias, con el
+/// tema vacío. Se olvidan al reconectar.
+#[derive(Debug, Default)]
+pub(super) struct Aliases {
+    /// El Topic Alias Maximum que anunció el broker en el CONNACK (0 si no
+    /// admite alias o si no hay conexión).
+    max: u16,
+    /// El tema de cada alias en la conexión actual.
+    topics: HashMap<u16, String>,
+}
+
+impl Aliases {
+    /// El tema y el alias con que publicar en `topic` con el alias pedido.
+    /// Como en Node-RED, un alias fuera de 1..=máximo del broker no se usa.
+    fn apply(&mut self, topic: String, alias: u32) -> (String, Option<u16>) {
+        let Some(alias) = u16::try_from(alias)
+            .ok()
+            .filter(|a| (1..=self.max).contains(a))
+        else {
+            return (topic, None);
+        };
+        if self.topics.get(&alias) == Some(&topic) {
+            return (String::new(), Some(alias));
+        }
+        self.topics.insert(alias, topic.clone());
+        (topic, Some(alias))
+    }
+
+    /// Conectado: el broker admite hasta `max` alias y no conoce ninguno.
+    fn connected(&mut self, max: u16) {
+        self.max = max;
+        self.topics.clear();
+    }
+
+    /// Se perdió la conexión. rumqttc reenviará al reconectar lo que quedó
+    /// pendiente, pero la nueva conexión no conoce los alias: esas
+    /// publicaciones recuperan su tema y van sin alias (las que no lo puedan
+    /// recuperar se descartan). Hasta el próximo CONNACK no se usan alias.
+    fn disconnected(&mut self, pending: &mut std::collections::VecDeque<Request5>) {
+        pending.retain_mut(|request| {
+            let Request5::Publish(publish) = request else {
+                return true;
+            };
+            let Some(props) = publish.properties.as_mut() else {
+                return true;
+            };
+            let Some(alias) = props.topic_alias.take() else {
+                return true;
+            };
+            if publish.topic.is_empty() {
+                match self.topics.get(&alias) {
+                    Some(topic) => publish.topic = Bytes::from(topic.clone()),
+                    None => {
+                        warn!("se descarta una publicación pendiente con el alias de tema {alias}, que ya no se conoce");
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        self.connected(0);
+    }
+}
+
+/// Resuelve el alias de tema de una publicación recibida con MQTT 5: con
+/// tema, el alias queda asociado a él; sin tema, se usa el del alias. `None`
+/// si llega un alias que no se conoce.
+fn incoming_topic(
+    known: &mut HashMap<u16, String>,
+    topic: String,
+    alias: Option<u16>,
+) -> Option<String> {
+    match alias {
+        None => Some(topic),
+        Some(alias) if topic.is_empty() => known.get(&alias).cloned(),
+        Some(alias) => {
+            known.insert(alias, topic.clone());
+            Some(topic)
+        }
+    }
+}
+
+fn lock(aliases: &Mutex<Aliases>) -> std::sync::MutexGuard<'_, Aliases> {
+    aliases.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Opciones de suscripción de MQTT 5 de un `mqtt in`: `nl`, `rap` y `rh`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct SubOptions {
@@ -281,13 +384,25 @@ pub(super) struct Received {
 /// El cliente de rumqttc, según la versión del protocolo.
 pub(super) enum Client {
     V4(rumqttc::AsyncClient),
-    V5(rumqttc::v5::AsyncClient),
+    V5 {
+        client: rumqttc::v5::AsyncClient,
+        /// Los alias de tema de lo que se publica, que comparte con el bucle.
+        aliases: Arc<Mutex<Aliases>>,
+        /// Ordena las publicaciones con alias: la que asocia el alias a su
+        /// tema tiene que salir antes que las que solo llevan el alias.
+        order: tokio::sync::Mutex<()>,
+    },
 }
 
 /// El bucle de eventos de rumqttc, según la versión del protocolo.
 pub(super) enum Events {
     V4(Box<rumqttc::EventLoop>),
-    V5(Box<rumqttc::v5::EventLoop>),
+    V5 {
+        events: Box<rumqttc::v5::EventLoop>,
+        aliases: Arc<Mutex<Aliases>>,
+        /// Los alias de tema que usa el broker en lo que envía.
+        incoming: HashMap<u16, String>,
+    },
 }
 
 /// Lo que interesa de cada evento del bucle.
@@ -363,6 +478,9 @@ pub(super) fn connect(s: &BrokerSettings) -> (Client, Events) {
     if s.session_expiry.is_some() {
         options.set_session_expiry_interval(s.session_expiry);
     }
+    if s.topic_alias_max.is_some() {
+        options.set_topic_alias_max(s.topic_alias_max);
+    }
     if let Some((user, password)) = &s.credentials {
         options.set_credentials(user, password);
     }
@@ -382,11 +500,24 @@ pub(super) fn connect(s: &BrokerSettings) -> (Client, Events) {
         ));
     }
     let (client, eventloop) = rumqttc::v5::AsyncClient::new(options, REQUEST_CAPACITY);
-    (Client::V5(client), Events::V5(Box::new(eventloop)))
+    let aliases = Arc::new(Mutex::new(Aliases::default()));
+    (
+        Client::V5 {
+            client,
+            aliases: aliases.clone(),
+            order: tokio::sync::Mutex::new(()),
+        },
+        Events::V5 {
+            events: Box::new(eventloop),
+            aliases,
+            incoming: HashMap::new(),
+        },
+    )
 }
 
 impl Client {
-    /// Publica; con MQTT 5, con sus propiedades.
+    /// Publica; con MQTT 5, con sus propiedades y, si se pide y el broker
+    /// lo admite, con un alias de tema.
     pub async fn publish(
         &self,
         topic: String,
@@ -394,16 +525,43 @@ impl Client {
         retain: bool,
         payload: Bytes,
         props: &Props,
+        alias: Option<u32>,
     ) -> Result<(), String> {
         match self {
             Client::V4(c) => c
                 .publish(topic, qos, retain, payload)
                 .await
                 .map_err(|e| e.to_string()),
-            Client::V5(c) => c
-                .publish_with_properties(topic, qos5(qos), retain, payload, props.to_publish())
-                .await
-                .map_err(|e| e.to_string()),
+            Client::V5 {
+                client,
+                aliases,
+                order,
+            } => {
+                let Some(alias) = alias else {
+                    return client
+                        .publish_with_properties(
+                            topic,
+                            qos5(qos),
+                            retain,
+                            payload,
+                            props.to_publish(None),
+                        )
+                        .await
+                        .map_err(|e| e.to_string());
+                };
+                let _order = order.lock().await;
+                let (topic, alias) = lock(aliases).apply(topic, alias);
+                client
+                    .publish_with_properties(
+                        topic,
+                        qos5(qos),
+                        retain,
+                        payload,
+                        props.to_publish(alias),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            }
         }
     }
 
@@ -413,13 +571,13 @@ impl Client {
             Client::V4(c) => c
                 .try_publish(&m.topic, m.qos, m.retain, m.payload.clone())
                 .map_err(drop),
-            Client::V5(c) => c
+            Client::V5 { client, .. } => client
                 .try_publish_with_properties(
                     &m.topic,
                     qos5(m.qos),
                     m.retain,
                     m.payload.clone(),
-                    m.props.to_publish(),
+                    m.props.to_publish(None),
                 )
                 .map_err(drop),
         };
@@ -434,6 +592,7 @@ impl Client {
                 m.retain,
                 m.payload.clone(),
                 &m.props,
+                None,
             )
             .await;
     }
@@ -442,7 +601,7 @@ impl Client {
     pub fn try_subscribe(&self, filter: &str, qos: QoS, options: SubOptions) {
         let _ = match self {
             Client::V4(c) => c.try_subscribe(filter, qos).map_err(drop),
-            Client::V5(c) => {
+            Client::V5 { client: c, .. } => {
                 let mut f = Filter::new(filter, qos5(qos));
                 f.nolocal = options.no_local;
                 f.preserve_retain = options.retain_as_published;
@@ -459,7 +618,7 @@ impl Client {
     pub async fn disconnect(&self) {
         let _ = match self {
             Client::V4(c) => c.disconnect().await.map_err(drop),
-            Client::V5(c) => c.disconnect().await.map_err(drop),
+            Client::V5 { client, .. } => client.disconnect().await.map_err(drop),
         };
     }
 }
@@ -480,23 +639,51 @@ impl Events {
                 Event::Outgoing(Outgoing::Disconnect) => Ev::Disconnected,
                 _ => Ev::Other,
             }),
-            Events::V5(events) => Ok(match events.poll().await.map_err(|e| e.to_string())? {
-                rumqttc::v5::Event::Incoming(Packet5::ConnAck(_)) => Ev::ConnAck,
-                rumqttc::v5::Event::Incoming(Packet5::Publish(p)) => Ev::Publish(Received {
-                    topic: String::from_utf8_lossy(&p.topic).into_owned(),
-                    props: Some(
-                        p.properties
-                            .as_ref()
-                            .map(Props::from_publish)
-                            .unwrap_or_default(),
-                    ),
-                    payload: p.payload,
-                    qos: qos4(p.qos),
-                    retain: p.retain,
-                }),
-                rumqttc::v5::Event::Outgoing(Outgoing::Disconnect) => Ev::Disconnected,
-                _ => Ev::Other,
-            }),
+            Events::V5 {
+                events,
+                aliases,
+                incoming,
+            } => {
+                let event = match events.poll().await {
+                    Ok(event) => event,
+                    Err(e) => {
+                        lock(aliases).disconnected(&mut events.pending);
+                        return Err(e.to_string());
+                    }
+                };
+                Ok(match event {
+                    rumqttc::v5::Event::Incoming(Packet5::ConnAck(connack)) => {
+                        let max = connack.properties.and_then(|p| p.topic_alias_max);
+                        lock(aliases).connected(max.unwrap_or(0));
+                        incoming.clear();
+                        Ev::ConnAck
+                    }
+                    rumqttc::v5::Event::Incoming(Packet5::Publish(p)) => {
+                        let topic = String::from_utf8_lossy(&p.topic).into_owned();
+                        let alias = p.properties.as_ref().and_then(|p| p.topic_alias);
+                        let Some(topic) = incoming_topic(incoming, topic, alias) else {
+                            warn!(
+                                "llegó una publicación con un alias de tema desconocido ({alias:?})"
+                            );
+                            return Ok(Ev::Other);
+                        };
+                        Ev::Publish(Received {
+                            topic,
+                            props: Some(
+                                p.properties
+                                    .as_ref()
+                                    .map(Props::from_publish)
+                                    .unwrap_or_default(),
+                            ),
+                            payload: p.payload,
+                            qos: qos4(p.qos),
+                            retain: p.retain,
+                        })
+                    }
+                    rumqttc::v5::Event::Outgoing(Outgoing::Disconnect) => Ev::Disconnected,
+                    _ => Ev::Other,
+                })
+            }
         }
     }
 }
@@ -566,6 +753,100 @@ mod tests {
         assert_eq!(
             SubOptions::from_config(&json!(null), &json!(null), &json!(7)).retain_handling,
             0
+        );
+    }
+
+    #[test]
+    fn topic_alias_as_node_red_reads_it() {
+        let alias = |v: Variant| topic_alias(Some(&v));
+        assert_eq!(alias(variant_of(json!(3))), Some(3));
+        assert_eq!(alias(variant_of(json!(2.9))), Some(2));
+        assert_eq!(alias(variant_of(json!(" 7 "))), Some(7));
+        assert_eq!(alias(variant_of(json!(-1))), None);
+        assert_eq!(alias(variant_of(json!("7a"))), None);
+        assert_eq!(alias(variant_of(json!(""))), None);
+        assert_eq!(alias(variant_of(json!(true))), None);
+        assert_eq!(topic_alias(None), None);
+    }
+
+    fn variant_of(value: Value) -> Variant {
+        Variant::from(value)
+    }
+
+    #[test]
+    fn alias_carries_the_topic_only_the_first_time() {
+        let mut aliases = Aliases::default();
+        // Sin conexión (o si el broker no admite alias) no se usan.
+        assert_eq!(aliases.apply("a/b".into(), 1), ("a/b".into(), None));
+        aliases.connected(10);
+        assert_eq!(aliases.apply("a/b".into(), 1), ("a/b".into(), Some(1)));
+        assert_eq!(aliases.apply("a/b".into(), 1), (String::new(), Some(1)));
+        // Otro tema con el mismo alias lo reasigna.
+        assert_eq!(aliases.apply("c".into(), 1), ("c".into(), Some(1)));
+        assert_eq!(aliases.apply("c".into(), 1), (String::new(), Some(1)));
+        // Fuera de 1..=máximo se publica sin alias.
+        assert_eq!(aliases.apply("a/b".into(), 0), ("a/b".into(), None));
+        assert_eq!(aliases.apply("a/b".into(), 11), ("a/b".into(), None));
+        assert_eq!(aliases.apply("a/b".into(), 70000), ("a/b".into(), None));
+        // Al reconectar se empieza de nuevo.
+        aliases.connected(10);
+        assert_eq!(aliases.apply("c".into(), 1), ("c".into(), Some(1)));
+    }
+
+    #[test]
+    fn pending_publications_recover_their_topic_on_disconnect() {
+        use rumqttc::v5::mqttbytes::v5::Publish;
+        let publish = |topic: &str, alias: Option<u16>| {
+            let mut p = Publish::new(topic, QoS5::AtLeastOnce, "x", None);
+            p.properties = Some(PublishProperties {
+                topic_alias: alias,
+                ..PublishProperties::default()
+            });
+            Request5::Publish(p)
+        };
+        let mut aliases = Aliases::default();
+        aliases.connected(5);
+        aliases.apply("t/1".into(), 1);
+        let mut pending = [
+            publish("t/1", Some(1)),
+            publish("", Some(1)),
+            publish("", Some(2)),
+            publish("otro", None),
+        ]
+        .into_iter()
+        .collect();
+        aliases.disconnected(&mut pending);
+        let topics: Vec<_> = pending
+            .iter()
+            .map(|r| match r {
+                Request5::Publish(p) => {
+                    assert_eq!(p.properties.as_ref().unwrap().topic_alias, None);
+                    String::from_utf8_lossy(&p.topic).into_owned()
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        // El alias 2 no se conocía: esa publicación se descarta.
+        assert_eq!(topics, ["t/1", "t/1", "otro"]);
+        // Hasta el próximo CONNACK no se usan alias.
+        assert_eq!(aliases.apply("t/1".into(), 1), ("t/1".into(), None));
+    }
+
+    #[test]
+    fn incoming_aliases_resolve_to_their_topic() {
+        let mut known = HashMap::new();
+        assert_eq!(
+            incoming_topic(&mut known, "a".into(), None),
+            Some("a".into())
+        );
+        assert_eq!(incoming_topic(&mut known, String::new(), Some(3)), None);
+        assert_eq!(
+            incoming_topic(&mut known, "a/b".into(), Some(3)),
+            Some("a/b".into())
+        );
+        assert_eq!(
+            incoming_topic(&mut known, String::new(), Some(3)),
+            Some("a/b".into())
         );
     }
 }
