@@ -35,10 +35,13 @@ pub struct Structures {
     loader: DynamicTypeLoader,
 }
 
+/// Los tipos leídos y la sesión de la que salieron.
+type CachedTypes = (Weak<Session>, Arc<Structures>);
+
 /// Los tipos de la sesión actual; se leen al primer ExtensionObject y se
 /// vuelven a leer si la sesión cambia.
 #[derive(Clone, Default)]
-pub struct TypeCache(Arc<Mutex<Option<(Weak<Session>, Arc<Structures>)>>>);
+pub struct TypeCache(Arc<Mutex<Option<CachedTypes>>>);
 
 impl TypeCache {
     pub async fn get(&self, session: &Arc<Session>) -> Result<Arc<Structures>> {
