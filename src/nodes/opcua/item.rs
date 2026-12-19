@@ -49,9 +49,29 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     }))
 }
 
-/// El NodeId sin el sufijo `;datatype=…` que admite node-red-contrib-opcua.
+/// El NodeId sin los sufijos `;datatype=…` y `;typeId=…` que admite
+/// node-red-contrib-opcua.
 pub fn item_id(topic: &str) -> &str {
-    topic.find(";datatype=").map_or(topic, |i| &topic[..i])
+    let end = [";datatype=", ";typeId="]
+        .iter()
+        .filter_map(|suffix| topic.find(suffix))
+        .min();
+    end.map_or(topic, |i| &topic[..i])
+}
+
+/// El tipo del sufijo `;datatype=…` del topic, si lo hay.
+pub fn datatype_suffix(topic: &str) -> Option<&str> {
+    let start = topic.find(";datatype=")? + ";datatype=".len();
+    let rest = &topic[start..];
+    Some(rest.find(";typeId=").map_or(rest, |i| &rest[..i]))
+}
+
+/// El NodeId del tipo de una estructura en el sufijo `;typeId=…` del
+/// topic: `ns=3;s=Punto;datatype=ExtensionObject;typeId=ns=3;i=3003`.
+pub fn type_id_suffix(topic: &str) -> Option<&str> {
+    let start = topic.find(";typeId=")? + ";typeId=".len();
+    let rest = &topic[start..];
+    Some(rest.find(";datatype=").map_or(rest, |i| &rest[..i]))
 }
 
 fn is_empty(v: Option<&Variant>) -> bool {

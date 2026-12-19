@@ -14,16 +14,24 @@ use std::str::FromStr;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{SecondsFormat, TimeZone, Utc};
 use opcua::types::{
-    Array, ByteString, DataValue, DateTime, Guid, LocalizedText, NodeId, QualifiedName, StatusCode,
-    UAString, Variant as Ua, VariantScalarTypeId as Scalar,
+    Array, ByteString, DataValue, DateTime, ExpandedNodeId, ExtensionObject, Guid, LocalizedText, NodeId,
+    QualifiedName, StatusCode, UAString, Variant as Ua, VariantScalarTypeId as Scalar,
 };
 
 use crate::value::to_js_string;
 use crate::variant;
 use crate::variant::{Bytes, Object, Variant};
 
-/// De un valor OPC UA a `Variant`.
+/// Cómo pasar a `Variant` un ExtensionObject; `None` si no se sabe.
+pub type Structure<'a> = &'a dyn Fn(&ExtensionObject) -> Option<Variant>;
+
+/// De un valor OPC UA a `Variant`, sin decodificar las estructuras.
 pub fn to_variant(value: &Ua) -> Variant {
+    to_variant_with(value, &|_| None)
+}
+
+/// De un valor OPC UA a `Variant`; los ExtensionObject, con `structure`.
+pub fn to_variant_with(value: &Ua, structure: Structure) -> Variant {
     match value {
         Ua::Empty => Variant::Null,
         Ua::Boolean(b) => Variant::Bool(*b),
@@ -50,22 +58,39 @@ pub fn to_variant(value: &Ua) -> Variant {
         Ua::LocalizedText(t) => localized_text(t),
         Ua::NodeId(id) => Variant::String(id.to_string()),
         Ua::ExpandedNodeId(id) => Variant::String(id.to_string()),
-        // Sin el diccionario de tipos del servidor no se sabe decodificar: se
-        // dice al menos de qué tipo es.
-        Ua::ExtensionObject(obj) => variant!({
-            "typeId": obj.data_type().map(|id| id.to_string()),
-            "type": obj.type_name(),
+        // Si no se conoce la definición del tipo, se dice al menos cuál es.
+        Ua::ExtensionObject(obj) if obj.is_null() => Variant::Null,
+        Ua::ExtensionObject(obj) => structure(obj).unwrap_or_else(|| {
+            variant!({
+                "typeId": obj.data_type().map(|id| id.to_string()),
+                "type": obj.type_name(),
+            })
         }),
-        Ua::Variant(inner) => to_variant(inner),
-        Ua::DataValue(dv) => data_value_to_variant(dv),
+        Ua::Variant(inner) => to_variant_with(inner, structure),
+        Ua::DataValue(dv) => data_value_to_variant_with(dv, structure),
         Ua::DiagnosticInfo(d) => Variant::String(format!("{d:?}")),
-        Ua::Array(array) => array_to_variant(array),
+        Ua::Array(array) => array_to_variant(array, structure),
+    }
+}
+
+/// Si el valor lleva algún ExtensionObject, aunque sea dentro de un array.
+pub fn has_structure(value: &Ua) -> bool {
+    match value {
+        Ua::ExtensionObject(obj) => !obj.is_null(),
+        Ua::Variant(inner) => has_structure(inner),
+        Ua::DataValue(dv) => dv.value.as_ref().is_some_and(has_structure),
+        Ua::Array(array) => array.values.iter().any(has_structure),
+        _ => false,
     }
 }
 
 /// Los arrays multidimensionales se entregan anidados, una lista por dimensión.
-fn array_to_variant(array: &Array) -> Variant {
-    let flat: Vec<Variant> = array.values.iter().map(to_variant).collect();
+fn array_to_variant(array: &Array, structure: Structure) -> Variant {
+    let flat: Vec<Variant> = array
+        .values
+        .iter()
+        .map(|v| to_variant_with(v, structure))
+        .collect();
     match array.dimensions.as_deref() {
         Some(dims) if dims.len() > 1 && dims.iter().product::<u32>() as usize == flat.len() => {
             nest(&mut flat.into_iter(), dims)
@@ -109,12 +134,14 @@ pub fn status_to_variant(status: StatusCode) -> Variant {
     variant!({"value": status.bits(), "name": status.to_string()})
 }
 
-/// Un DataValue completo, como objeto.
-pub fn data_value_to_variant(dv: &DataValue) -> Variant {
+/// Un DataValue completo, como objeto; los ExtensionObject, con `structure`.
+pub fn data_value_to_variant_with(dv: &DataValue, structure: Structure) -> Variant {
     let mut map = Object::new();
     map.insert(
         "value".into(),
-        dv.value.as_ref().map_or(Variant::Null, to_variant),
+        dv.value
+            .as_ref()
+            .map_or(Variant::Null, |v| to_variant_with(v, structure)),
     );
     map.insert(
         "statusCode".into(),
@@ -169,6 +196,7 @@ impl DataType {
             "qualifiedname" => Scalar::QualifiedName,
             "nodeid" => Scalar::NodeId,
             "statuscode" => Scalar::StatusCode,
+            "extensionobject" => Scalar::ExtensionObject,
             _ => bail!("tipo de dato OPC UA no soportado: «{name}»"),
         };
         Ok(DataType { scalar, array })
@@ -261,7 +289,30 @@ fn scalar(value: &Variant, ty: Scalar) -> Result<Ua> {
             let bits = value.get("value").unwrap_or(value);
             Ua::StatusCode(StatusCode::from(int::<u32>(bits).with_context(ctx)?))
         }
+        Scalar::ExpandedNodeId => {
+            let text = value.as_str().with_context(ctx)?;
+            Ua::ExpandedNodeId(Box::new(
+                ExpandedNodeId::from_str(text.trim()).map_err(|_| anyhow!(ctx()))?,
+            ))
+        }
+        Scalar::Variant => Ua::Variant(Box::new(guess(value)?)),
+        Scalar::ExtensionObject => {
+            bail!("para escribir una estructura (ExtensionObject) hace falta saber su tipo")
+        }
         other => bail!("no se sabe escribir valores de tipo {other:?}"),
+    })
+}
+
+/// Un valor sin tipo conocido (BaseDataType): el que corresponda a lo que
+/// llega, con los números como Double, igual que node-opcua.
+fn guess(value: &Variant) -> Result<Ua> {
+    Ok(match value {
+        Variant::Null => Ua::Empty,
+        Variant::Bool(b) => Ua::Boolean(*b),
+        Variant::Number(n) => Ua::Double(n.as_f64().unwrap_or_default()),
+        Variant::String(s) => Ua::from(s.as_str()),
+        Variant::Bytes(b) => Ua::ByteString(ByteString::from(b.to_vec())),
+        other => bail!("no se sabe de qué tipo OPC UA es {other}"),
     })
 }
 
@@ -326,7 +377,7 @@ pub fn date_from_variant(value: &Variant) -> Option<DateTime> {
     }
 }
 
-fn byte_vec(value: &Variant) -> Option<Vec<u8>> {
+pub fn byte_vec(value: &Variant) -> Option<Vec<u8>> {
     match value {
         Variant::Bytes(b) => Some(b.to_vec()),
         Variant::String(s) => Some(s.as_bytes().to_vec()),
@@ -378,7 +429,14 @@ mod tests {
                 array: true
             }
         );
-        assert!(DataType::parse("Extension Object").is_err());
+        assert_eq!(
+            ty("Extension Object Array"),
+            DataType {
+                scalar: Scalar::ExtensionObject,
+                array: true
+            }
+        );
+        assert!(DataType::parse("Cosa").is_err());
     }
 
     #[test]

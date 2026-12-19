@@ -2,7 +2,8 @@
 //! sesión al desplegar y la mantiene (si se cae, reconecta y recrea las
 //! suscripciones). La acción del nodo (`read`, `write`, `subscribe`,
 //! `monitor`, `events`, `browse`, `readmultiple`, `writemultiple`, `info`,
-//! `method`, `history`, `register`…) se puede cambiar mensaje a mensaje con
+//! `method`, `history`, `register`, `acknowledge`, `readfile`, `writefile`,
+//! `build`…) se puede cambiar mensaje a mensaje con
 //! `msg.action` (o `msg.payload.action`); el NodeId va en `msg.topic`.
 //!
 //! Salidas, como en node-red-contrib-opcua: la 1 lleva los datos; la 2, los
@@ -30,11 +31,16 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 use tracing::warn;
 
+use super::alarms::{self, Acknowledged};
 use super::convert::{
-    DataType, data_value_to_variant, from_variant, localized_text, status_to_variant, to_variant,
+    DataType, byte_vec, from_variant, has_structure, localized_text, parse_node_id,
+    status_to_variant,
 };
 use super::endpoint::{ClientOptions, Endpoint};
+use super::files;
+use super::item::{datatype_suffix, item_id, type_id_suffix};
 use super::services::{self, ReadItems, WriteItems, resolve_node_id, set_data_value};
+use super::structures::{Decoder, TypeCache, data_type_of};
 use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::msg::Msg;
@@ -101,6 +107,10 @@ const ACTIONS: &[&str] = &[
     "history",
     "register",
     "unregister",
+    "acknowledge",
+    "readfile",
+    "writefile",
+    "build",
     "connect",
     "disconnect",
     "reconnect",
@@ -169,6 +179,8 @@ struct Client {
     changes_rx: Option<mpsc::UnboundedReceiver<Notification>>,
     read_items: ReadItems,
     write_items: WriteItems,
+    /// Los tipos de datos del servidor, para las estructuras.
+    types: TypeCache,
 }
 
 struct Subscription {
@@ -234,6 +246,7 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         changes_rx: Some(changes_rx),
         read_items: ReadItems::default(),
         write_items: WriteItems::default(),
+        types: TypeCache::default(),
     }))
 }
 
@@ -258,19 +271,30 @@ impl Node for Client {
         }
         if let Some(mut rx) = self.changes_rx.take() {
             let (deliveries, out) = (self.deliveries.clone(), ctx.clone());
+            let (session, types) = (self.session.clone(), self.types.clone());
             ctx.spawn(async move {
                 while let Some(notification) = rx.recv().await {
                     let handle = match &notification {
                         Notification::Data(handle, _) | Notification::Event(handle, _) => *handle,
                     };
                     let delivery = deliveries.lock().unwrap().get(&handle).cloned();
+                    let decoder = match &notification {
+                        Notification::Data(_, dv) if dv.value.as_ref().is_some_and(has_structure) => {
+                            let current = session.borrow().clone();
+                            match current {
+                                Some(session) => types.decoder(&session, true).await,
+                                None => Decoder::plain(),
+                            }
+                        }
+                        _ => Decoder::plain(),
+                    };
                     let msg = match (delivery, notification) {
                         (Some(Delivery::Value(mut msg)), Notification::Data(_, dv)) => {
-                            set_data_value(&mut msg, &dv, false);
+                            set_data_value(&mut msg, &dv, false, &decoder);
                             msg
                         }
                         (Some(Delivery::DataValue(topic)), Notification::Data(_, dv)) => {
-                            let mut msg = Msg::with_payload(data_value_to_variant(&dv));
+                            let mut msg = Msg::with_payload(decoder.data_value(&dv));
                             let _ = msg.set("topic", topic);
                             msg
                         }
@@ -423,8 +447,8 @@ impl Client {
         }
         let session = self.session().await?;
         match action {
-            "read" => read_value(&session, msg).await?,
-            "write" => write_value(&session, msg).await?,
+            "read" => read_value(&session, &self.types, msg).await?,
+            "write" => write_value(&session, &self.types, msg).await?,
             "subscribe" => return self.subscribe(&session, msg, ctx).await,
             "monitor" => return self.monitor(&session, msg).await,
             "events" => return self.events(&session, msg).await,
@@ -432,11 +456,11 @@ impl Client {
             "deletesubscription" | "deletesubscribtion" => {
                 return self.delete_subscription(&session).await;
             }
-            "browse" => browse(&session, msg, ctx).await?,
+            "browse" => browse(&session, &self.types, msg, ctx).await?,
             "readmultiple" => {
                 let (status, out) = self
                     .read_items
-                    .handle(&session, std::mem::take(msg))
+                    .handle(&session, &self.types, std::mem::take(msg))
                     .await?;
                 status_text(ctx, status).await;
                 for (port, msg) in out {
@@ -457,17 +481,20 @@ impl Client {
             }
             "info" => {
                 let (node_id, _) = target(&session, msg).await?;
-                for (key, value) in services::read_all_attributes(&session, &node_id).await? {
+                let attributes =
+                    services::read_all_attributes(&session, &self.types, &node_id).await?;
+                for (key, value) in attributes {
                     msg.set(&key, value)?;
                 }
             }
             "method" => {
-                services::call_method(&session, msg).await?;
+                services::call_method(&session, &self.types, msg).await?;
                 status_text(ctx, "Method executed").await;
             }
             "history" => {
                 let (node_id, _) = target(&session, msg).await?;
-                let history = services::read_history(&session, &node_id, msg).await?;
+                let history =
+                    services::read_history(&session, &self.types, &node_id, msg).await?;
                 msg.set("payload", history)?;
             }
             "register" | "unregister" => {
@@ -484,6 +511,47 @@ impl Client {
                         .map_err(|e| anyhow!("no se pudieron anular los registros: {e}"))?;
                 }
                 // Como node-red-contrib-opcua, no envía nada.
+                return Ok(());
+            }
+            "acknowledge" => {
+                let topic = msg.get("topic").cloned().unwrap_or_default();
+                let topic = topic.as_str().unwrap_or_default();
+                // Como node-red-contrib-opcua, solo cambia el estado.
+                let status = match alarms::acknowledge(&session, msg).await? {
+                    Acknowledged::Now => {
+                        variant!({"fill": "green", "shape": "dot", "text": format!("Event: {topic} acknowledged")})
+                    }
+                    Acknowledged::Already => {
+                        variant!({"fill": "yellow", "shape": "dot", "text": format!("Event: {topic} already acknowledged")})
+                    }
+                };
+                ctx.status(status).await;
+                return Ok(());
+            }
+            "readfile" => {
+                let (node_id, _) = target(&session, msg).await?;
+                let data = files::read_file(&session, &node_id).await?;
+                msg.set("payload", Variant::bytes(data))?;
+            }
+            "writefile" => {
+                let (node_id, _) = target(&session, msg).await?;
+                let data = file_data(msg).await?;
+                files::write_file(&session, &node_id, &data).await?;
+                // Como node-red-contrib-opcua, no envía nada.
+                status_text(ctx, "File written").await;
+                return Ok(());
+            }
+            "build" => {
+                let topic = msg
+                    .get("topic")
+                    .and_then(Variant::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let payload = build_structure(&session, &self.types, &topic).await?;
+                // Un mensaje nuevo con solo el topic y la estructura.
+                let mut built = Msg::with_payload(payload);
+                built.set("topic", item_id(&topic))?;
+                ctx.send(built).await;
                 return Ok(());
             }
             other => bail!("la acción «{other}» no está soportada todavía"),
@@ -767,10 +835,10 @@ async fn target(session: &Session, msg: &Msg) -> Result<(NodeId, Option<DataType
         .get("datatype")
         .and_then(Variant::as_str)
         .filter(|d| !d.is_empty());
-    let from_topic = topic
-        .find(";datatype=")
-        .map(|i| &topic[i + ";datatype=".len()..]);
-    let datatype = from_msg.or(from_topic).map(DataType::parse).transpose()?;
+    let datatype = from_msg
+        .or_else(|| datatype_suffix(topic))
+        .map(DataType::parse)
+        .transpose()?;
     Ok((node_id, datatype))
 }
 
@@ -787,7 +855,7 @@ async fn read_one(session: &Session, node_id: &NodeId, range: NumericRange) -> R
 
 /// Lee el valor de `msg.topic`; con `msg.payload.range` (`"2"`, `"2:5"`),
 /// solo esos elementos del array.
-async fn read_value(session: &Session, msg: &mut Msg) -> Result<()> {
+async fn read_value(session: &Arc<Session>, types: &TypeCache, msg: &mut Msg) -> Result<()> {
     let (node_id, _) = target(session, msg).await?;
     let range = match msg.get("payload").and_then(|p| p.get("range")) {
         None | Some(Variant::Null) => NumericRange::None,
@@ -804,13 +872,19 @@ async fn read_value(session: &Session, msg: &mut Msg) -> Result<()> {
     if let Some(status) = dv.status.filter(|s| s.is_bad()) {
         bail!("no se pudo leer {node_id}: {status}");
     }
-    set_data_value(msg, &dv, false);
+    let needed = dv.value.as_ref().is_some_and(has_structure);
+    let decoder = types.decoder(session, needed).await;
+    set_data_value(msg, &dv, false, &decoder);
     Ok(())
 }
 
 /// Escribe `msg.payload`. Sin tipo de dato, se lee antes el valor actual y
 /// se escribe uno del mismo tipo. Devuelve el código de estado en el payload.
-async fn write_value(session: &Session, msg: &mut Msg) -> Result<()> {
+///
+/// Las estructuras (`ExtensionObject`) se escriben desde un objeto con sus
+/// campos; el tipo sale del sufijo `;typeId=…` del topic o, si no, del
+/// atributo DataType de la variable.
+async fn write_value(session: &Arc<Session>, types: &TypeCache, msg: &mut Msg) -> Result<()> {
     let (node_id, datatype) = target(session, msg).await?;
     let datatype = match datatype {
         Some(t) => t,
@@ -826,7 +900,22 @@ async fn write_value(session: &Session, msg: &mut Msg) -> Result<()> {
         }
     };
     let payload = msg.get("payload").cloned().unwrap_or_default();
-    let value = from_variant(&payload, datatype)?;
+    let value = if datatype.scalar == opcua::types::VariantScalarTypeId::ExtensionObject {
+        let topic = msg
+            .get("topic")
+            .and_then(Variant::as_str)
+            .unwrap_or_default();
+        let type_id = match type_id_suffix(topic) {
+            Some(text) => parse_node_id(text)?,
+            None => data_type_of(session, &node_id).await?,
+        };
+        types
+            .get(session)
+            .await?
+            .encode(&type_id, &payload, datatype.array)?
+    } else {
+        from_variant(&payload, datatype)?
+    };
     let write = WriteValue {
         node_id: node_id.clone(),
         attribute_id: AttributeId::Value as u32,
@@ -850,7 +939,12 @@ async fn write_value(session: &Session, msg: &mut Msg) -> Result<()> {
 /// Las referencias de un nodo (por defecto, la carpeta Objects) con el
 /// valor de cada destino, como node-red-contrib-opcua:
 /// `msg.payload = [{item: {nodeId, browseName, displayName, …, value, dataType}}]`.
-async fn browse(session: &Session, msg: &mut Msg, ctx: &NodeContext) -> Result<()> {
+async fn browse(
+    session: &Arc<Session>,
+    types: &TypeCache,
+    msg: &mut Msg,
+    ctx: &NodeContext,
+) -> Result<()> {
     let node_id = match msg
         .get("topic")
         .and_then(Variant::as_str)
@@ -902,6 +996,10 @@ async fn browse(session: &Session, msg: &mut Msg, ctx: &NodeContext) -> Result<(
             .map_err(|e| anyhow!("no se pudieron leer los valores: {e}"))?
     };
 
+    let needed = values
+        .iter()
+        .any(|dv| dv.value.as_ref().is_some_and(has_structure));
+    let decoder = types.decoder(session, needed).await;
     let items: Vec<Variant> = references
         .iter()
         .enumerate()
@@ -921,7 +1019,10 @@ async fn browse(session: &Session, msg: &mut Msg, ctx: &NodeContext) -> Result<(
             item.insert("displayName".into(), localized_text(&r.display_name));
             item.insert("nodeClass".into(), (r.node_class as i32).into());
             item.insert("typeDefinition".into(), expanded(&r.type_definition).into());
-            item.insert("value".into(), value.map_or(Variant::Null, to_variant));
+            item.insert(
+                "value".into(),
+                value.map_or(Variant::Null, |v| decoder.to_variant(v)),
+            );
             item.insert("dataType".into(), data_type.into());
             Variant::Object(Object::from_iter([("item".to_string(), Variant::Object(item))]))
         })
@@ -941,4 +1042,49 @@ fn expanded(id: &ExpandedNodeId) -> String {
     } else {
         id.to_string()
     }
+}
+
+/// Lo que escribe `writefile`: `msg.payload` (bytes o texto) o, si está
+/// `msg.fileName`, el contenido de ese fichero local.
+async fn file_data(msg: &Msg) -> Result<Vec<u8>> {
+    if let Some(name) = msg
+        .get("fileName")
+        .and_then(Variant::as_str)
+        .filter(|n| !n.is_empty())
+    {
+        return tokio::fs::read(name)
+            .await
+            .with_context(|| format!("no se pudo leer el fichero local {name}"));
+    }
+    match msg.get("payload").and_then(byte_vec) {
+        Some(data) if !data.is_empty() => Ok(data),
+        _ => bail!("no hay nada que escribir: msg.payload está vacío y falta msg.fileName"),
+    }
+}
+
+/// `build`: una estructura del tipo de `topic` (el NodeId de un tipo de
+/// datos) con los valores por defecto, como `constructExtensionObject` de
+/// node-opcua.
+async fn build_structure(session: &Arc<Session>, types: &TypeCache, topic: &str) -> Result<Variant> {
+    if topic.is_empty() {
+        bail!("falta en msg.topic el NodeId del tipo de la estructura");
+    }
+    let data_type = resolve_node_id(session, topic).await?;
+    let item = ReadValueId {
+        node_id: data_type.clone(),
+        attribute_id: AttributeId::DataTypeDefinition as u32,
+        index_range: NumericRange::None,
+        data_encoding: QualifiedName::null(),
+    };
+    let dv = session
+        .read(&[item], TimestampsToReturn::Neither, 0.0)
+        .await
+        .map_err(|e| anyhow!("no se pudo leer la definición de {data_type}: {e}"))?
+        .into_iter()
+        .next()
+        .context("respuesta vacía")?;
+    if let Some(status) = dv.status.filter(|s| !s.is_good()) {
+        bail!("no se encontró la definición del tipo {data_type}: {status}");
+    }
+    types.get(session).await?.defaults(session, &data_type)
 }
