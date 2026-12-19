@@ -264,7 +264,11 @@ impl Server {
                     async move { Ok::<_, Infallible>(server.handle(req, peer).await) }
                 });
                 // Un error aquí es de la conexión (el cliente se fue, basura…).
+                // Con plazo para las cabeceras: sin él, conexiones que no
+                // terminan de mandarlas agotan los descriptores (slowloris).
                 let _ = http1::Builder::new()
+                    .timer(hyper_util::rt::TokioTimer::new())
+                    .header_read_timeout(std::time::Duration::from_secs(30))
                     .serve_connection(TokioIo::new(stream), service)
                     .await;
             });
@@ -646,6 +650,25 @@ const COOKIE_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
+/// El nombre de la cookie es un token y su `domain` y su `path` no llevan
+/// `;` ni caracteres de control: si no, un nombre como `a=1; Domain=otro.com`
+/// colaría atributos en la cabecera `Set-Cookie`.
+fn cookie_safe(name: &str, spec: &Variant) -> bool {
+    const SEPARATORS: &str = "()<>@,;:\\\"/[]?={} \t";
+    let token = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !SEPARATORS.contains(c));
+    let attribute_ok = |key: &str| match spec {
+        Variant::Object(map) => map
+            .get(key)
+            .and_then(Variant::as_str)
+            .is_none_or(|v| !v.chars().any(|c| c == ';' || c.is_control())),
+        _ => true,
+    };
+    token && attribute_ok("domain") && attribute_ok("path")
+}
+
 /// Una entrada de `msg.cookies` como cabecera `Set-Cookie`, como
 /// `res.cookie` de Express: un valor suelto o `{value, path, domain, maxAge,
 /// httpOnly, secure, sameSite}`. Un valor nulo borra la cookie.
@@ -745,6 +768,9 @@ impl HttpResponse {
         }
         if let Some(Variant::Object(cookies)) = msg.get("cookies") {
             for (name, spec) in cookies {
+                if !cookie_safe(name, spec) {
+                    return Err(anyhow!("cookie no válida: «{name}»"));
+                }
                 let value = HeaderValue::from_str(&set_cookie(name, spec))
                     .map_err(|_| anyhow!("cookie no válida: «{name}»"))?;
                 headers.push((hyper::header::SET_COOKIE, value));
@@ -814,6 +840,17 @@ mod tests {
             .unwrap()
             .matches(path)
             .map(Variant::Object)
+    }
+
+    #[test]
+    fn cookies_cannot_smuggle_attributes() {
+        assert!(cookie_safe("sesion", &Variant::from("abc")));
+        assert!(!cookie_safe("a=1; Domain=otro.com", &Variant::from("x")));
+        assert!(!cookie_safe("", &Variant::from("x")));
+        let mut spec = crate::variant::Object::default();
+        spec.insert("value".into(), Variant::from("x"));
+        spec.insert("path".into(), Variant::from("/; Domain=otro.com"));
+        assert!(!cookie_safe("sesion", &Variant::Object(spec)));
     }
 
     #[test]

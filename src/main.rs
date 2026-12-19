@@ -10,7 +10,8 @@ use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
-                [--admin <dirección:puerto>] [--editor <carpeta>] [--hilos <n>]
+                [--admin <dirección:puerto>] [--admin-host <nombre>]...
+                [--editor <carpeta>] [--hilos <n>]
                 <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
@@ -20,7 +21,13 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         necesita la feature «http»
   --admin <dirección>   abre la API de administración de Node-RED para que el
                         editor despliegue en caliente; los «http in» comparten
-                        su puerto si no se indica --http; necesita la feature «http»
+                        su puerto si no se indica --http; necesita la feature «http».
+                        No tiene usuarios ni contraseñas: quien llegue al puerto
+                        puede desplegar cualquier flujo. Mejor en 127.0.0.1
+  --admin-host <nombre> nombre con el que se llega a la API (además de IP,
+                        localhost y nombres .local); los demás se rechazan para
+                        que una web ajena no la alcance por DNS rebinding.
+                        Se puede repetir
   --editor <carpeta>    sirve también el editor de Node-RED desde una carpeta
                         donde se haya hecho «npm install node-red» (sin --admin,
                         en 127.0.0.1:1880)
@@ -33,6 +40,8 @@ struct Args {
     context_file: Option<String>,
     http_listen: Option<SocketAddr>,
     admin_listen: Option<SocketAddr>,
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    admin_hosts: Vec<String>,
     editor: Option<String>,
     /// `None`: lo que elija tokio (un hilo por núcleo).
     threads: Option<usize>,
@@ -63,6 +72,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut context_file = None;
     let mut http_listen = None;
     let mut admin_listen = None;
+    let mut admin_hosts = Vec::new();
     let mut editor = None;
     let mut threads = None;
     while let Some(arg) = args.next() {
@@ -79,6 +89,9 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             }
             "--admin" => {
                 admin_listen = Some(parse_listen("--admin", &args.next().context("falta la dirección tras --admin")?)?);
+            }
+            "--admin-host" => {
+                admin_hosts.push(args.next().context("falta el nombre tras --admin-host")?);
             }
             "--editor" => {
                 editor = Some(args.next().context("falta la carpeta tras --editor")?);
@@ -100,6 +113,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
         context_file,
         http_listen,
         admin_listen,
+        admin_hosts,
         editor,
         threads,
     })
@@ -171,6 +185,13 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
         .await
         .with_context(|| format!("no se pudo escuchar en {listen}"))?;
     let addr = listener.local_addr()?;
+    if !addr.ip().is_loopback() {
+        tracing::warn!(
+            "la API de administración escucha en {addr} y no pide contraseña: \
+             cualquiera que llegue a ese puerto puede desplegar flujos (y escribir \
+             ficheros con un nodo file). Usa 127.0.0.1 salvo en una red de confianza"
+        );
+    }
     // Los `http in` usan el mismo servidor salvo que se pida otro puerto.
     let mut registry = Registry::with_builtins();
     let mount = match args.http_listen {
@@ -192,6 +213,7 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
         registry,
         stores,
         mount,
+        allowed_hosts: args.admin_hosts.clone(),
     })?;
     admin.start().await?;
     info!("{} nodos en marcha desde {}", admin.node_count().await, args.flows);
