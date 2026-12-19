@@ -106,7 +106,11 @@ mod tests {
         assert!(!origin_allowed(Some("http://evil.example"), host, none));
         assert!(!origin_allowed(Some("http://127.0.0.1:9999"), host, none));
         assert!(!origin_allowed(Some("null"), host, none));
-        assert!(origin_allowed(Some("http://localhost"), Some("localhost:80"), none));
+        assert!(origin_allowed(
+            Some("http://localhost"),
+            Some("localhost:80"),
+            none
+        ));
         assert!(origin_allowed(
             Some("https://nodered.casa"),
             Some("127.0.0.1:1880"),
