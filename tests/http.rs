@@ -531,3 +531,310 @@ async fn https_needs_the_feature() {
             .contains("https")
     );
 }
+
+/// Sin las features `https` y `tls`, un `http request` con `tls-config`
+/// falla al desplegar con un error que dice qué features faltan.
+#[cfg(not(all(feature = "https", feature = "tls")))]
+#[tokio::test]
+async fn tls_config_needs_the_features() {
+    let error = try_deploy_on(
+        free_port(),
+        json!([
+            {"id": "tls", "type": "tls-config", "name": "", "cert": "", "key": "", "ca": "", "certname": "",
+             "keyname": "", "caname": "", "servername": "", "verifyservercert": true, "alpnprotocol": ""},
+            {"id": "req", "type": "http request", "method": "GET", "url": "https://127.0.0.1:1/", "tls": "tls",
+             "wires": [[]]}
+        ]),
+    )
+    .err()
+    .expect("debería fallar al desplegar");
+    let text = format!("{error:#}");
+    assert!(text.contains("https") && text.contains("tls"), "{text}");
+}
+
+/// `http request` con un `tls-config` (features `https` y `tls`): el
+/// servidor es el `http in` del flujo detrás de un terminador TLS con un
+/// certificado autofirmado que genera cada test. Comportamiento de
+/// `21-httprequest.js` y `05-tls.js` del núcleo de Node-RED 4.x.
+#[cfg(all(feature = "https", feature = "tls"))]
+mod tls {
+    use std::sync::Arc;
+
+    use rustls::RootCertStore;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use rustls::server::WebPkiClientVerifier;
+    use serde_json::{Value, json};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_rustls::TlsAcceptor;
+
+    use super::{free_port, next, try_deploy_on, wait_listening};
+    use ferrored::{Msg, Runtime, Variant, variant};
+
+    /// Un certificado autofirmado para `localhost` y su clave, en PEM.
+    struct Identity {
+        cert: String,
+        key: String,
+    }
+
+    fn identity() -> Identity {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        Identity {
+            cert: certified.cert.pem(),
+            key: certified.signing_key.serialize_pem(),
+        }
+    }
+
+    fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    }
+
+    /// Un aceptador TLS con la identidad dada que, si hay `client_ca`, exige
+    /// a los clientes un certificado firmado por ella.
+    fn acceptor(id: &Identity, client_ca: Option<&str>) -> TlsAcceptor {
+        let builder = rustls::ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap();
+        let builder = match client_ca {
+            Some(ca) => {
+                let mut roots = RootCertStore::empty();
+                for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
+                    roots.add(cert.unwrap()).unwrap();
+                }
+                builder.with_client_cert_verifier(
+                    WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
+                        .build()
+                        .unwrap(),
+                )
+            }
+            None => builder.with_no_client_auth(),
+        };
+        let certs = CertificateDer::pem_slice_iter(id.cert.as_bytes())
+            .map(Result::unwrap)
+            .collect();
+        let key = PrivateKeyDer::from_pem_slice(id.key.as_bytes()).unwrap();
+        TlsAcceptor::from(Arc::new(builder.with_single_cert(certs, key).unwrap()))
+    }
+
+    /// Acepta TLS en un puerto libre y pasa el tráfico en claro a `backend`.
+    async fn tls_terminator(acceptor: TlsAcceptor, backend: u16) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(socket).await else {
+                        return;
+                    };
+                    let Ok(mut plain) = TcpStream::connect(("127.0.0.1", backend)).await else {
+                        return;
+                    };
+                    let _ = tokio::io::copy_bidirectional(&mut tls, &mut plain).await;
+                });
+            }
+        });
+        port
+    }
+
+    /// Un nodo `tls-config` como lo exporta Node-RED, con los campos de `extra`.
+    fn tls_node(extra: Value) -> Value {
+        let mut node = json!({
+            "id": "tls", "type": "tls-config", "name": "", "cert": "", "key": "", "ca": "",
+            "certname": "", "keyname": "", "caname": "", "servername": "", "verifyservercert": true,
+            "alpnprotocol": ""
+        });
+        node.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        node
+    }
+
+    /// Despliega un servidor de eco (`http in` → `http response`) y un
+    /// `http request` con el `tls-config` dado hacia `url`, con un `catch`.
+    /// Devuelve también el puerto del servidor en claro.
+    fn deploy_with(tls: Value, request: Value) -> anyhow::Result<(Runtime, super::Arrivals, u16)> {
+        let port = free_port();
+        let mut req = json!({
+            "id": "req", "type": "http request", "name": "", "method": "POST", "ret": "bin",
+            "paytoqs": "ignore", "url": "", "tls": "tls", "persist": false, "proxy": "",
+            "insecureHTTPParser": false, "authType": "", "senderr": false, "headers": [],
+            "wires": [["out"]]
+        });
+        req.as_object_mut()
+            .unwrap()
+            .extend(request.as_object().unwrap().clone());
+        let (rt, rx) = try_deploy_on(
+            port,
+            json!([
+                {"id": "in", "type": "http in", "url": "/eco", "method": "post", "wires": [["res"]]},
+                {"id": "res", "type": "http response", "statusCode": "", "headers": {}, "wires": []},
+                tls,
+                req,
+                {"id": "c", "type": "catch", "scope": ["req"], "wires": [["caught"]]},
+                {"id": "out", "type": "sink", "wires": []},
+                {"id": "caught", "type": "sink", "wires": []}
+            ]),
+        )?;
+        Ok((rt, rx, port))
+    }
+
+    /// Un mensaje con bytes que no son UTF-8.
+    fn binary_msg() -> Msg {
+        let mut msg = Msg::with_payload(Variant::bytes(vec![0u8, 159, 255, 10]));
+        msg.set(
+            "headers",
+            variant!({"content-type": "application/octet-stream"}),
+        )
+        .unwrap();
+        msg
+    }
+
+    #[tokio::test]
+    async fn ca_and_servername_from_tls_config() {
+        let server = identity();
+        // El certificado es para «localhost» y se conecta a 127.0.0.1: hace
+        // falta `servername`. Los booleanos llegan como cadenas.
+        let (rt, mut rx, port) = deploy_with(
+            tls_node(
+                json!({"caname": "ca.pem", "servername": "localhost", "verifyservercert": "true",
+                            "credentials": {"cadata": server.cert}}),
+            ),
+            json!({}),
+        )
+        .unwrap();
+        wait_listening(port).await;
+        let tls_port = tls_terminator(acceptor(&server, None), port).await;
+        // Sin esquema, con tls-config la URL es https, como en Node-RED.
+        let mut msg = binary_msg();
+        msg.set("url", format!("127.0.0.1:{tls_port}/eco")).unwrap();
+        rt.send("req", msg).await.unwrap();
+        let (id, msg) = next(&mut rx).await;
+        assert_eq!(id, "out");
+        assert_eq!(msg.get("statusCode"), Some(&variant!(200)));
+        assert_eq!(
+            msg.get("payload"),
+            Some(&Variant::bytes(vec![0u8, 159, 255, 10]))
+        );
+        assert_eq!(
+            msg.get("responseUrl"),
+            Some(&variant!(format!("https://127.0.0.1:{tls_port}/eco")))
+        );
+    }
+
+    #[tokio::test]
+    async fn ca_and_client_certificate_from_files() {
+        let server = identity();
+        let client = identity();
+        let dir = std::env::temp_dir().join(format!(
+            "ferrored-http-tls-{}-{}",
+            std::process::id(),
+            free_port()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str, data: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, data).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let (rt, mut rx, port) = deploy_with(
+            tls_node(json!({"cert": path("cliente.pem", &client.cert), "key": path("cliente.key", &client.key),
+                            "ca": path("ca.pem", &server.cert), "servername": "localhost"})),
+            json!({}),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        wait_listening(port).await;
+        // El servidor solo acepta clientes con el certificado de `client`.
+        let tls_port = tls_terminator(acceptor(&server, Some(&client.cert)), port).await;
+        let mut msg = binary_msg();
+        msg.set("url", format!("https://127.0.0.1:{tls_port}/eco"))
+            .unwrap();
+        rt.send("req", msg).await.unwrap();
+        let (id, msg) = next(&mut rx).await;
+        assert_eq!(id, "out");
+        assert_eq!(
+            msg.get("payload"),
+            Some(&Variant::bytes(vec![0u8, 159, 255, 10]))
+        );
+    }
+
+    #[tokio::test]
+    async fn untrusted_server_reaches_catch_even_with_reject_unauthorized_false() {
+        let server = identity();
+        let other = identity();
+        let (rt, mut rx, port) = deploy_with(
+            tls_node(json!({"servername": "localhost", "credentials": {"cadata": other.cert}})),
+            json!({}),
+        )
+        .unwrap();
+        wait_listening(port).await;
+        let tls_port = tls_terminator(acceptor(&server, None), port).await;
+        // Con tls-config, Node-RED no mira `msg.rejectUnauthorized`.
+        let mut msg = binary_msg();
+        msg.set("url", format!("https://127.0.0.1:{tls_port}/eco"))
+            .unwrap();
+        msg.set("rejectUnauthorized", false).unwrap();
+        rt.send("req", msg).await.unwrap();
+        let mut seen = [next(&mut rx).await, next(&mut rx).await];
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(seen[0].0, "caught");
+        assert_eq!(seen[0].1.get("error.source.id"), Some(&variant!("req")));
+        assert_eq!(seen[1].0, "out");
+        let payload = seen[1].1.get("payload").and_then(Variant::as_str).unwrap();
+        assert!(
+            payload.contains("certificate")
+                && payload.ends_with(&format!(": https://127.0.0.1:{tls_port}/eco")),
+            "{payload}"
+        );
+    }
+
+    #[tokio::test]
+    async fn verifyservercert_off_accepts_any_certificate() {
+        let server = identity();
+        let (rt, mut rx, port) = deploy_with(
+            tls_node(json!({"verifyservercert": "false"})),
+            json!({"ret": "txt"}),
+        )
+        .unwrap();
+        wait_listening(port).await;
+        let tls_port = tls_terminator(acceptor(&server, None), port).await;
+        let mut msg = Msg::with_payload("hola");
+        msg.set("url", format!("https://127.0.0.1:{tls_port}/eco"))
+            .unwrap();
+        rt.send("req", msg).await.unwrap();
+        let (id, msg) = next(&mut rx).await;
+        assert_eq!(id, "out");
+        assert_eq!(msg.get("payload"), Some(&variant!("hola")));
+    }
+
+    #[tokio::test]
+    async fn invalid_tls_configurations_fail_at_deploy() {
+        let cases = [
+            // El id no existe.
+            (json!({"id": "otro", "type": "tls-config"}), json!({})),
+            // No es un tls-config.
+            (
+                json!({"id": "tls", "type": "mqtt-broker", "broker": "localhost"}),
+                json!({}),
+            ),
+            // Certificado sin clave.
+            (
+                tls_node(json!({"credentials": {"certdata": identity().cert}})),
+                json!({}),
+            ),
+            // CA que no es PEM.
+            (
+                tls_node(json!({"credentials": {"cadata": "no es un certificado"}})),
+                json!({}),
+            ),
+            // PFX, todavía no soportado.
+            (tls_node(json!({"certType": "pfx"})), json!({})),
+        ];
+        for (tls, request) in cases {
+            let result = deploy_with(tls.clone(), request);
+            assert!(result.is_err(), "debería fallar al desplegar: {tls}");
+        }
+    }
+}
