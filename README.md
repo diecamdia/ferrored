@@ -17,7 +17,7 @@ cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
 cargo run -- examples/template.json  # nodo template: plantillas Mustache
-cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave y por tiempo
+cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave, por tiempo y con «reduce»
 cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
 cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
@@ -67,7 +67,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `switch`   | `==` `!=` `<` `<=` `>` `>=`, entre, contiene, regex, true/false, null, vacío, tipo, tiene clave, si no | JSONata, valor anterior, reglas de secuencia |
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
 | `split`    | cadenas por texto, por bytes o en trozos de longitud fija; bytes igual; arrays en trozos de `arraySplt`; objetos clave a clave con «copiar la clave a»; modo stream; `msg.parts` como Node-RED: ver [más abajo](#los-nodos-split-y-join) | |
-| `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset` | modo «reduce» (necesita JSONata) |
+| `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset`; modo «reduce» con expresiones JSONata: ver [más abajo](#el-modo-reduce-de-join) | |
 | `range`    | escalar, limitar (`clamp`), dar la vuelta (`roll`) y descartar (`drop`); redondeo, cualquier propiedad; ver [más abajo](#range-trigger-y-filter) | |
 | `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
@@ -283,8 +283,7 @@ recuperan los disparos perdidos: se sigue con el siguiente.
 4.x y rellenan y leen `msg.parts` igual (`id`, `index`, `count`, `type`, `ch`,
 `key`, `len`, `property` y, si el mensaje ya era parte de otra secuencia, la
 de fuera en `parts.parts`), así que se pueden combinar con nodos de Node-RED
-o con `file in`. El modo «reduce» de `join` usa JSONata y falla al desplegar.
-Diferencias:
+o con `file in`. Diferencias:
 
 - `split` en trozos de longitud fija cuenta caracteres Unicode; Node-RED
   cuenta unidades UTF-16, así que un emoji ocupa allí dos posiciones.
@@ -307,6 +306,44 @@ Diferencias:
 - El nodo `complete` se dispara al procesar cada mensaje; Node-RED, en modo
   stream o al juntar, espera a que salga la secuencia. No hay límite de
   mensajes pendientes (`nodeMessageBufferMaxLength`).
+
+### El modo «reduce» de join
+
+Con `mode: "reduce"`, `join` guarda los mensajes de cada secuencia (por
+`msg.parts.id`) hasta tener `msg.parts.count` y entonces aplica la
+expresión JSONata de `reduceExp` a cada uno, en orden de `msg.parts.index`
+(al revés con `reduceRight`). En la expresión, `$A` es el acumulador, `$I`
+el índice de la parte y `$N` el número de partes, y los campos del mensaje se
+leen directamente (`$A + payload`). El acumulador empieza con `reduceInit`
+(de tipo `num`, `str`, `bool`, `json`, `bin`, `date`, `flow`, `global`,
+`env` o `jsonata`), y `reduceFixup`, si lo hay, se aplica al final con `$A`
+y `$N` (`$A / $N` da la media). Sale el último mensaje del recorrido con el
+resultado en `msg.payload`; un mensaje sin `msg.parts` pasa tal cual.
+
+Las expresiones se analizan al desplegar: una expresión no válida hace
+fallar el despliegue con el error de JSONata. Un error al evaluar (por
+ejemplo, sumar un texto) va al `catch` con el mensaje que completó la
+secuencia, y la secuencia se descarta. Además de las funciones de JSONata
+están `$flowContext(clave[, almacén])`, `$globalContext(clave[, almacén])` y
+`$env(nombre)`, como en Node-RED.
+
+El motor es [jsonata-rs](https://crates.io/crates/jsonata-rs) (Apache-2.0,
+Rust puro, suma unos 1,9 MB al binario). Diferencias:
+
+- `jsonata-rs` es una implementación incompleta de JSONata: faltan algunas
+  funciones y detalles de la de JavaScript.
+- Las claves de un objeto construido en la expresión salen ordenadas
+  alfabéticamente: el motor no conserva el orden en que se crearon.
+- Una evaluación se corta con un error (`U1001`) si pasa de 1 s o de una
+  profundidad de 100 niveles (unas 30 llamadas anidadas de una función
+  recursiva), para no bloquear el nodo ni desbordar la pila. Node-RED no
+  tiene esos límites.
+- Un resultado `undefined` deja el mensaje sin `msg.payload`.
+- Los bytes llegan a la expresión como en Node.js al pasarlos a JSON:
+  `{"type": "Buffer", "data": [...]}`.
+- Las demás propiedades de tipo JSONata (en `change`, `switch`, `inject`…)
+  siguen sin estar soportadas.
+
 ## range, trigger y filter
 
 Los tres usan los mismos campos que los nodos del núcleo de Node-RED 4.x

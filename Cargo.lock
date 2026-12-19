@@ -551,6 +551,9 @@ name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+dependencies = [
+ "allocator-api2",
+]
 
 [[package]]
 name = "byteorder"
@@ -970,6 +973,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtoa"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1071,6 +1080,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bb8",
+ "bumpalo",
  "bytes",
  "chrono",
  "croner",
@@ -1081,6 +1091,7 @@ dependencies = [
  "hyper 1.13.1",
  "hyper-util",
  "indexmap",
+ "jsonata-rs",
  "percent-encoding",
  "rcgen",
  "regex",
@@ -1297,6 +1308,12 @@ dependencies = [
  "rand_core 0.10.1",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "hash32"
@@ -1813,6 +1830,26 @@ dependencies = [
  "pest",
  "pest_derive",
  "serde",
+]
+
+[[package]]
+name = "jsonata-rs"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a356edf5bde1745d32d06501f6ce5695b5257dab041af33ff3721493953edd"
+dependencies = [
+ "base64 0.23.1",
+ "bitflags",
+ "bumpalo",
+ "chrono",
+ "clap",
+ "dtoa",
+ "glob",
+ "hashbrown 0.17.2",
+ "rand 0.10.5",
+ "regress",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -2556,6 +2593,15 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "regress"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "relative-path"
