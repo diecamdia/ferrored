@@ -4,6 +4,10 @@
 //! Sigue las redirecciones a mano (para rellenar `msg.redirectList`) y, si
 //! falla la petición, publica el error y además envía el mensaje con el error
 //! en `msg.payload`, como hace Node-RED.
+//!
+//! El campo `tls` apunta a un nodo `tls-config` (CA, certificado y clave del
+//! cliente, `servername`, `verifyservercert` y ALPN) para las URL https; hace
+//! falta compilar con las features `https` y `tls`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -103,6 +107,35 @@ struct HttpRequest {
     /// Cliente que no comprueba certificados, para `msg.rejectUnauthorized = false`.
     #[cfg(feature = "https")]
     insecure: Option<reqwest::Client>,
+    /// Si el nodo tiene un `tls-config`: entonces, como en Node-RED, las URL
+    /// sin esquema son https y `msg.rejectUnauthorized` no cuenta.
+    with_tls: bool,
+}
+
+/// Un constructor de clientes HTTP con lo que comparten todos los del nodo.
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+}
+
+/// El cliente HTTP con la configuración del `tls-config` con id `id`.
+#[cfg(all(feature = "https", feature = "tls"))]
+fn tls_client(cfg: &NodeConfig, id: &str) -> Result<reqwest::Client> {
+    let tls = crate::tls::TlsConfig::resolve(cfg, id)?;
+    let mut config = std::sync::Arc::unwrap_or_clone(tls.client_config()?);
+    if config.alpn_protocols.is_empty() {
+        // Lo que ofrece reqwest con su propia configuración (solo HTTP/1.1).
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    }
+    Ok(client_builder().tls_backend_preconfigured(config).build()?)
+}
+
+/// Sin las features `https` y `tls` no hay `tls-config`: falla al desplegar.
+#[cfg(not(all(feature = "https", feature = "tls")))]
+fn tls_client(_cfg: &NodeConfig, _id: &str) -> Result<reqwest::Client> {
+    bail!(
+        "la configuración TLS (tls-config) del nodo http request necesita compilar ferrored \
+         con las features «https» y «tls» (cargo build --features https,tls)"
+    )
 }
 
 pub(super) fn build(cfg: &NodeConfig, settings: &HttpSettings) -> Result<Box<dyn Node>> {
@@ -132,9 +165,6 @@ pub(super) fn build(cfg: &NodeConfig, settings: &HttpSettings) -> Result<Box<dyn
         },
         other => bail!("valor de paytoqs no válido: {other}"),
     };
-    if !c.tls.trim().is_empty() {
-        bail!("la configuración TLS (tls-config) no está soportada todavía");
-    }
     if !c.proxy.trim().is_empty() {
         bail!("el nodo http proxy no está soportado todavía");
     }
@@ -168,9 +198,11 @@ pub(super) fn build(cfg: &NodeConfig, settings: &HttpSettings) -> Result<Box<dyn
         headers.push((name, value));
     }
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let tls = c.tls.trim();
+    let client = match tls.is_empty() {
+        true => client_builder().build()?,
+        false => tls_client(cfg, tls)?,
+    };
     Ok(Box::new(HttpRequest {
         method,
         url: c.url.trim().to_string(),
@@ -182,6 +214,7 @@ pub(super) fn build(cfg: &NodeConfig, settings: &HttpSettings) -> Result<Box<dyn
         client,
         #[cfg(feature = "https")]
         insecure: None,
+        with_tls: !tls.is_empty(),
     }))
 }
 
@@ -345,12 +378,14 @@ fn response_cookies(headers: &HeaderMap) -> Object {
 
 impl HttpRequest {
     fn client(&mut self, _msg: &Msg) -> Result<reqwest::Client> {
+        // Con un `tls-config` manda su `verifyservercert`, como en Node-RED.
         #[cfg(feature = "https")]
-        if _msg.get("rejectUnauthorized").and_then(Variant::as_bool) == Some(false) {
+        if !self.with_tls
+            && _msg.get("rejectUnauthorized").and_then(Variant::as_bool) == Some(false)
+        {
             if self.insecure.is_none() {
                 self.insecure = Some(
-                    reqwest::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
+                    client_builder()
                         .tls_danger_accept_invalid_certs(true)
                         .build()?,
                 );
@@ -379,6 +414,8 @@ impl HttpRequest {
         Ok(
             if lower.starts_with("http://") || lower.starts_with("https://") {
                 url.to_string()
+            } else if self.with_tls {
+                format!("https://{url}")
             } else {
                 format!("http://{url}")
             },

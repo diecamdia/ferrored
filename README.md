@@ -87,7 +87,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; TLS con la feature `tls` | |
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
 | `http response` | con la feature `http`: código de estado del nodo o de `msg.statusCode`, cabeceras del nodo y de `msg.headers`, `msg.cookies`; objetos como JSON y bytes tal cual | |
-| `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https` | `tls-config`, proxy, autenticación básica/digest/bearer |
+| `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https`; `tls-config` con las features `https` y `tls` | proxy, autenticación básica/digest/bearer |
 | `websocket in` | con la feature `websocket`: servidor (`websocket-listener`) o cliente (`websocket-client`); texto como cadena y binario como bytes, o el mensaje entero (`wholemsg`); `msg._session`; estado con las conexiones: ver [más abajo](#los-nodos-websocket) | |
 | `websocket out` | con la feature `websocket`: a todas las conexiones o solo a la de `msg._session`; bytes como binario y lo demás como texto, o el mensaje entero como JSON | |
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
@@ -95,7 +95,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
-| `tls-config` | con la feature `tls`, para los nodos TCP, MQTT y `websocket-client`: certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso; usarlo en `http request` |
+| `tls-config` | con la feature `tls`, para los nodos TCP, MQTT y `websocket-client` (y `http request` con `https`): certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso |
 | `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `acknowledge`, `readfile`, `writefile`, `build`, `msg.OpcUaEndpoint`, ExtensionObject |
 | `OpcUa-Item` | completo                                                                 |                                             |
 | `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo, usuario y contraseña o certificado de usuario |                                  |
@@ -613,6 +613,14 @@ Para pedir URL `https` con `http request` hay que compilar con la feature
 cargo run --features https -- examples/http.json
 ```
 
+Con las features `https` y `tls` (esta última, de las de por defecto), el
+`http request` usa el `tls-config` al que apunte su campo `tls` (CA,
+certificado y clave del cliente, `servername`, `verifyservercert` y
+`alpnprotocol`; ver [TLS](#tls)). Como en Node-RED, entonces una URL sin
+esquema es `https://…` y `msg.rejectUnauthorized` no cuenta: manda el
+`verifyservercert` del `tls-config`. Sin esas features, un `http request` con
+`tls-config` falla al desplegar.
+
 Diferencias con Node-RED:
 
 - `msg.res` no es el objeto de Express sino `{"_res": "<id>"}`, el id de la
@@ -635,6 +643,10 @@ Diferencias con Node-RED:
 - Las credenciales de la autenticación del nodo viven en `flows_cred.json`,
   que ferrored no lee: con `authType` el despliegue falla. Pon la cabecera
   `Authorization` a mano o el usuario en la URL.
+- Con el `servername` de un `tls-config`, el certificado del servidor se
+  comprueba con ese nombre, pero el nombre que se envía en el saludo (SNI) es
+  el host de la URL. Si el `tls-config` no indica `alpnprotocol`, se ofrece
+  `http/1.1`.
 
 ## Los nodos WebSocket
 
@@ -791,7 +803,9 @@ Diferencias con Node-RED:
 
 Los nodos TCP (`tcp in`, `tcp out` y `tcp request`, como cliente y como
 servidor) y el `mqtt-broker` cifran la conexión con TLS cuando apuntan a un
-nodo `tls-config`, igual que en Node-RED. Va detrás de la feature `tls`
+nodo `tls-config`, igual que en Node-RED; también el `http request` en sus
+URL https si además se compila con la feature `https` (ver
+[Los nodos HTTP](#los-nodos-http)). Va detrás de la feature `tls`
 ([rustls](https://github.com/rustls/rustls) con su proveedor criptográfico
 por defecto, aws-lc-rs, el mismo que usa `https`), que está entre las de
 por defecto y suma unos 4,8 MB al binario. Para compilar sin ella (un nodo
