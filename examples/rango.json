@@ -1,0 +1,161 @@
+[
+    {
+        "id": "f1a0c0de00000010",
+        "type": "tab",
+        "label": "range",
+        "disabled": false,
+        "info": "Lecturas de un conversor de 10 bits (0-1023) pasadas a porcentaje. Un valor que no es un número va al catch."
+    },
+    {
+        "id": "d1b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000010",
+        "name": "512 cada 2 s",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "2",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "adc",
+        "payload": "512",
+        "payloadType": "num",
+        "x": 140,
+        "y": 60,
+        "wires": [
+            [
+                "d1b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "d1b2c3d400000002",
+        "type": "inject",
+        "z": "f1a0c0de00000010",
+        "name": "1100 cada 3 s",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "3",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1",
+        "topic": "adc",
+        "payload": "1100",
+        "payloadType": "num",
+        "x": 140,
+        "y": 120,
+        "wires": [
+            [
+                "d1b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "d1b2c3d400000003",
+        "type": "inject",
+        "z": "f1a0c0de00000010",
+        "name": "texto",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1.5",
+        "topic": "adc",
+        "payload": "hola",
+        "payloadType": "str",
+        "x": 140,
+        "y": 180,
+        "wires": [
+            [
+                "d1b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "d1b2c3d400000004",
+        "type": "range",
+        "z": "f1a0c0de00000010",
+        "name": "a porcentaje",
+        "minin": "0",
+        "maxin": "1023",
+        "minout": "0",
+        "maxout": "100",
+        "action": "clamp",
+        "round": true,
+        "property": "payload",
+        "x": 370,
+        "y": 120,
+        "wires": [
+            [
+                "d1b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "d1b2c3d400000005",
+        "type": "debug",
+        "z": "f1a0c0de00000010",
+        "name": "porcentaje",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 580,
+        "y": 120,
+        "wires": []
+    },
+    {
+        "id": "d1b2c3d400000006",
+        "type": "catch",
+        "z": "f1a0c0de00000010",
+        "name": "",
+        "scope": null,
+        "uncaught": false,
+        "x": 140,
+        "y": 260,
+        "wires": [
+            [
+                "d1b2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "d1b2c3d400000007",
+        "type": "debug",
+        "z": "f1a0c0de00000010",
+        "name": "errores",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 580,
+        "y": 260,
+        "wires": []
+    }
+]
