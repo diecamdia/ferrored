@@ -359,6 +359,7 @@ async fn listener_on_the_admin_api_port() {
         registry,
         stores: ContextStores::default(),
         mount: Some(mount),
+        allowed_hosts: Vec::new(),
     })
     .unwrap();
     admin.start().await.unwrap();
