@@ -3,7 +3,9 @@
 //! `split` (u otro nodo que rellene `msg.parts`); en modo manual construye
 //! una cadena, unos bytes, un array o un objeto con una propiedad (o el
 //! mensaje entero) de cada mensaje, y lo envía al llegar a un número de
-//! mensajes, al pasar un tiempo o al recibir `msg.complete`.
+//! mensajes, al pasar un tiempo o al recibir `msg.complete`. En modo
+//! «reduce» aplica una expresión JSONata a cada mensaje de una secuencia
+//! para reducirla a un solo valor.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -16,11 +18,13 @@ use serde_json::Value;
 use tracing::warn;
 
 use super::split::{parse_byte_array, unescape};
+use crate::context::Scopes;
 use crate::flow::NodeConfig;
+use crate::jsonata::Expr;
 use crate::lenient;
 use crate::msg::{Msg, parse_path};
 use crate::runtime::{Node, NodeContext};
-use crate::value::{to_js_string, to_number};
+use crate::value::{TypedValue, to_js_string, to_number};
 use crate::variant::{Object, Variant};
 
 #[derive(Deserialize)]
@@ -47,6 +51,20 @@ struct Config {
     timeout: Option<f64>,
     #[serde(default, deserialize_with = "lenient::opt_f64")]
     count: Option<f64>,
+    #[serde(
+        default,
+        rename = "reduceRight",
+        deserialize_with = "lenient::opt_bool"
+    )]
+    reduce_right: Option<bool>,
+    #[serde(default, rename = "reduceExp")]
+    reduce_exp: String,
+    #[serde(default, rename = "reduceInit")]
+    reduce_init: Value,
+    #[serde(default, rename = "reduceInitType")]
+    reduce_init_type: String,
+    #[serde(default, rename = "reduceFixup")]
+    reduce_fixup: String,
 }
 
 /// Qué se construye con las partes de una secuencia.
@@ -121,21 +139,181 @@ struct State {
 struct Join {
     settings: Arc<Settings>,
     state: Arc<Mutex<State>>,
+    /// El modo «reduce», si es el del nodo.
+    reduce: Option<Reduce>,
+}
+
+/// El valor inicial del acumulador en modo «reduce».
+enum Init {
+    Value(TypedValue),
+    Jsonata(Expr),
+}
+
+/// La configuración y el estado del modo «reduce».
+struct Reduce {
+    /// La expresión que se aplica a cada mensaje (`$A`, `$I`, `$N`).
+    exp: Expr,
+    /// La expresión que se aplica al resultado final (`$A`, `$N`), si hay.
+    fixup: Option<Expr>,
+    init: Init,
+    /// Recorrer la secuencia de la última parte a la primera.
+    right: bool,
+    /// Las secuencias pendientes, por `msg.parts.id`.
+    groups: HashMap<String, ReduceGroup>,
+}
+
+struct ReduceGroup {
+    /// El número de partes, en cuanto un mensaje trae `msg.parts.count`.
+    count: Option<Variant>,
+    msgs: Vec<Msg>,
 }
 
 /// Construye el nodo `join` a partir de su configuración de flows.json.
 pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     let c: Config = cfg.parse()?;
+    let mut reduce = None;
     let settings = match c.mode.as_str() {
         "" | "auto" => None,
         "custom" => Some(manual(c)?),
-        "reduce" => bail!("el modo «reduce» (reducir la secuencia) no está soportado todavía"),
+        "reduce" => {
+            reduce = Some(reduce_config(c)?);
+            None
+        }
         other => bail!("modo de join no soportado todavía: «{other}»"),
     };
     Ok(Box::new(Join {
         settings: Arc::new(settings),
         state: Arc::default(),
+        reduce,
     }))
+}
+
+/// Valida las expresiones del modo «reduce» al desplegar.
+fn reduce_config(c: Config) -> Result<Reduce> {
+    if c.reduce_exp.trim().is_empty() {
+        bail!("falta la expresión de reducción (modo «reduce»)");
+    }
+    let exp = Expr::compile(&c.reduce_exp).context("expresión de reducción")?;
+    let fixup = match c.reduce_fixup.trim() {
+        "" => None,
+        _ => Some(Expr::compile(&c.reduce_fixup).context("expresión de ajuste final")?),
+    };
+    let init = match c.reduce_init_type.as_str() {
+        "jsonata" => {
+            let text = match &c.reduce_init {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            Init::Jsonata(Expr::compile(&text).context("valor inicial")?)
+        }
+        // Sin tipo, Node-RED deja el valor tal cual: una cadena.
+        "" => Init::Value(TypedValue::parse(&c.reduce_init, "str")?),
+        kind => Init::Value(TypedValue::parse(&c.reduce_init, kind).context("valor inicial")?),
+    };
+    Ok(Reduce {
+        exp,
+        fixup,
+        init,
+        right: c.reduce_right.unwrap_or(false),
+        groups: HashMap::new(),
+    })
+}
+
+impl Reduce {
+    /// Guarda un mensaje de una secuencia; al llegar la última parte, la
+    /// reduce y devuelve el mensaje que hay que enviar. Un mensaje sin
+    /// `msg.parts` pasa tal cual.
+    fn process(&mut self, msg: Msg, scopes: &Scopes) -> Result<Option<Msg>> {
+        let Some(parts) = msg.get("parts").cloned() else {
+            return Ok(Some(msg));
+        };
+        // Como una clave de objeto en JS: sin id, «undefined».
+        let id = parts
+            .get("id")
+            .map_or_else(|| "undefined".to_string(), to_js_string);
+        let group = self.groups.entry(id.clone()).or_insert(ReduceGroup {
+            count: None,
+            msgs: Vec::new(),
+        });
+        if group.count.is_none()
+            && let Some(count) = parts.get("count")
+        {
+            group.count = Some(count.clone());
+        }
+        group.msgs.push(msg);
+        // Como el `===` de Node-RED: la cuenta tiene que ser un número.
+        let complete = match &group.count {
+            Some(Variant::Number(n)) => n.as_f64() == Some(group.msgs.len() as f64),
+            _ => false,
+        };
+        if !complete {
+            return Ok(None);
+        }
+        let group = self
+            .groups
+            .remove(&id)
+            .ok_or_else(|| anyhow!("la secuencia «{id}» desapareció"))?;
+        self.reduce(group, scopes).map(Some)
+    }
+
+    fn reduce(&self, group: ReduceGroup, scopes: &Scopes) -> Result<Msg> {
+        let mut accum = self.initial(scopes)?;
+        let count = group.count.as_ref().map(Variant::to_json);
+        let mut msgs = group.msgs;
+        let index = |msg: &Msg| msg.get("parts.index").map_or(f64::NAN, to_number);
+        msgs.sort_by(|a, b| {
+            let order = index(a)
+                .partial_cmp(&index(b))
+                .unwrap_or(std::cmp::Ordering::Equal);
+            if self.right { order.reverse() } else { order }
+        });
+        let mut last = None;
+        for msg in msgs {
+            let input = Variant::Object(msg.as_object().clone()).to_json();
+            let i = msg.get("parts.index").map(Variant::to_json);
+            let vars = vars(&[
+                ("A", accum.as_ref()),
+                ("I", i.as_ref()),
+                ("N", count.as_ref()),
+            ]);
+            accum = self.exp.eval(&input, &vars, scopes)?;
+            last = Some(msg);
+        }
+        if let Some(fixup) = &self.fixup {
+            let vars = vars(&[("A", accum.as_ref()), ("N", count.as_ref())]);
+            accum = fixup.eval(&Value::Object(Default::default()), &vars, scopes)?;
+        }
+        let mut out = last.ok_or_else(|| anyhow!("secuencia vacía"))?;
+        match accum {
+            Some(value) => out.set("payload", Variant::from(value))?,
+            // `undefined` en Node-RED: el mensaje sale sin `payload`.
+            None => {
+                out.remove("payload");
+            }
+        }
+        Ok(out)
+    }
+
+    /// El valor inicial del acumulador; `None` es `undefined`.
+    fn initial(&self, scopes: &Scopes) -> Result<Option<Value>> {
+        Ok(match &self.init {
+            Init::Jsonata(exp) => exp.eval(&Value::Object(Default::default()), &[], scopes)?,
+            // Se evalúa con un mensaje vacío: sus propiedades no existen.
+            Init::Value(TypedValue::MsgProp(_)) => None,
+            Init::Value(TypedValue::Context(scope, key)) => key
+                .context(scopes, *scope)?
+                .get(&key.path)
+                .map(|v| v.to_json()),
+            Init::Value(value) => Some(value.eval(&Msg::new(), scopes)?.to_json()),
+        })
+    }
+}
+
+/// Las variables con valor; las que no tienen se quedan en `undefined`.
+fn vars<'a>(list: &[(&'a str, Option<&'a Value>)]) -> Vec<(&'a str, &'a Value)> {
+    list.iter()
+        .filter_map(|(name, value)| value.map(|v| (*name, v)))
+        .collect()
 }
 
 fn manual(c: Config) -> Result<Manual> {
@@ -594,7 +772,11 @@ fn js_type(value: &Variant) -> &'static str {
 #[async_trait]
 impl Node for Join {
     async fn on_msg(&mut self, msg: Msg, ctx: &NodeContext) -> Result<()> {
-        if let Some(out) = self.process(msg, ctx)? {
+        let out = match &mut self.reduce {
+            Some(reduce) => reduce.process(msg, ctx.scopes())?,
+            None => self.process(msg, ctx)?,
+        };
+        if let Some(out) = out {
             ctx.send(out).await;
         }
         Ok(())

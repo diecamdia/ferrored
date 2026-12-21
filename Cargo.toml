@@ -35,6 +35,8 @@ async-opcua = { version = "0.19", default-features = false, features = ["client"
 async-trait = "0.1"
 base64 = "0.23.1"
 bb8 = { version = "0.9", optional = true }
+# Arena que pide la API de jsonata-rs.
+bumpalo = "3"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 croner = { version = "5", default-features = false, features = ["chrono", "std"] }
@@ -45,6 +47,8 @@ http-body-util = { version = "0.1", optional = true }
 hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 indexmap = "2"
+# Expresiones JSONata (modo «reduce» del nodo join).
+jsonata-rs = "0.3.14"
 percent-encoding = { version = "2", optional = true }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, optional = true }

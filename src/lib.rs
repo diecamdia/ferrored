@@ -7,6 +7,7 @@
 pub mod admin;
 pub mod context;
 pub mod flow;
+pub mod jsonata;
 pub mod lenient;
 mod listeners;
 pub mod msg;

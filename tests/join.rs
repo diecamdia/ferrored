@@ -1,7 +1,7 @@
 //! Tests del nodo `join`: modo automático (también tras un `split`, ida y
 //! vuelta), modo manual con cada tipo de resultado, tiempo límite,
-//! `msg.complete`, `msg.reset`, acumular, configuración no válida y errores
-//! que llegan a un `catch`.
+//! `msg.complete`, `msg.reset`, acumular, modo «reduce» con JSONata,
+//! configuración no válida y errores que llegan a un `catch`.
 //!
 //! El reloj de tokio va en pausa (`start_paused`), así que los tiempos límite
 //! son instantáneos y deterministas. El comportamiento esperado sale de la
@@ -417,10 +417,7 @@ async fn manual_count_from_parts_when_empty() {
 
 #[tokio::test]
 async fn invalid_or_unsupported_config_fails_to_deploy() {
-    let mut cases = vec![
-        json!({"mode": "reduce", "reduceExp": "$A+payload", "reduceInit": "0", "reduceInitType": "num"}),
-        json!({"mode": "merge"}),
-    ];
+    let mut cases = vec![json!({"mode": "merge"})];
     for (field, value) in [
         ("build", "tabla"),
         ("propertyType", "jsonata"),
@@ -447,11 +444,206 @@ async fn invalid_or_unsupported_config_fails_to_deploy() {
             "debería fallar: {bad}"
         );
     }
-    let err = try_deploy(join_flow(json!({"mode": "reduce"})))
+    let err = try_deploy(join_flow(json!({"mode": "merge"})))
         .err()
         .unwrap();
     assert!(
-        format!("{err:#}").contains("no está soportado todavía"),
+        format!("{err:#}").contains("no soportado todavía"),
         "{err:#}"
     );
+}
+
+/// El modo «reduce» tal como lo exporta el editor.
+fn reduce(exp: &str, init: &str, init_type: &str, fixup: &str, right: bool) -> Value {
+    json!({"mode": "reduce", "build": "object", "property": "payload", "propertyType": "msg",
+           "key": "topic", "joiner": "\\n", "joinerType": "str", "accumulate": false,
+           "timeout": "", "count": "", "reduceRight": right, "reduceExp": exp,
+           "reduceInit": init, "reduceInitType": init_type, "reduceFixup": fixup})
+}
+
+/// La parte `index` de una secuencia `id` de `count` partes.
+fn part(payload: impl Into<Variant>, id: &str, index: u32, count: u32) -> Msg {
+    with(
+        payload,
+        json!({"topic": format!("t{index}"),
+               "parts": {"id": id, "index": index, "count": count, "type": "array", "len": 1}}),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_sum_of_a_split_array() {
+    let mut flow = round_trip_flow(json!({}));
+    let join = flow
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["id"] == "jn")
+        .unwrap();
+    for (k, v) in reduce("$A + payload", "0", "num", "", false)
+        .as_object()
+        .unwrap()
+    {
+        join[k] = v.clone();
+    }
+    let (rt, mut rx) = deploy(flow);
+    send(&rt, "sp", Msg::with_payload(variant!([1, 2, 3, 4.5]))).await;
+    let msg = out(&mut rx).await;
+    assert_eq!(msg.get("payload"), Some(&variant!(10.5)));
+    // Sale el último mensaje de la secuencia, con su `msg.parts`.
+    assert_eq!(msg.get("parts.index"), Some(&variant!(3)));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_concatenation_in_order_and_reversed() {
+    for (right, expected) in [(false, "abc"), (true, "cba")] {
+        let (rt, mut rx) = deploy(join_flow(reduce("$A & payload", "", "str", "", right)));
+        // Las partes llegan desordenadas: se recorren por `msg.parts.index`.
+        send(&rt, "jn", part("b", "g", 1, 3)).await;
+        send(&rt, "jn", part("c", "g", 2, 3)).await;
+        send(&rt, "jn", part("a", "g", 0, 3)).await;
+        let msg = out(&mut rx).await;
+        assert_eq!(msg.get("payload"), Some(&variant!(expected)));
+        // El mensaje que sale es el último del recorrido.
+        let last = if right { "t0" } else { "t2" };
+        assert_eq!(msg.get("topic"), Some(&variant!(last)));
+        assert_quiet(&mut rx).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_index_and_count_variables() {
+    let (rt, mut rx) = deploy(join_flow(reduce(
+        "$append($A, [[$I, $N, topic]])",
+        "[]",
+        "json",
+        "",
+        true,
+    )));
+    for i in 0..3 {
+        send(&rt, "jn", part(i, "g", i, 3)).await;
+    }
+    assert_eq!(
+        out(&mut rx).await.get("payload"),
+        Some(&variant!([[2, 3, "t2"], [1, 3, "t1"], [0, 3, "t0"]]))
+    );
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_fixup_divides_by_count() {
+    let (rt, mut rx) = deploy(join_flow(reduce(
+        "$A + payload",
+        "0",
+        "num",
+        "$A / $N",
+        false,
+    )));
+    for (i, value) in [3, 5, 10, 2].into_iter().enumerate() {
+        send(&rt, "jn", part(value, "media", i as u32, 4)).await;
+    }
+    assert_eq!(out(&mut rx).await.get("payload"), Some(&variant!(5)));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_keeps_sequences_apart_and_passes_messages_without_parts() {
+    let (rt, mut rx) = deploy(join_flow(reduce("$A + payload", "0", "num", "", false)));
+    send(&rt, "jn", part(1, "a", 0, 2)).await;
+    send(&rt, "jn", part(10, "b", 0, 2)).await;
+    send(&rt, "jn", Msg::with_payload("suelto")).await;
+    assert_eq!(out(&mut rx).await.get("payload"), Some(&variant!("suelto")));
+    send(&rt, "jn", part(20, "b", 1, 2)).await;
+    assert_eq!(out(&mut rx).await.get("payload"), Some(&variant!(30)));
+    send(&rt, "jn", part(2, "a", 1, 2)).await;
+    assert_eq!(out(&mut rx).await.get("payload"), Some(&variant!(3)));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_reads_flow_and_global_context() {
+    let flow = join_flow(reduce(
+        "$A + payload * $globalContext(\"factor\")",
+        "base",
+        "flow",
+        "",
+        false,
+    ));
+    let (rt, mut rx) = deploy(flow);
+    rt.flow_context("tab").set("base", 100).unwrap();
+    rt.global_context().set("factor", 2).unwrap();
+    send(&rt, "jn", part(1, "g", 0, 2)).await;
+    send(&rt, "jn", part(4, "g", 1, 2)).await;
+    assert_eq!(out(&mut rx).await.get("payload"), Some(&variant!(110)));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_jsonata_initial_value_and_undefined_result() {
+    // Un valor inicial JSONata; una expresión que no da nada deja el
+    // mensaje sin `payload` (es `undefined` en Node-RED).
+    let (rt, mut rx) = deploy(join_flow(reduce(
+        "$A.nada",
+        "{\"x\": 1}",
+        "jsonata",
+        "",
+        false,
+    )));
+    send(&rt, "jn", part(1, "g", 0, 1)).await;
+    let msg = out(&mut rx).await;
+    assert_eq!(msg.get("payload"), None);
+    assert_eq!(msg.get("topic"), Some(&variant!("t0")));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduce_evaluation_error_goes_to_catch() {
+    let (rt, mut rx) = deploy(join_flow(reduce("$A + payload", "0", "num", "", false)));
+    send(&rt, "jn", part(1, "g", 0, 2)).await;
+    send(&rt, "jn", part("texto", "g", 1, 2)).await;
+    let (sink, msg) = next(&mut rx).await;
+    assert_eq!(sink, "errores");
+    assert_eq!(msg.get("error.source.id"), Some(&variant!("jn")));
+    let text = msg
+        .get("error.message")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("JSONata"), "{text}");
+    // La secuencia se descarta: otra con el mismo id empieza de cero.
+    send(&rt, "jn", part(5, "g", 0, 1)).await;
+    assert_eq!(out(&mut rx).await.get("payload"), Some(&variant!(5)));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test]
+async fn reduce_invalid_expressions_fail_to_deploy() {
+    for (config, expected) in [
+        (
+            reduce("$A +", "0", "num", "", false),
+            "expresión de reducción",
+        ),
+        (reduce("", "0", "num", "", false), "expresión de reducción"),
+        (
+            reduce("$A + payload", "0", "num", "$A /", false),
+            "ajuste final",
+        ),
+        (
+            reduce("$A + payload", "[1,", "jsonata", "", false),
+            "valor inicial",
+        ),
+        (
+            reduce("$A + payload", "tres", "num", "", false),
+            "valor inicial",
+        ),
+        (
+            reduce("$A + payload", "0", "cosa", "", false),
+            "valor inicial",
+        ),
+    ] {
+        let err = try_deploy(join_flow(config.clone())).err().unwrap();
+        let text = format!("{err:#}");
+        assert!(text.contains(expected), "{config}: {text}");
+    }
 }
