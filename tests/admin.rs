@@ -112,6 +112,7 @@ async fn start(name: &str, flows: Value, editor: Option<&Path>) -> Server {
         registry,
         stores: ContextStores::default(),
         mount: Some(mount),
+        allowed_hosts: Vec::new(),
     })
     .unwrap();
     admin.start().await.unwrap();
@@ -718,6 +719,7 @@ fn a_folder_without_node_red_is_an_error() {
         registry: ferrored::Registry::with_builtins(),
         stores: ContextStores::default(),
         mount: None,
+        allowed_hosts: Vec::new(),
     })
     .err()
     .expect("debería fallar");
@@ -736,4 +738,74 @@ impl JsonText for reqwest::Response {
     async fn json_text(self) -> Value {
         serde_json::from_str(&self.text().await.unwrap()).unwrap()
     }
+}
+
+/// Una página ajena no puede desplegar con un POST «simple» (CSRF), aunque la
+/// API escuche en 127.0.0.1; el propio editor (mismo origen) sí.
+#[tokio::test]
+async fn cross_site_deploys_are_rejected() {
+    let server = start("csrf", inject_to_sink(), None).await;
+    let flows = json!([{"id": "t9", "type": "tab", "label": "ajeno"}]);
+    let response = server
+        .client
+        .post(server.url("/flows"))
+        .header("content-type", "text/plain")
+        .header("origin", "http://evil.example")
+        .body(flows.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 403);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&server.flows_file).unwrap()).unwrap();
+    assert_eq!(saved, inject_to_sink(), "no debe haber desplegado nada");
+
+    let response = server
+        .client
+        .post(server.url("/inject/i1"))
+        .header("origin", format!("http://{}", server.addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+}
+
+/// Con DNS rebinding, el navegador manda el nombre del atacante en `Host`.
+#[tokio::test]
+async fn unknown_host_names_are_rejected() {
+    let server = start("rebinding", inject_to_sink(), None).await;
+    let response = server
+        .client
+        .get(server.url("/flows"))
+        .header("host", format!("evil.example:{}", server.addr.port()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 403);
+    let response = server
+        .client
+        .get(server.url("/flows"))
+        .header("host", format!("localhost:{}", server.addr.port()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+}
+
+/// El WebSocket `/comms` desde otra web no se abre (los WebSocket no siguen
+/// la política del mismo origen).
+#[tokio::test]
+async fn cross_site_websocket_is_rejected() {
+    let server = start("cswsh", inject_to_sink(), None).await;
+    let mut stream = TcpStream::connect(server.addr).await.unwrap();
+    let request = format!(
+        "GET /comms HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Origin: http://evil.example\r\n\r\n",
+        server.addr
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = timeout(WAIT, stream.read(&mut buf)).await.unwrap().unwrap();
+    let head = String::from_utf8_lossy(&buf[..n]);
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
 }

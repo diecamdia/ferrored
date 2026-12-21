@@ -65,3 +65,61 @@ pub async fn assert_quiet(rx: &mut Arrivals) {
     let extra = timeout(Duration::from_secs(3600), rx.recv()).await;
     assert!(extra.is_err(), "llegó un mensaje inesperado: {extra:?}");
 }
+
+/// Un puente de websockets a TCP delante de un broker MQTT (el rumqttd de los
+/// tests no trae su feature `websocket`): acepta en `ws://127.0.0.1:<puerto>/…` con
+/// el subprotocolo `mqtt`, como un broker con websockets, y pasa los bytes al
+/// broker. Por `seen` avisa de la ruta y los subprotocolos de cada saludo.
+#[cfg(feature = "websocket")]
+pub async fn ws_bridge(broker_port: u16, seen: tokio::sync::mpsc::UnboundedSender<(String, String)>) -> u16 {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let ws = tokio_tungstenite::accept_hdr_async(tcp, |req: &Request, mut res: Response| {
+                    let protocols = req.headers().get("sec-websocket-protocol");
+                    let protocols = protocols.and_then(|p| p.to_str().ok()).unwrap_or_default();
+                    let _ = seen.send((req.uri().path().to_string(), protocols.to_string()));
+                    res.headers_mut().insert("sec-websocket-protocol", HeaderValue::from_static("mqtt"));
+                    Ok(res)
+                })
+                .await;
+                let Ok(ws) = ws else { return };
+                let broker = tokio::net::TcpStream::connect(("127.0.0.1", broker_port)).await.unwrap();
+                let (mut from_broker, mut to_broker) = broker.into_split();
+                let (mut sink, mut stream) = ws.split();
+                let up = async {
+                    while let Some(Ok(message)) = stream.next().await {
+                        if let Message::Binary(data) = message
+                            && to_broker.write_all(&data).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                };
+                let down = async {
+                    let mut buf = vec![0; 64 * 1024];
+                    while let Ok(n) = from_broker.read(&mut buf).await {
+                        if n == 0 || sink.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! {
+                    _ = up => {}
+                    _ = down => {}
+                }
+            });
+        }
+    });
+    port
+}

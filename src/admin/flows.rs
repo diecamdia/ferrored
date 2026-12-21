@@ -126,9 +126,39 @@ pub fn save(path: &Path, flows: &[Value]) -> Result<()> {
     let text = serde_json::to_string_pretty(flows)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    std::fs::write(&tmp, text)
+    write_private(Path::new(&tmp), text.as_bytes(), path, has_credentials(flows))
         .with_context(|| format!("no se pudo escribir {}", Path::new(&tmp).display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("no se pudo guardar {}", path.display()))
+}
+
+/// Algún nodo lleva credenciales (que aquí van en claro).
+fn has_credentials(flows: &[Value]) -> bool {
+    flows.iter().any(|node| node.get("credentials").is_some())
+}
+
+/// Escribe `tmp` con los permisos que ya tuviera `path`; si `path` no existe y
+/// hay credenciales, solo legible por su dueño (0600): las contraseñas van en
+/// claro en el fichero y no deben quedar a la vista de otros usuarios.
+fn write_private(tmp: &Path, data: &[u8], path: &Path, secret: bool) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let _ = std::fs::remove_file(tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let mode = match std::fs::metadata(path) {
+            Ok(meta) => meta.permissions().mode() & 0o777,
+            Err(_) if secret => 0o600,
+            Err(_) => 0o644,
+        };
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = (path, secret);
+    let mut file = options.open(tmp)?;
+    file.write_all(data)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -163,6 +193,21 @@ mod tests {
             json!({"has_user": true, "user": "u", "has_password": true})
         );
         assert_eq!(safe_credentials(&old, "x"), json!({}));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_file_with_credentials_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("ferrored-flows-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flows.json");
+        let _ = std::fs::remove_file(&path);
+        let flows = vec![json!({"id": "b", "type": "mqtt-broker", "credentials": {"password": "p"}})];
+        save(&path, &flows).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
