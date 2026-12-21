@@ -537,6 +537,31 @@ async fn mqtt_over_tls() {
     }
 }
 
+/// MQTT sobre websockets con TLS (`wss://`): TLS delante del puente de
+/// websockets, delante del broker.
+#[cfg(feature = "websocket")]
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_over_secure_websocket() {
+    let server = identity();
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let bridge = common::ws_bridge(start_broker(), seen_tx).await;
+    let port = tls_terminator(acceptor(&server, None), bridge).await;
+    let (rt, mut rx) = deploy(json!([
+        tls_node(json!({"servername": "localhost", "credentials": {"cadata": server.cert}})),
+        broker_node(&format!("wss://127.0.0.1:{port}/mqtt"), 0, json!({})),
+        {"id": "pub", "type": "mqtt out", "broker": "broker", "topic": "seguro/ws", "qos": "1",
+         "retain": "", "wires": []},
+        {"id": "sub", "type": "mqtt in", "broker": "broker", "topic": "seguro/#", "qos": "1",
+         "datatype": "buffer", "wires": [["s"]]},
+        {"id": "s", "type": "sink", "wires": []}
+    ]));
+    let (path, _) = timeout(WAIT, seen.recv()).await.unwrap().unwrap();
+    assert_eq!(path, "/mqtt");
+    let first = publish_until_flowing(&rt, &mut rx, Msg::with_payload(Variant::bytes(vec![0u8, 255]))).await;
+    assert_eq!(first.get("topic"), Some(&variant!("seguro/ws")));
+    assert_eq!(first.get("payload"), Some(&Variant::bytes(vec![0u8, 255])));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mqtt_untrusted_broker_does_not_connect() {
     let server = identity();

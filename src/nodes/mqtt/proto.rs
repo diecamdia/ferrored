@@ -432,11 +432,38 @@ fn qos4(qos: QoS5) -> QoS {
     }
 }
 
+/// La dirección que se da a rumqttc: sobre websockets, la URL entera.
+fn broker_addr(s: &BrokerSettings) -> &str {
+    s.ws.as_deref().unwrap_or(&s.host)
+}
+
+/// El transporte si no es TCP sin cifrar: TLS, websockets o websockets con TLS.
+fn transport(s: &BrokerSettings) -> Option<rumqttc::Transport> {
+    #[cfg(feature = "websocket")]
+    if s.ws.is_some() {
+        #[cfg(feature = "tls")]
+        if let Some(tls) = &s.tls {
+            return Some(rumqttc::Transport::wss_with_config(
+                rumqttc::TlsConfiguration::Rustls(tls.clone()),
+            ));
+        }
+        return Some(rumqttc::Transport::Ws);
+    }
+    #[cfg(feature = "tls")]
+    if let Some(tls) = &s.tls {
+        return Some(rumqttc::Transport::tls_with_config(
+            rumqttc::TlsConfiguration::Rustls(tls.clone()),
+        ));
+    }
+    let _ = s;
+    None
+}
+
 /// Crea el cliente y el bucle de eventos para un broker (no conecta hasta
 /// que se empieza a sondear el bucle).
 pub(super) fn connect(s: &BrokerSettings) -> (Client, Events) {
     if !s.v5 {
-        let mut options = rumqttc::MqttOptions::new(&s.client_id, &s.host, s.port);
+        let mut options = rumqttc::MqttOptions::new(&s.client_id, broker_addr(s), s.port);
         options
             .set_keep_alive(Duration::from_secs(s.keepalive))
             .set_clean_session(s.clean_session)
@@ -453,17 +480,14 @@ pub(super) fn connect(s: &BrokerSettings) -> (Client, Events) {
                 will.retain,
             ));
         }
-        #[cfg(feature = "tls")]
-        if let Some(tls) = &s.tls {
-            options.set_transport(rumqttc::Transport::tls_with_config(
-                rumqttc::TlsConfiguration::Rustls(tls.clone()),
-            ));
+        if let Some(transport) = transport(s) {
+            options.set_transport(transport);
         }
         let (client, eventloop) = rumqttc::AsyncClient::new(options, REQUEST_CAPACITY);
         return (Client::V4(client), Events::V4(Box::new(eventloop)));
     }
 
-    let mut options = rumqttc::v5::MqttOptions::new(&s.client_id, &s.host, s.port);
+    let mut options = rumqttc::v5::MqttOptions::new(&s.client_id, broker_addr(s), s.port);
     options
         .set_keep_alive(Duration::from_secs(s.keepalive.max(MIN_KEEPALIVE_V5)))
         .set_clean_start(s.clean_session)
@@ -493,11 +517,8 @@ pub(super) fn connect(s: &BrokerSettings) -> (Client, Events) {
             Some(will.props.to_will()),
         ));
     }
-    #[cfg(feature = "tls")]
-    if let Some(tls) = &s.tls {
-        options.set_transport(rumqttc::Transport::tls_with_config(
-            rumqttc::TlsConfiguration::Rustls(tls.clone()),
-        ));
+    if let Some(transport) = transport(s) {
+        options.set_transport(transport);
     }
     let (client, eventloop) = rumqttc::v5::AsyncClient::new(options, REQUEST_CAPACITY);
     let aliases = Arc::new(Mutex::new(Aliases::default()));
