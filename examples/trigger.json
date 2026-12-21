@@ -1,0 +1,176 @@
+[
+    {
+        "id": "f1a0c0de00000011",
+        "type": "tab",
+        "label": "trigger",
+        "disabled": false,
+        "info": "Arriba, una luz que se enciende con cada movimiento y se apaga 2 s después del último (cada movimiento nuevo alarga la espera). Abajo, un latido cada segundo hasta que llega «parar»."
+    },
+    {
+        "id": "e1b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000011",
+        "name": "movimiento cada 4 s",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "4",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "pasillo",
+        "payload": "movimiento",
+        "payloadType": "str",
+        "x": 140,
+        "y": 60,
+        "wires": [
+            [
+                "e1b2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000002",
+        "type": "trigger",
+        "z": "f1a0c0de00000011",
+        "name": "luz",
+        "op1": "encendida",
+        "op2": "apagada",
+        "op1type": "str",
+        "op2type": "str",
+        "duration": "2",
+        "extend": true,
+        "overrideDelay": false,
+        "units": "s",
+        "reset": "",
+        "bytopic": "all",
+        "topic": "topic",
+        "outputs": 1,
+        "x": 380,
+        "y": 60,
+        "wires": [
+            [
+                "e1b2c3d400000003"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000003",
+        "type": "debug",
+        "z": "f1a0c0de00000011",
+        "name": "luz",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 580,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "e1b2c3d400000004",
+        "type": "inject",
+        "z": "f1a0c0de00000011",
+        "name": "empezar",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "latido",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 160,
+        "wires": [
+            [
+                "e1b2c3d400000006"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000005",
+        "type": "inject",
+        "z": "f1a0c0de00000011",
+        "name": "parar a los 5 s",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "5",
+        "topic": "latido",
+        "payload": "parar",
+        "payloadType": "str",
+        "x": 140,
+        "y": 220,
+        "wires": [
+            [
+                "e1b2c3d400000006"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000006",
+        "type": "trigger",
+        "z": "f1a0c0de00000011",
+        "name": "latido cada 1 s",
+        "op1": "",
+        "op2": "0",
+        "op1type": "date",
+        "op2type": "str",
+        "duration": "-1",
+        "extend": false,
+        "overrideDelay": false,
+        "units": "s",
+        "reset": "parar",
+        "bytopic": "all",
+        "topic": "topic",
+        "outputs": 1,
+        "x": 380,
+        "y": 190,
+        "wires": [
+            [
+                "e1b2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000007",
+        "type": "debug",
+        "z": "f1a0c0de00000011",
+        "name": "latido",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 580,
+        "y": 190,
+        "wires": []
+    }
+]

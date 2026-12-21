@@ -1,0 +1,129 @@
+[
+    {
+        "id": "f1a0c0de00000012",
+        "type": "tab",
+        "label": "filter (rbe)",
+        "disabled": false,
+        "info": "Lecturas de temperatura: arriba solo pasan las que cambian; abajo, las que se alejan al menos 1 grado de la última que pasó."
+    },
+    {
+        "id": "f1b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000012",
+        "name": "cada 1 s",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "salón",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 120,
+        "wires": [
+            [
+                "f1b2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "f1b2c3d400000002",
+        "type": "function",
+        "z": "f1a0c0de00000012",
+        "name": "lectura",
+        "func": "// Lecturas de un termómetro, una por segundo.\nconst lecturas = [20, 20, 20.4, 21, 21, 23.5, 23.5, 22];\nconst n = context.get(\"n\") || 0;\ncontext.set(\"n\", n + 1);\nmsg.payload = lecturas[n % lecturas.length];\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 320,
+        "y": 120,
+        "wires": [
+            [
+                "f1b2c3d400000003",
+                "f1b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "f1b2c3d400000003",
+        "type": "rbe",
+        "z": "f1a0c0de00000012",
+        "name": "si cambia",
+        "func": "rbe",
+        "gap": "",
+        "start": "",
+        "inout": "out",
+        "septopics": true,
+        "property": "payload",
+        "topi": "topic",
+        "x": 510,
+        "y": 80,
+        "wires": [
+            [
+                "f1b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "f1b2c3d400000004",
+        "type": "rbe",
+        "z": "f1a0c0de00000012",
+        "name": "si cambia 1 grado o más",
+        "func": "deadbandEq",
+        "gap": "1",
+        "start": "",
+        "inout": "out",
+        "septopics": true,
+        "property": "payload",
+        "topi": "topic",
+        "x": 540,
+        "y": 160,
+        "wires": [
+            [
+                "f1b2c3d400000006"
+            ]
+        ]
+    },
+    {
+        "id": "f1b2c3d400000005",
+        "type": "debug",
+        "z": "f1a0c0de00000012",
+        "name": "cambios",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 760,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "f1b2c3d400000006",
+        "type": "debug",
+        "z": "f1a0c0de00000012",
+        "name": "cambios de 1 grado",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 780,
+        "y": 160,
+        "wires": []
+    }
+]
