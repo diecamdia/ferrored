@@ -1,5 +1,6 @@
 //! El nodo de configuración `tls-config` de Node-RED, que usan los nodos MQTT
-//! y TCP para cifrar sus conexiones: certificado y clave propios, CA,
+//! y TCP (y `http request`, con la feature `https`) para cifrar sus
+//! conexiones: certificado y clave propios, CA,
 //! nombre del servidor, verificación del certificado del servidor y ALPN.
 //!
 //! Como en Node-RED, los certificados se leen de ficheros (`cert`, `key` y
