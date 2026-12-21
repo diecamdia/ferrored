@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Arrivals, deploy};
@@ -14,13 +15,17 @@ use ferrored::{Msg, Runtime, Variant, variant};
 use opcua::crypto::SecurityPolicy;
 use opcua::nodes::AccessLevel;
 use opcua::nodes::BaseEventType;
-use opcua::server::address_space::{MethodBuilder, Variable};
+use opcua::server::address_space::{
+    DataTypeBuilder, MethodBuilder, ObjectBuilder, ReferenceDirection, Variable, VariableBuilder,
+};
 use opcua::server::diagnostics::NamespaceMetadata;
 use opcua::server::node_manager::memory::{SimpleNodeManager, simple_node_manager};
 use opcua::server::{ServerBuilder, ServerHandle};
 use opcua::types::{
-    ByteString, DataTypeId, DataValue, MessageSecurityMode, NodeId, ObjectId, ObjectTypeId,
-    StatusCode, UAString, Variant as Ua,
+    ByteString, ByteStringBody, DataTypeDefinition, DataTypeId, DataValue, ExtensionObject,
+    LocalizedText, MessageSecurityMode, NodeId, ObjectId, ObjectTypeId, ReferenceTypeId,
+    StatusCode, StructureDefinition, StructureField, StructureType, UAString,
+    Variant as Ua,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -37,6 +42,46 @@ struct Server {
     handle: ServerHandle,
     url: String,
     ns: u16,
+    /// El contenido del fichero `ns=2;s=fichero`.
+    file: Arc<Mutex<Vec<u8>>>,
+    /// Los reconocimientos de `ns=2;s=alarma`: EventId y comentario.
+    acks: Arc<Mutex<Vec<Ack>>>,
+}
+
+/// Un reconocimiento de alarma: EventId y comentario.
+type Ack = (Vec<u8>, String);
+
+/// Un `Punto` codificado en binario: X e Y (Double) y Nombre (String).
+fn punto(x: f64, y: f64, nombre: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend(x.to_le_bytes());
+    bytes.extend(y.to_le_bytes());
+    bytes.extend((nombre.len() as i32).to_le_bytes());
+    bytes.extend(nombre.as_bytes());
+    bytes
+}
+
+/// Un método del espacio de pruebas con esos argumentos de entrada y salida.
+fn add_method(
+    space: &mut opcua::server::address_space::AddressSpace,
+    ns: u16,
+    id: &str,
+    name: &str,
+    parent: &NodeId,
+    inputs: &[(&str, DataTypeId)],
+    outputs: &[(&str, DataTypeId)],
+) {
+    let args = |list: &[(&str, DataTypeId)]| -> Vec<opcua::types::Argument> {
+        list.iter().map(|(n, t)| (*n, *t).into()).collect()
+    };
+    let mut builder = MethodBuilder::new(&NodeId::new(ns, id), name, name).component_of(parent.clone());
+    if !inputs.is_empty() {
+        builder = builder.input_args(space, &NodeId::new(ns, format!("{id}-entrada")), &args(inputs));
+    }
+    if !outputs.is_empty() {
+        builder = builder.output_args(space, &NodeId::new(ns, format!("{id}-salida")), &args(outputs));
+    }
+    builder.executable(true).user_executable(true).insert(space);
 }
 
 impl Drop for Server {
@@ -138,6 +183,105 @@ async fn start_server() -> Server {
             .executable(true)
             .user_executable(true)
             .insert(&mut *space);
+
+        // Lo demás, en otra carpeta: la de Planta la explora un test.
+        let folder = NodeId::new(ns, "extras");
+        space.add_folder(&folder, "Extras", "Extras", &NodeId::objects_folder_id());
+
+        // Una estructura propia, Punto, y una variable de ese tipo.
+        let punto_type = NodeId::new(ns, "Punto");
+        let encoding = NodeId::new(ns, "Punto-binario");
+        ObjectBuilder::new(&encoding, "Default Binary", "Default Binary")
+            .has_type_definition(ObjectTypeId::DataTypeEncodingType)
+            .insert(&mut *space);
+        let field = |name: &str, data_type: DataTypeId, value_rank: i32| StructureField {
+            name: name.into(),
+            data_type: data_type.into(),
+            value_rank,
+            ..Default::default()
+        };
+        DataTypeBuilder::new(&punto_type, "Punto", "Punto")
+            .subtype_of(DataTypeId::Structure)
+            .reference(&encoding, ReferenceTypeId::HasEncoding, ReferenceDirection::Forward)
+            .data_type_definition(DataTypeDefinition::Structure(StructureDefinition {
+                default_encoding_id: encoding.clone(),
+                base_data_type: DataTypeId::Structure.into(),
+                structure_type: StructureType::Structure,
+                fields: Some(vec![
+                    field("X", DataTypeId::Double, -1),
+                    field("Y", DataTypeId::Double, -1),
+                    field("Nombre", DataTypeId::String, -1),
+                ]),
+            }))
+            .insert(&mut *space);
+        let value = ExtensionObject::from_message(ByteStringBody::new(
+            ByteString::from(punto(1.5, -2.0, "origen")),
+            encoding.clone(),
+        ));
+        VariableBuilder::new(&NodeId::new(ns, "punto"), "punto", "Punto")
+            .data_type(punto_type)
+            .value(value)
+            .writable()
+            .user_access_level(AccessLevel::CURRENT_READ | AccessLevel::CURRENT_WRITE)
+            .component_of(folder.clone())
+            .insert(&mut *space);
+
+        add_method(
+            &mut space,
+            ns,
+            "equis",
+            "Equis",
+            &NodeId::objects_folder_id(),
+            &[("p", DataTypeId::Structure)],
+            &[("x", DataTypeId::Double)],
+        );
+
+        // Un fichero (FileType) con sus métodos.
+        let file = NodeId::new(ns, "fichero");
+        ObjectBuilder::new(&file, "fichero", "Fichero")
+            .has_type_definition(ObjectTypeId::FileType)
+            .organized_by(folder.clone())
+            .insert(&mut *space);
+        use DataTypeId::{Byte, ByteString as Bytes, Int32, UInt32};
+        add_method(&mut space, ns, "abrir", "Open", &file, &[("Mode", Byte)], &[("FileHandle", UInt32)]);
+        add_method(&mut space, ns, "cerrar", "Close", &file, &[("FileHandle", UInt32)], &[]);
+        add_method(&mut space, ns, "leer", "Read", &file, &[("FileHandle", UInt32), ("Length", Int32)], &[("Data", Bytes)]);
+        add_method(&mut space, ns, "escribir", "Write", &file, &[("FileHandle", UInt32), ("Data", Bytes)], &[]);
+
+        // Una alarma con su método Acknowledge, su estado y su EventId.
+        let alarm = NodeId::new(ns, "alarma");
+        ObjectBuilder::new(&alarm, "alarma", "Alarma")
+            .organized_by(folder.clone())
+            .insert(&mut *space);
+        add_method(
+            &mut space,
+            ns,
+            "reconocer",
+            "Acknowledge",
+            &alarm,
+            &[("EventId", Bytes), ("Comment", DataTypeId::LocalizedText)],
+            &[],
+        );
+        let acked = NodeId::new(ns, "alarma-reconocida");
+        ObjectBuilder::new(&acked, "AckedState", "AckedState")
+            .component_of(alarm.clone())
+            .insert(&mut *space);
+        let mut vars = vec![
+            Variable::new(&NodeId::new(ns, "alarma-reconocida-id"), "Id", "Id", false),
+            Variable::new(
+                &NodeId::new(ns, "alarma-evento"),
+                "EventId",
+                "EventId",
+                ByteString::from(vec![0xbe_u8, 0xef]),
+            ),
+        ];
+        for v in &mut vars {
+            v.set_access_level(AccessLevel::CURRENT_READ | AccessLevel::CURRENT_WRITE);
+            v.set_user_access_level(AccessLevel::CURRENT_READ | AccessLevel::CURRENT_WRITE);
+        }
+        let [id_var, event_var] = <[Variable; 2]>::try_from(vars).ok().unwrap();
+        space.add_variables(vec![id_var], &acked);
+        space.add_variables(vec![event_var], &alarm);
     }
     manager
         .inner()
@@ -145,8 +289,99 @@ async fn start_server() -> Server {
             [Ua::Double(x)] => Ok(vec![Ua::Double(x * 2.0)]),
             _ => Err(StatusCode::BadInvalidArgument),
         });
+    // La X de un Punto, que llega en bruto: el servidor no conoce el tipo.
+    manager
+        .inner()
+        .add_method_callback(NodeId::new(ns, "equis"), |args| match args {
+            [Ua::ExtensionObject(obj)] => {
+                let raw = obj
+                    .inner_as::<ByteStringBody>()
+                    .and_then(|b| b.raw_body().value.clone())
+                    .ok_or(StatusCode::BadInvalidArgument)?;
+                let x = raw.get(..8).ok_or(StatusCode::BadInvalidArgument)?;
+                Ok(vec![Ua::Double(f64::from_le_bytes(x.try_into().unwrap()))])
+            }
+            _ => Err(StatusCode::BadInvalidArgument),
+        });
+
+    // El fichero: un solo descriptor, el 1, con su posición.
+    let file = Arc::new(Mutex::new(b"hola desde OPC UA".to_vec()));
+    let position = Arc::new(Mutex::new(0_usize));
+    let (f, p) = (file.clone(), position.clone());
+    manager
+        .inner()
+        .add_method_callback(NodeId::new(ns, "abrir"), move |args| match args {
+            [Ua::Byte(mode)] => {
+                if mode & 4 != 0 {
+                    f.lock().unwrap().clear();
+                }
+                *p.lock().unwrap() = 0;
+                Ok(vec![Ua::UInt32(1)])
+            }
+            _ => Err(StatusCode::BadInvalidArgument),
+        });
+    manager
+        .inner()
+        .add_method_callback(NodeId::new(ns, "cerrar"), |args| match args {
+            [Ua::UInt32(1)] => Ok(vec![]),
+            _ => Err(StatusCode::BadInvalidArgument),
+        });
+    let (f, p) = (file.clone(), position.clone());
+    manager
+        .inner()
+        .add_method_callback(NodeId::new(ns, "leer"), move |args| match args {
+            // Bloques de 5 bytes como mucho, para que haya que leer varias veces.
+            [Ua::UInt32(1), Ua::Int32(length)] => {
+                let content = f.lock().unwrap();
+                let mut pos = p.lock().unwrap();
+                let end = content.len().min(*pos + (*length as usize).min(5));
+                let chunk = content[*pos..end].to_vec();
+                *pos = end;
+                Ok(vec![Ua::ByteString(ByteString::from(chunk))])
+            }
+            _ => Err(StatusCode::BadInvalidArgument),
+        });
+    let (f, p) = (file.clone(), position.clone());
+    manager
+        .inner()
+        .add_method_callback(NodeId::new(ns, "escribir"), move |args| match args {
+            [Ua::UInt32(1), Ua::ByteString(data)] => {
+                let data = data.value.clone().unwrap_or_default();
+                let mut content = f.lock().unwrap();
+                let mut pos = p.lock().unwrap();
+                let end = *pos + data.len();
+                if content.len() < end {
+                    content.resize(end, 0);
+                }
+                content[*pos..end].copy_from_slice(&data);
+                *pos = end;
+                Ok(vec![])
+            }
+            _ => Err(StatusCode::BadInvalidArgument),
+        });
+    let acks = Arc::new(Mutex::new(Vec::new()));
+    let a = acks.clone();
+    manager
+        .inner()
+        .add_method_callback(NodeId::new(ns, "reconocer"), move |args| match args {
+            [Ua::ByteString(id), Ua::LocalizedText(comment)] => {
+                let comment: &LocalizedText = comment;
+                a.lock().unwrap().push((
+                    id.value.clone().unwrap_or_default(),
+                    comment.text.as_ref().to_string(),
+                ));
+                Ok(vec![])
+            }
+            _ => Err(StatusCode::BadInvalidArgument),
+        });
     tokio::spawn(server.run_with(listener));
-    Server { handle, url, ns }
+    Server {
+        handle,
+        url,
+        ns,
+        file,
+        acks,
+    }
 }
 
 impl Server {
@@ -519,13 +754,12 @@ fn rejects_bad_configuration_at_deploy() {
     let flow = |client: Value| json!([{"id": "ep", "type": "OpcUa-Endpoint", "endpoint": "opc.tcp://localhost:4840"}, client]);
     for client in [
         json!({"id": "c", "type": "OpcUa-Client", "endpoint": "falta", "action": "read"}),
-        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "action": "acknowledge"}),
-        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "action": "readfile"}),
+        json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "action": "volar"}),
         json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "deadbandtype": "x"}),
         json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "certificate": "l"}),
         json!({"id": "c", "type": "OpcUa-Client", "endpoint": "ep", "certificate": "x"}),
         json!({"id": "c", "type": "OpcUa-Item", "item": "esto no es un nodeid"}),
-        json!({"id": "c", "type": "OpcUa-Item", "item": "ns=1;i=5", "datatype": "Extension Object"}),
+        json!({"id": "c", "type": "OpcUa-Item", "item": "ns=1;i=5", "datatype": "Cosa"}),
     ] {
         let err = common::try_deploy(flow(client.clone())).err();
         assert!(err.is_some(), "debería fallar: {client}");
@@ -750,12 +984,19 @@ async fn calls_methods() {
     let error = next_at(&mut rx, "errores").await;
     assert!(error_text(&error).contains("devolvió"), "{error}");
 
-    // Y un tipo de argumento que no se sabe construir, también.
+    // Una estructura como argumento, con el NodeId de su tipo en typeid.
+    let mut msg = call(variant!([{"dataType": "ExtensionObject", "typeid": server.node("Punto"),
+        "value": {"x": 4.25, "nombre": "p"}}]));
+    msg.set("methodId", server.node("equis")).unwrap();
+    let msg = ask(&rt, &mut rx, msg).await;
+    assert_eq!(msg.get("payload"), Some(&variant!(4.25)));
+
+    // Una estructura sin el NodeId de su tipo no se sabe construir.
     rt.send("cliente", call(variant!([{"dataType": "ExtensionObject", "value": {}}])))
         .await
         .unwrap();
     let error = next_at(&mut rx, "errores").await;
-    assert!(error_text(&error).contains("no están soportados"), "{error}");
+    assert!(error_text(&error).contains("typeid"), "{error}");
 
     rt.shutdown().await;
 }
@@ -937,6 +1178,213 @@ async fn registers_nodes_and_reads_history() {
     rt.send("cliente", msg).await.unwrap();
     let error = next_at(&mut rx, "errores").await;
     assert!(error_text(&error).contains("aggregate"), "{error}");
+
+    rt.shutdown().await;
+}
+
+/// Espera a que el estado del cliente tenga ese texto.
+async fn wait_status(rx: &mut Arrivals, text: &str) {
+    loop {
+        let status = next_at(rx, "estados").await;
+        if status.get("status").and_then(|s| s.get("text")) == Some(&variant!(text)) {
+            return;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_and_writes_structures() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
+    let punto = server.node("punto");
+
+    // Con la definición del tipo que da el servidor, la estructura llega
+    // como objeto, con los nombres de campo como node-opcua.
+    let msg = ask(&rt, &mut rx, topic(&punto)).await;
+    assert_eq!(
+        msg.get("payload"),
+        Some(&variant!({"x": 1.5, "y": -2.0, "nombre": "origen"}))
+    );
+
+    // También las estándar, como el estado del servidor (Server.ServerStatus).
+    let msg = ask(&rt, &mut rx, topic("i=2256")).await;
+    let status = msg.get("payload").unwrap();
+    assert_eq!(status.get("state"), Some(&variant!(0)), "{status}");
+    assert!(
+        status
+            .get("buildInfo")
+            .is_some_and(|b| b.get("productUri").is_some()),
+        "{status}"
+    );
+
+    // Se escribe desde un objeto; lo que falta toma el valor por defecto.
+    let mut write = with(&punto, &[("payload", variant!({"x": 3, "Nombre": "nuevo"}))]);
+    write.set("action", "write").unwrap();
+    let msg = ask(&rt, &mut rx, write).await;
+    assert_eq!(
+        msg.get("payload"),
+        Some(&variant!({"value": 0, "name": "Good"}))
+    );
+    let msg = ask(&rt, &mut rx, topic(&punto)).await;
+    assert_eq!(
+        msg.get("payload"),
+        Some(&variant!({"x": 3.0, "y": 0.0, "nombre": "nuevo"}))
+    );
+
+    // Con el tipo en el topic, como node-red-contrib-opcua.
+    let typed = format!(
+        "{punto};datatype=ExtensionObject;typeId={}",
+        server.node("Punto")
+    );
+    let mut write = with(&typed, &[("payload", variant!({"y": 7, "nombre": "z"}))]);
+    write.set("action", "write").unwrap();
+    ask(&rt, &mut rx, write).await;
+    let msg = ask(&rt, &mut rx, topic(&punto)).await;
+    assert_eq!(
+        msg.get("payload"),
+        Some(&variant!({"x": 0.0, "y": 7.0, "nombre": "z"}))
+    );
+
+    // Un campo que no vale para su tipo es un error.
+    let mut write = with(&punto, &[("payload", variant!({"x": "mucho"}))]);
+    write.set("action", "write").unwrap();
+    rt.send("cliente", write).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("campo X"), "{error}");
+
+    // `build` da una estructura con los valores por defecto, en un mensaje
+    // nuevo con solo el topic.
+    let mut build = with(&server.node("Punto"), &[("extra", variant!(1))]);
+    build.set("action", "build").unwrap();
+    let msg = ask(&rt, &mut rx, build).await;
+    assert_eq!(
+        msg.get("payload"),
+        Some(&variant!({"x": 0.0, "y": 0.0, "nombre": null}))
+    );
+    assert_eq!(msg.get("topic"), Some(&variant!(server.node("Punto"))));
+    assert_eq!(msg.get("extra"), None);
+
+    // De algo que no es un tipo de datos no se puede construir nada.
+    let mut build = topic(&server.node("temperatura"));
+    build.set("action", "build").unwrap();
+    rt.send("cliente", build).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("definición"), "{error}");
+
+    // Y en las suscripciones.
+    let mut subscribe = topic(&punto);
+    subscribe.set("action", "subscribe").unwrap();
+    rt.send("cliente", subscribe).await.unwrap();
+    let changed = loop {
+        let msg = next_at(&mut rx, "datos").await;
+        if msg.get("topic") == Some(&variant!(punto)) {
+            break msg;
+        }
+    };
+    assert_eq!(
+        changed.get("payload"),
+        Some(&variant!({"x": 0.0, "y": 7.0, "nombre": "z"}))
+    );
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_and_writes_files() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "readfile", json!({}))).await;
+    let fichero = server.node("fichero");
+
+    // El servidor da el fichero en bloques de 5 bytes: hay que leer varias veces.
+    let msg = ask(&rt, &mut rx, with(&fichero, &[("extra", variant!(1))])).await;
+    assert_eq!(
+        msg.get("payload"),
+        Some(&Variant::bytes(b"hola desde OPC UA".to_vec()))
+    );
+    assert_eq!(msg.get("extra"), Some(&variant!(1)));
+
+    // Como node-red-contrib-opcua, se escribe desde el principio sin borrar
+    // lo que hubiera, y no sale ningún mensaje.
+    let mut write = with(&fichero, &[("payload", variant!("ADIÓS"))]);
+    write.set("action", "writefile").unwrap();
+    rt.send("cliente", write).await.unwrap();
+    wait_status(&mut rx, "File written").await;
+    assert_eq!(
+        *server.file.lock().unwrap(),
+        "ADIÓSesde OPC UA".as_bytes().to_vec()
+    );
+
+    // O el contenido de un fichero local.
+    let local = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("opcua-writefile.txt");
+    std::fs::write(&local, b"0123456789-0123456789").unwrap();
+    let mut write = with(
+        &fichero,
+        &[("fileName", variant!(local.to_str().unwrap()))],
+    );
+    write.set("action", "writefile").unwrap();
+    rt.send("cliente", write).await.unwrap();
+    wait_status(&mut rx, "File written").await;
+    let msg = ask(&rt, &mut rx, topic(&fichero)).await;
+    assert_eq!(
+        msg.get("payload"),
+        Some(&Variant::bytes(b"0123456789-0123456789".to_vec()))
+    );
+
+    // Sin nada que escribir, error.
+    let mut write = topic(&fichero);
+    write.set("action", "writefile").unwrap();
+    rt.send("cliente", write).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("nada que escribir"), "{error}");
+
+    // Y un nodo que no es un fichero, también.
+    rt.send("cliente", topic(&server.node("temperatura")))
+        .await
+        .unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("abrir el fichero"), "{error}");
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acknowledges_alarms() {
+    let server = start_server().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "acknowledge", json!({}))).await;
+    let alarma = server.node("alarma");
+
+    // Con el EventId en hexadecimal, como lo da la acción `events`.
+    let ack = with(
+        &alarma,
+        &[("eventId", variant!("CAFE")), ("comment", variant!("visto"))],
+    );
+    rt.send("cliente", ack).await.unwrap();
+    wait_status(&mut rx, &format!("Event: {alarma} acknowledged")).await;
+    assert_eq!(
+        server.acks.lock().unwrap().last(),
+        Some(&(vec![0xca, 0xfe], "visto".to_string()))
+    );
+
+    // O leyéndolo de la variable de msg.conditionId.
+    let ack = with(&alarma, &[("conditionId", variant!(server.node("alarma-evento")))]);
+    rt.send("cliente", ack).await.unwrap();
+    wait_status(&mut rx, &format!("Event: {alarma} acknowledged")).await;
+    assert_eq!(
+        server.acks.lock().unwrap().last(),
+        Some(&(vec![0xbe, 0xef], String::new()))
+    );
+
+    // Sin EventId no se puede.
+    rt.send("cliente", topic(&alarma)).await.unwrap();
+    let error = next_at(&mut rx, "errores").await;
+    assert!(error_text(&error).contains("EventId"), "{error}");
+
+    // Si ya está reconocida, no se llama al método.
+    server.set("alarma-reconocida-id", true);
+    let ack = with(&alarma, &[("eventId", Variant::bytes(vec![1, 2]))]);
+    rt.send("cliente", ack).await.unwrap();
+    wait_status(&mut rx, &format!("Event: {alarma} already acknowledged")).await;
+    assert_eq!(server.acks.lock().unwrap().len(), 2);
 
     rt.shutdown().await;
 }

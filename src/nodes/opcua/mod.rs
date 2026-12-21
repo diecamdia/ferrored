@@ -5,11 +5,14 @@
 //! El protocolo lo pone [async-opcua](https://github.com/freeopcua/async-opcua),
 //! una implementación de OPC UA en Rust puro sobre tokio.
 
+mod alarms;
 mod client;
 mod convert;
 mod endpoint;
+mod files;
 mod item;
 mod services;
+mod structures;
 
 use crate::runtime::Registry;
 

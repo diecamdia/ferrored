@@ -3,6 +3,8 @@
 //! `method`, `history`, `register` y `unregister`, y las piezas que usa la
 //! acción `events` para pedir y leer los campos de un evento.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use opcua::client::{HistoryReadAction, Session};
@@ -16,10 +18,11 @@ use opcua::types::{
 };
 
 use super::convert::{
-    DataType, data_value_to_variant, date_from_variant, from_variant, parse_node_id,
-    status_to_variant, to_variant,
+    DataType, date_from_variant, from_variant, has_structure, parse_node_id, status_to_variant,
+    to_variant,
 };
-use super::item::item_id;
+use super::item::{datatype_suffix, item_id};
+use super::structures::{Decoder, TypeCache};
 use crate::msg::Msg;
 use crate::variant::{Object, Variant};
 
@@ -164,7 +167,8 @@ impl ReadItems {
     /// enviar, cada uno con su salida.
     pub async fn handle(
         &mut self,
-        session: &Session,
+        session: &Arc<Session>,
+        types: &TypeCache,
         mut msg: Msg,
     ) -> Result<(&'static str, Vec<(usize, Msg)>)> {
         let topic = msg
@@ -215,7 +219,9 @@ impl ReadItems {
             .read(&to_read, TimestampsToReturn::Both, 0.0)
             .await
             .map_err(|e| anyhow!("no se pudieron leer las variables: {e}"))?;
-        let all: Vec<Variant> = values.iter().map(data_value_to_variant).collect();
+        let needed = values.iter().any(|dv| dv.value.as_ref().is_some_and(has_structure));
+        let decoder = types.decoder(session, needed).await;
+        let all: Vec<Variant> = values.iter().map(|dv| decoder.data_value(dv)).collect();
         let items: Vec<Variant> = self
             .0
             .iter()
@@ -236,7 +242,7 @@ impl ReadItems {
         for (item, dv) in self.0.iter().zip(&values) {
             let mut one = msg.clone();
             one.set("topic", item.text.as_str())?;
-            set_data_value(&mut one, dv, true);
+            set_data_value(&mut one, dv, true, &decoder);
             out.push((0, one));
         }
         msg.set("topic", Variant::Array(items))?;
@@ -249,8 +255,11 @@ impl ReadItems {
 /// Pone en el mensaje el valor de un DataValue, su código de estado y sus
 /// marcas de tiempo. Con `now`, las marcas que falten se rellenan con la
 /// hora actual, como hace `readmultiple` en Node-RED.
-pub fn set_data_value(msg: &mut Msg, dv: &DataValue, now: bool) {
-    let payload = dv.value.as_ref().map_or(Variant::Null, to_variant);
+pub fn set_data_value(msg: &mut Msg, dv: &DataValue, now: bool, decoder: &Decoder) {
+    let payload = dv
+        .value
+        .as_ref()
+        .map_or(Variant::Null, |v| decoder.to_variant(v));
     let _ = msg.set("payload", payload);
     let _ = msg.set(
         "statusCode",
@@ -308,12 +317,6 @@ impl WriteItem {
             timestamp,
         })
     }
-}
-
-fn datatype_suffix(topic: &str) -> Option<&str> {
-    topic
-        .find(";datatype=")
-        .map(|i| &topic[i + ";datatype=".len()..])
 }
 
 fn timestamp(value: &Variant) -> Result<DateTime> {
@@ -470,7 +473,11 @@ const ATTRIBUTES: &[(u32, &str)] = &[
 
 /// `info`: todos los atributos que tenga el nodo, cada uno con su nombre
 /// (`nodeClass`, `browseName`, `dataType`, `value`…), más `statusCode`.
-pub async fn read_all_attributes(session: &Session, node_id: &NodeId) -> Result<Object> {
+pub async fn read_all_attributes(
+    session: &Arc<Session>,
+    types: &TypeCache,
+    node_id: &NodeId,
+) -> Result<Object> {
     let to_read: Vec<ReadValueId> = ATTRIBUTES
         .iter()
         .map(|(id, _)| ReadValueId {
@@ -491,13 +498,15 @@ pub async fn read_all_attributes(session: &Session, node_id: &NodeId) -> Result<
     if first.is_bad() {
         bail!("no se pudieron leer los atributos de {node_id}: {first}");
     }
+    let needed = values.iter().any(|dv| dv.value.as_ref().is_some_and(has_structure));
+    let decoder = types.decoder(session, needed).await;
     let mut map = Object::new();
     for ((_, name), dv) in ATTRIBUTES.iter().zip(&values) {
         if dv.status.is_some_and(|s| s.is_bad()) {
             continue;
         }
         if let Some(value) = &dv.value {
-            map.insert((*name).into(), to_variant(value));
+            map.insert((*name).into(), decoder.to_variant(value));
         }
     }
     map.insert("statusCode".into(), status_to_variant(first));
@@ -506,7 +515,7 @@ pub async fn read_all_attributes(session: &Session, node_id: &NodeId) -> Result<
 
 /// Un valor con su tipo, como un `Variant` de node-opcua en JSON:
 /// `{dataType, arrayType, value}`.
-fn typed(value: &Ua) -> Variant {
+fn typed(value: &Ua, decoder: &Decoder) -> Variant {
     let (data_type, array_type) = match value {
         Ua::Empty => ("Null".to_string(), "Scalar"),
         Ua::Array(a) => (format!("{:?}", a.value_type), "Array"),
@@ -520,20 +529,18 @@ fn typed(value: &Ua) -> Variant {
     let mut map = Object::new();
     map.insert("dataType".into(), data_type.into());
     map.insert("arrayType".into(), array_type.into());
-    map.insert("value".into(), to_variant(value));
+    map.insert("value".into(), decoder.to_variant(value));
     Variant::Object(map)
 }
 
 /// Un argumento de entrada de `method`: `{dataType, value}` y, para arrays,
-/// `valueRank` de 1 o más.
-fn method_argument(arg: &Variant) -> Result<Ua> {
+/// `valueRank` de 1 o más. Las estructuras, `{dataType: "ExtensionObject",
+/// typeid, value}`, como en node-red-contrib-opcua.
+async fn method_argument(session: &Arc<Session>, types: &TypeCache, arg: &Variant) -> Result<Ua> {
     let name = arg
         .get("dataType")
         .and_then(Variant::as_str)
         .with_context(|| format!("al argumento {arg} le falta dataType"))?;
-    if name == "ExtensionObject" {
-        bail!("los argumentos de tipo ExtensionObject no están soportados todavía");
-    }
     let mut datatype = DataType::parse(name)?;
     if arg
         .get("valueRank")
@@ -542,14 +549,29 @@ fn method_argument(arg: &Variant) -> Result<Ua> {
     {
         datatype.array = true;
     }
-    from_variant(arg.get("value").unwrap_or(&Variant::Null), datatype)
+    let value = arg.get("value").unwrap_or(&Variant::Null);
+    if datatype.scalar != opcua::types::VariantScalarTypeId::ExtensionObject {
+        return from_variant(value, datatype);
+    }
+    let type_id = arg
+        .get("typeid")
+        .or_else(|| arg.get("typeId"))
+        .and_then(Variant::as_str)
+        .with_context(|| {
+            format!("al argumento {arg} le falta typeid, el NodeId del tipo de la estructura")
+        })?;
+    let type_id = parse_node_id(type_id)?;
+    types
+        .get(session)
+        .await?
+        .encode(&type_id, value, datatype.array)
 }
 
 /// `method`: llama al método `msg.methodId` del objeto `msg.objectId` con
 /// `msg.inputArguments`. Deja el resultado completo en `msg.result`, los
 /// argumentos de salida con su tipo en `msg.output` y sus valores en
 /// `msg.payload` (el valor solo, si hay un único argumento de salida).
-pub async fn call_method(session: &Session, msg: &mut Msg) -> Result<()> {
+pub async fn call_method(session: &Arc<Session>, types: &TypeCache, msg: &mut Msg) -> Result<()> {
     let object_id = node_id_of(
         msg.get("objectId").context("falta msg.objectId")?,
         "msg.objectId",
@@ -560,10 +582,13 @@ pub async fn call_method(session: &Session, msg: &mut Msg) -> Result<()> {
     )?;
     let inputs = match msg.get("inputArguments") {
         None | Some(Variant::Null) => Vec::new(),
-        Some(Variant::Array(args)) => args
-            .iter()
-            .map(method_argument)
-            .collect::<Result<Vec<_>>>()?,
+        Some(Variant::Array(args)) => {
+            let mut inputs = Vec::with_capacity(args.len());
+            for arg in args {
+                inputs.push(method_argument(session, types, arg).await?);
+            }
+            inputs
+        }
         Some(other) => bail!("msg.inputArguments debe ser un array, no {other}"),
     };
     let request = CallMethodRequest {
@@ -582,7 +607,10 @@ pub async fn call_method(session: &Session, msg: &mut Msg) -> Result<()> {
         bail!("el método {method_id} devolvió {}", result.status_code);
     }
     let outputs = result.output_arguments.unwrap_or_default();
-    let output: Vec<Variant> = outputs.iter().map(typed).collect();
+    let decoder = types
+        .decoder(session, outputs.iter().any(has_structure))
+        .await;
+    let output: Vec<Variant> = outputs.iter().map(|v| typed(v, &decoder)).collect();
     let mut summary = Object::new();
     summary.insert("statusCode".into(), status_to_variant(result.status_code));
     summary.insert(
@@ -600,8 +628,8 @@ pub async fn call_method(session: &Session, msg: &mut Msg) -> Result<()> {
     msg.set("result", Variant::Object(summary))?;
     msg.set("output", Variant::Array(output))?;
     let payload = match outputs.as_slice() {
-        [one] => to_variant(one),
-        many => Variant::Array(many.iter().map(to_variant).collect()),
+        [one] => decoder.to_variant(one),
+        many => Variant::Array(many.iter().map(|v| decoder.to_variant(v)).collect()),
     };
     msg.set("payload", payload)?;
     Ok(())
@@ -612,7 +640,12 @@ pub async fn call_method(session: &Session, msg: &mut Msg) -> Result<()> {
 /// (`msg.aggregate = "raw"`) o agregado (`min`, `max`, `ave`,
 /// `interpolative`). Devuelve `{statusCode, continuationPoint, historyData:
 /// {dataValues}}`, como node-opcua.
-pub async fn read_history(session: &Session, node_id: &NodeId, msg: &Msg) -> Result<Variant> {
+pub async fn read_history(
+    session: &Arc<Session>,
+    types: &TypeCache,
+    node_id: &NodeId,
+    msg: &Msg,
+) -> Result<Variant> {
     let end = match msg.get("end") {
         Some(v) if !v.is_null() => timestamp(v)?,
         _ => DateTime::from(Utc::now()),
@@ -679,12 +712,16 @@ pub async fn read_history(session: &Session, node_id: &NodeId, msg: &Msg) -> Res
         .into_iter()
         .next()
         .context("respuesta vacía")?;
-    let values: Vec<Variant> = result
+    let values = result
         .history_data
         .inner_as::<HistoryData>()
-        .and_then(|data| data.data_values.as_ref())
-        .map(|values| values.iter().map(data_value_to_variant).collect())
+        .and_then(|data| data.data_values.as_deref())
         .unwrap_or_default();
+    let needed = values
+        .iter()
+        .any(|dv| dv.value.as_ref().is_some_and(has_structure));
+    let decoder = types.decoder(session, needed).await;
+    let values: Vec<Variant> = values.iter().map(|dv| decoder.data_value(dv)).collect();
     let mut history = Object::new();
     history.insert("dataValues".into(), Variant::Array(values));
     let mut map = Object::new();

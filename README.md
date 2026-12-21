@@ -96,7 +96,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
 | `tls-config` | con la feature `tls`, para los nodos TCP, MQTT y `websocket-client` (y `http request` con `https`): certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso |
-| `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `acknowledge`, `readfile`, `writefile`, `build`, `msg.OpcUaEndpoint`, ExtensionObject |
+| `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, reconocer alarmas, leer y escribir ficheros, estructuras (ExtensionObject), conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `msg.OpcUaEndpoint`, estructuras en `writemultiple` |
 | `OpcUa-Item` | completo                                                                 |                                             |
 | `OpcUa-Endpoint` | sin seguridad o con firma/cifrado; anónimo, usuario y contraseña o certificado de usuario |                                  |
 | `MSSQL`    | consultas y sentencias con parámetros, procedimientos almacenados, parámetros de salida, varios conjuntos de resultados, plantillas `{{…}}`: ver [más abajo](#sql-server) | modo `bulk`, TVP, `msg.sqlInfo` (PRINT) |
@@ -410,8 +410,8 @@ binario pasa de unos 23 MB a 13 MB.
   guarda el suyo en `./pki` (se genera la primera vez); con
   `"certificate": "l"` en el OpcUa-Client usa en su lugar los ficheros
   `localfile` y `localkeyfile`.
-- **`OpcUa-Item`** pone el NodeId en `msg.topic`, el tipo en `msg.datatype` y
-  el nombre en `msg.browseName`. Si tiene un valor y el payload llega vacío,
+- **`OpcUa-Item`** pone el NodeId en `msg.topic`, el tipo en `msg.datatype`
+  (también `Extension Object`) y el nombre en `msg.browseName`. Si tiene un valor y el payload llega vacío,
   lo usa como payload.
 - **`OpcUa-Client`** abre una sesión al desplegar y la mantiene: si el servidor
   se cae, reconecta y recrea las suscripciones. El NodeId va en `msg.topic`
@@ -427,7 +427,7 @@ binario pasa de unos 23 MB a 13 MB.
 | Acción | Entrada | Salida |
 |---|---|---|
 | `read` | `msg.topic`; opcional `msg.payload.range` (`"2"`, `"2:5"`) para leer parte de un array | `msg.payload` con el valor, `msg.statusCode`, `msg.sourceTimestamp`, `msg.serverTimestamp` |
-| `write` | `msg.topic`, `msg.payload` y el tipo en `msg.datatype` o en el topic (`…;datatype=Int32`) | `msg.payload` con el código de estado |
+| `write` | `msg.topic`, `msg.payload` y el tipo en `msg.datatype` o en el topic (`…;datatype=Int32`); una estructura, como objeto (ver [estructuras](#estructuras-extensionobject)) | `msg.payload` con el código de estado |
 | `subscribe` | `msg.topic`; opcionales `msg.interval` (ms) y `msg.queueSize` | un mensaje `{topic: "subscriptionId"}` al crear la suscripción y luego, por cada cambio, una copia del mensaje de entrada con el valor como en `read` |
 | `subscribe` varios | `msg.topic = "multiple"` y `msg.payload = [{nodeId}, …]` | por cada cambio, `{topic: nodeId, payload: {value, statusCode, sourceTimestamp, serverTimestamp}}` |
 | `monitor` | como `subscribe`; la banda muerta, del nodo (`deadbandtype` `a`/`p`, `deadbandvalue`) o de `msg.deadbandType` y `msg.deadbandValue`; el intervalo, de `msg.interval` o `msg.payload` si pasa de 100 ms | por cada cambio, un mensaje nuevo `{topic, payload, statusCode, sourceTimestamp, serverTimestamp}` |
@@ -438,9 +438,13 @@ binario pasa de unos 23 MB a 13 MB.
 | `readmultiple` | cada `msg.topic` (y `msg.browseName`) se guarda; `msg.topic = "readmultiple"` los lee (o lee los NodeId del array de `msg.payload`); `"clearitems"` los olvida | por la salida 1, un mensaje por variable como en `read`; por la 3, `{topic: [{nodeId, browseName}], payload: [DataValue]}`; con `msg.payload = "ALL"`, solo este último por la salida 1, con la lista en `msg.items` |
 | `writemultiple` | cada `msg.topic` con su `msg.payload` (y tipo) se guarda; `"writemultiple"` los escribe y `"clearitems"` los olvida; o `msg.payload = [{nodeId, datatype, value, timestamp}]` | `msg.payload` con un código de estado por variable |
 | `info` | `msg.topic` | el mensaje con todos los atributos del nodo: `nodeId`, `nodeClass`, `browseName`, `displayName`, `dataType`, `value`, `accessLevel`… y `statusCode` |
-| `method` | `msg.objectId`, `msg.methodId` y `msg.inputArguments = [{dataType, value, valueRank}]` | `msg.payload` con el valor de salida (o un array si hay varios), `msg.output = [{dataType, arrayType, value}]` y `msg.result` |
+| `method` | `msg.objectId`, `msg.methodId` y `msg.inputArguments = [{dataType, value, valueRank}]`; una estructura, `{dataType: "ExtensionObject", typeid, value}` | `msg.payload` con el valor de salida (o un array si hay varios), `msg.output = [{dataType, arrayType, value}]` y `msg.result` |
 | `history` | `msg.topic`, `msg.aggregate` (`raw`, `min`, `max`, `ave`, `interpolative`), `msg.start` y `msg.end` (ms o ISO 8601; por defecto, la última hora); para `raw`, `msg.numValuesPerNode` y `msg.returnBounds` | `msg.payload = {statusCode, continuationPoint, historyData: {dataValues}}` |
 | `register`, `unregister` | `msg.payload` con un array de NodeId | nada |
+| `acknowledge` | `msg.topic` con la condición (la alarma), el EventId en `msg.eventId` (bytes o hexadecimal, como lo da `events`) o en la variable de `msg.conditionId`, y `msg.comment` | nada; el estado del nodo pasa a `Event: … acknowledged`, o a `… already acknowledged` si `AckedState/Id` ya era `true` (y entonces no se llama al método) |
+| `readfile` | `msg.topic` con un objeto FileType | el mensaje con el contenido en `msg.payload` (bytes) |
+| `writefile` | `msg.topic` con un objeto FileType y el contenido en `msg.payload` (bytes o texto) o en el fichero local `msg.fileName` | nada; el estado del nodo pasa a `File written` |
+| `build` | `msg.topic` con el NodeId de un tipo de estructura | un mensaje nuevo `{topic, payload}` con la estructura con sus valores por defecto |
 | `connect`, `disconnect`, `reconnect` | | nada; el estado del nodo pasa a `connected` o `disconnected` |
 
 Al escribir sin tipo, se lee antes la variable y se escribe un valor del mismo
@@ -460,14 +464,53 @@ Los valores que llegan del servidor se convierten así:
 | StatusCode | `{"value": 2150891520, "name": "BadNodeIdUnknown"}` |
 | LocalizedText, QualifiedName | `{"locale", "text"}`, `{"namespaceIndex", "name"}` |
 | Arrays | arrays; los multidimensionales, anidados |
-| ExtensionObject | solo su tipo, `{"typeId", "type"}`: falta decodificar estructuras propias |
+| ExtensionObject | un objeto con un campo por campo de la estructura (ver abajo); si el servidor no da la definición del tipo, solo `{"typeId", "type"}` |
+
+### Estructuras (ExtensionObject)
+
+Las estructuras se leen y se escriben como objetos con un campo por cada
+campo de la estructura, con el nombre en lowerCamelCase como node-opcua
+(`EURange` → `euRange`, `BuildInfo` → `buildInfo`); al escribir vale también
+el nombre original. Sirve para las estándar (`i=2256`, el estado del
+servidor) y para las propias del servidor: la primera vez que llega o hay que
+escribir una estructura, el cliente lee del servidor el árbol de tipos de
+datos con su definición (atributo `DataTypeDefinition`, OPC UA 1.04) y lo
+guarda mientras dure la sesión.
+
+- `read`, `subscribe`, `monitor`, `readmultiple`, `browse`, `info`, `method`
+  e `history` entregan las estructuras como objetos.
+- `write` las construye desde un objeto; los campos que faltan toman su valor
+  por defecto, como hace node-red-contrib-opcua al mezclar el payload con
+  `constructExtensionObject`. El tipo sale del sufijo `;typeId=…` del topic
+  (`ns=3;s=Punto;datatype=ExtensionObject;typeId=ns=3;i=3003`) o, si no
+  está, del atributo DataType de la variable. Con `ExtensionObject Array`,
+  `msg.payload` es un array de objetos (o `{value: [...]}`, como el original).
+- `build` devuelve la estructura del tipo de `msg.topic` con sus valores por
+  defecto (ceros, textos nulos, fechas a 1601-01-01, arrays vacíos), para
+  rellenarla y escribirla.
+
+No están soportadas las estructuras con campos de subtipos (OPC UA 1.05), los
+campos que son arrays de varias dimensiones al escribir, ni los servidores
+que solo publican el diccionario de tipos antiguo (OPC UA 1.03, sin
+`DataTypeDefinition`): con estos, las estructuras se leen como
+`{"typeId", "type"}` y escribirlas es un error.
 
 Diferencias con node-red-contrib-opcua:
 
-- **Sin implementar**: las acciones `acknowledge`, `readfile`, `writefile` y
-  `build`, cambiar de servidor con `msg.OpcUaEndpoint` y los argumentos o
-  valores de tipo ExtensionObject. Un nodo con esas acciones no se despliega;
-  si llegan en `msg.action`, el mensaje va a la salida de errores.
+- **Sin implementar**: cambiar de servidor con `msg.OpcUaEndpoint` y las
+  estructuras en `writemultiple`.
+- `acknowledge`, `readfile` y `writefile` buscan primero los métodos (Open,
+  Read, Acknowledge…) en el propio objeto y, si no los tiene, llaman a los
+  del tipo (FileType, AcknowledgeableConditionType). Como el original,
+  `writefile` abre el fichero en modo escritura sin borrarlo antes (un
+  contenido más corto deja el resto del anterior) y `readfile` lo lee en
+  bloques hasta el final en vez de pedir el tamaño. `writefile` cambia el
+  estado del nodo al terminar (el original no) y sus errores van a la
+  salida de errores (el original solo los escribe en el log).
+- La comprobación de `acknowledge` de si la alarma ya está reconocida sigue
+  la ruta `AckedState/Id` desde la condición; el original lee el NodeId
+  `…/0:AckedState/0:Id` formado con texto, que solo funciona en servidores
+  con NodeId de texto de esa forma.
 - Los **DataValue** (en `readmultiple`, `subscribe` con `multiple` e
   `history`) llevan el valor ya convertido en `value`, no el
   `{dataType, value}` de node-opcua.
@@ -1003,7 +1046,7 @@ buenos ejemplos.
 - Portar a tests los casos de los specs de Node-RED, nodo a nodo.
 - Suscripción dinámica en `mqtt in`.
 
-- OPC UA: eventos, métodos y estructuras propias (ExtensionObject).
+- OPC UA: `msg.OpcUaEndpoint` y estructuras en `writemultiple`.
 - `link in` / `link out` y subflujos.
 - Despliegues parciales («solo nodos modificados») en la API de administración.
 - Nodos como módulos WASM cargados en caliente.
