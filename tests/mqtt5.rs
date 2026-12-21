@@ -260,3 +260,30 @@ fn unsupported_protocol_versions_fail_at_deploy() {
         assert!(format!("{err:#}").contains(expected), "{err:#}");
     }
 }
+
+#[cfg(feature = "websocket")]
+#[tokio::test(flavor = "multi_thread")]
+async fn properties_over_websocket() {
+    let port = start_broker();
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let bridge = common::ws_bridge(port, seen_tx).await;
+    let (rt, mut rx) = deploy(json!([
+        broker_node(1883, json!({"broker": format!("ws://127.0.0.1:{bridge}/mqtt")})),
+        mqtt_out(json!({})),
+        mqtt_in("sub", "v5/#", "auto-detect", "s"),
+        {"id": "s", "type": "sink", "wires": []}
+    ]));
+    let (path, protocols) = timeout(WAIT, seen.recv()).await.unwrap().unwrap();
+    assert_eq!((path.as_str(), protocols.as_str()), ("/mqtt", "mqtt"));
+
+    let mut msg = Msg::with_payload("hola");
+    msg.set("topic", "v5/ws").unwrap();
+    msg.set("userProperties", variant!({"por": "websocket"}))
+        .unwrap();
+    let (_, got) = publish_until_flowing(&rt, &mut rx, msg).await;
+    assert_eq!(got.get("payload"), Some(&variant!("hola")));
+    assert_eq!(
+        got.get("userProperties"),
+        Some(&variant!({"por": "websocket"}))
+    );
+}

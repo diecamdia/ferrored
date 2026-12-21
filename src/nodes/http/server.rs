@@ -190,6 +190,9 @@ struct Server {
     settings: HttpSettings,
     routes: Mutex<Vec<Route>>,
     pending: Arc<Pending>,
+    /// Rutas de los `websocket-listener`: atienden las peticiones de upgrade.
+    #[cfg(feature = "websocket")]
+    upgrades: Mutex<HashMap<String, super::UpgradeHandler>>,
     /// Se abre una sola vez, con el primer `http in` que arranca.
     listening: OnceCell<std::result::Result<SocketAddr, String>>,
 }
@@ -201,6 +204,8 @@ impl Server {
             settings: settings.clone(),
             routes: Mutex::new(Vec::new()),
             pending,
+            #[cfg(feature = "websocket")]
+            upgrades: Mutex::new(HashMap::new()),
             listening: OnceCell::new(),
         })
     }
@@ -264,8 +269,13 @@ impl Server {
                     async move { Ok::<_, Infallible>(server.handle(req, peer).await) }
                 });
                 // Un error aquí es de la conexión (el cliente se fue, basura…).
+                // Con plazo para las cabeceras: sin él, conexiones que no
+                // terminan de mandarlas agotan los descriptores (slowloris).
                 let _ = http1::Builder::new()
+                    .timer(hyper_util::rt::TokioTimer::new())
+                    .header_read_timeout(std::time::Duration::from_secs(30))
                     .serve_connection(TokioIo::new(stream), service)
+                    .with_upgrades()
                     .await;
             });
         }
@@ -286,6 +296,10 @@ impl Server {
     }
 
     async fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> Response<Full<Bytes>> {
+        #[cfg(feature = "websocket")]
+        if let Some(handler) = self.upgrade_for(&req) {
+            return handler(req, peer);
+        }
         let method = req.method().clone();
         let path = req.uri().path().to_string();
         let Some((ctx, params)) = self.route_for(&method, &path) else {
@@ -359,6 +373,47 @@ impl Server {
             }
         }
     }
+}
+
+#[cfg(feature = "websocket")]
+impl Server {
+    /// El `websocket-listener` que atiende la petición, si es un upgrade a
+    /// WebSocket en una de sus rutas (la ruta exacta, como Node-RED).
+    fn upgrade_for(&self, req: &Request<Incoming>) -> Option<super::UpgradeHandler> {
+        let wants_websocket = req
+            .headers()
+            .get(hyper::header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("websocket")));
+        if !wants_websocket {
+            return None;
+        }
+        self.upgrades
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(req.uri().path())
+            .cloned()
+    }
+}
+
+/// Monta la ruta `path` de un `websocket-listener` en el servidor HTTP del
+/// despliegue (y lo abre si aún no lo estaba). Falla si otra ya la tiene.
+#[cfg(feature = "websocket")]
+pub(crate) async fn mount_websocket(
+    ctx: &NodeContext,
+    settings: &HttpSettings,
+    path: &str,
+    handler: super::UpgradeHandler,
+) -> Result<SocketAddr> {
+    let server = Server::of(ctx, settings);
+    {
+        let mut upgrades = server.upgrades.lock().unwrap_or_else(|e| e.into_inner());
+        if upgrades.contains_key(path) {
+            bail!("no puede haber dos websocket-listener en la misma ruta: {path}");
+        }
+        upgrades.insert(path.to_string(), handler);
+    }
+    server.listen(ctx).await
 }
 
 fn text_response(status: StatusCode, text: String) -> Response<Full<Bytes>> {
@@ -646,6 +701,25 @@ const COOKIE_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
+/// El nombre de la cookie es un token y su `domain` y su `path` no llevan
+/// `;` ni caracteres de control: si no, un nombre como `a=1; Domain=otro.com`
+/// colaría atributos en la cabecera `Set-Cookie`.
+fn cookie_safe(name: &str, spec: &Variant) -> bool {
+    const SEPARATORS: &str = "()<>@,;:\\\"/[]?={} \t";
+    let token = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !SEPARATORS.contains(c));
+    let attribute_ok = |key: &str| match spec {
+        Variant::Object(map) => map
+            .get(key)
+            .and_then(Variant::as_str)
+            .is_none_or(|v| !v.chars().any(|c| c == ';' || c.is_control())),
+        _ => true,
+    };
+    token && attribute_ok("domain") && attribute_ok("path")
+}
+
 /// Una entrada de `msg.cookies` como cabecera `Set-Cookie`, como
 /// `res.cookie` de Express: un valor suelto o `{value, path, domain, maxAge,
 /// httpOnly, secure, sameSite}`. Un valor nulo borra la cookie.
@@ -745,6 +819,9 @@ impl HttpResponse {
         }
         if let Some(Variant::Object(cookies)) = msg.get("cookies") {
             for (name, spec) in cookies {
+                if !cookie_safe(name, spec) {
+                    return Err(anyhow!("cookie no válida: «{name}»"));
+                }
                 let value = HeaderValue::from_str(&set_cookie(name, spec))
                     .map_err(|_| anyhow!("cookie no válida: «{name}»"))?;
                 headers.push((hyper::header::SET_COOKIE, value));
@@ -814,6 +891,17 @@ mod tests {
             .unwrap()
             .matches(path)
             .map(Variant::Object)
+    }
+
+    #[test]
+    fn cookies_cannot_smuggle_attributes() {
+        assert!(cookie_safe("sesion", &Variant::from("abc")));
+        assert!(!cookie_safe("a=1; Domain=otro.com", &Variant::from("x")));
+        assert!(!cookie_safe("", &Variant::from("x")));
+        let mut spec = crate::variant::Object::default();
+        spec.insert("value".into(), Variant::from("x"));
+        spec.insert("path".into(), Variant::from("/; Domain=otro.com"));
+        assert!(!cookie_safe("sesion", &Variant::Object(spec)));
     }
 
     #[test]

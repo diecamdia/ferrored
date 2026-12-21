@@ -17,6 +17,7 @@ mod comms;
 mod editor;
 mod encode;
 mod flows;
+mod guard;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -28,11 +29,13 @@ use anyhow::{Context as _, Result, anyhow};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::header::{ACCEPT, ACCEPT_LANGUAGE, CONNECTION, CONTENT_TYPE, HeaderValue, UPGRADE};
+use hyper::header::{
+    ACCEPT, ACCEPT_LANGUAGE, CONNECTION, CONTENT_TYPE, HOST, HeaderValue, ORIGIN, UPGRADE,
+};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
@@ -51,6 +54,11 @@ use editor::Install;
 /// Tamaño máximo de una petición a la API (unos flujos enormes).
 const MAX_BODY: usize = 50 * 1024 * 1024;
 
+/// Tiempo para recibir las cabeceras de una petición. Sin él, una conexión
+/// que nunca termina de mandarlas se queda abierta para siempre, y unas miles
+/// así agotan los descriptores del proceso (slowloris).
+pub(crate) const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Lo que necesita la API de administración.
 pub struct AdminOptions {
     /// Fichero de flujos: se lee al arrancar y se reescribe en cada despliegue.
@@ -63,6 +71,9 @@ pub struct AdminOptions {
     pub stores: ContextStores,
     /// Por dónde llegan las peticiones a los `http in`, si comparten servidor.
     pub mount: Option<HttpMount>,
+    /// Nombres de host, además de IP, `localhost` y `.local`, con los que se
+    /// puede llegar a la API (`--admin-host`); ver [`guard`].
+    pub allowed_hosts: Vec<String>,
 }
 
 /// La API de administración y el despliegue que controla.
@@ -77,6 +88,7 @@ struct Inner {
     registry: Registry,
     stores: Arc<ContextStores>,
     mount: Option<HttpMount>,
+    allowed_hosts: Vec<String>,
     hub: Arc<Hub>,
     state: tokio::sync::Mutex<State>,
     deployed: Mutex<Deployed>,
@@ -121,6 +133,7 @@ impl Admin {
                 registry: options.registry,
                 stores: Arc::new(options.stores),
                 mount: options.mount,
+                allowed_hosts: options.allowed_hosts,
                 hub: Arc::default(),
                 state: tokio::sync::Mutex::default(),
                 deployed: Mutex::default(),
@@ -175,6 +188,8 @@ impl Admin {
                     async move { Ok::<_, Infallible>(inner.handle(req, peer).await) }
                 });
                 let connection = http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(HEADER_READ_TIMEOUT)
                     .serve_connection(TokioIo::new(stream), service)
                     .with_upgrades();
                 tokio::select! {
@@ -346,6 +361,9 @@ impl Inner {
         let query = req.uri().query().unwrap_or_default().to_string();
         let get = method == Method::GET || method == Method::HEAD;
         let post = method == Method::POST;
+        if let Some(rejected) = self.guard(&req, get, &parts) {
+            return rejected;
+        }
 
         match parts.as_slice() {
             [""] if get => self.index().await,
@@ -456,6 +474,42 @@ impl Inner {
                 ),
             },
         }
+    }
+
+    /// Rechaza lo que llega a la API desde una página ajena (ver [`guard`]):
+    /// un `Host` desconocido (DNS rebinding) o, en lo que cambia algo y en el
+    /// WebSocket, un `Origin` de otro sitio (CSRF). Lo que no es de la API va
+    /// a los `http in` sin comprobar nada.
+    fn guard(&self, req: &Request<Incoming>, get: bool, parts: &[&str]) -> Option<HttpResponse> {
+        const API: &[&str] = &[
+            "", "comms", "flows", "settings", "theme", "nodes", "plugins", "icons", "resources",
+            "locales", "credentials", "context", "inject", "debug",
+        ];
+        const EDITOR: &[&str] = &["red", "vendor", "types", "favicon.ico"];
+        let first = parts.first().copied().unwrap_or_default();
+        if !API.contains(&first) && !(self.editor.is_some() && EDITOR.contains(&first)) {
+            return None;
+        }
+        let header = |name| req.headers().get(name).and_then(|v: &HeaderValue| v.to_str().ok());
+        let host = header(HOST).or_else(|| req.uri().authority().map(|a| a.as_str()));
+        if !host.is_some_and(|h| guard::host_allowed(h, &self.allowed_hosts)) {
+            warn!("API de administración: rechazada una petición con Host {host:?}");
+            return Some(error_response(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "nombre de host no permitido; añádelo con --admin-host",
+            ));
+        }
+        let changes = !get || first == "comms";
+        if changes && !guard::origin_allowed(header(ORIGIN), host, &self.allowed_hosts) {
+            warn!("API de administración: rechazada una petición desde el origen {:?}", header(ORIGIN));
+            return Some(error_response(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "petición desde otro sitio web",
+            ));
+        }
+        None
     }
 
     async fn index(&self) -> HttpResponse {
