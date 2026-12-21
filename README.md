@@ -93,8 +93,8 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
-| `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` | `msg.topicAlias` (MQTT 5) |
-| `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión y propiedades de los mensajes fijos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1, conexión manual, proxy para websockets |
+| `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
+| `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
 | `tls-config` | con la feature `tls`, para los nodos TCP, MQTT y `websocket-client`: certificado, clave y CA en ficheros o subidos desde el editor, `servername`, `verifyservercert`, `alpnprotocol`: ver [más abajo](#tls) | claves privadas cifradas con frase de paso; usarlo en `http request` |
 | `OpcUa-Client` | leer, escribir, suscribirse (también con banda muerta y a eventos), explorar, lecturas y escrituras múltiples, atributos, métodos, historial, registrar nodos, conectar y desconectar, rutas `br=`: ver [más abajo](#los-nodos-opc-ua) | `acknowledge`, `readfile`, `writefile`, `build`, `msg.OpcUaEndpoint`, ExtensionObject |
 | `OpcUa-Item` | completo                                                                 |                                             |
@@ -715,6 +715,17 @@ hablan MQTT 5 y usan sus propiedades con los mismos nombres que Node-RED:
   (`msg.responseTopic`, `msg.correlationData`, `msg.contentType`,
   `msg.messageExpiryInterval`, `msg.userProperties`,
   `msg.payloadFormatIndicator`). Sin tema, publica en el de respuesta.
+- `mqtt out` publica con alias de tema si `msg.topicAlias` es un número
+  (o un texto numérico) entre 1 y el máximo que anuncia el broker al
+  conectar (Topic Alias Maximum): como en Node-RED, la primera vez se envían
+  el tema y el alias y, mientras ese alias siga siendo de ese tema, solo el
+  alias con el tema vacío; un alias de otro tema lo reasigna. Un alias fuera
+  de rango (o un broker que no admite alias) se ignora y se publica con el
+  tema entero. El nodo no tiene opción para el alias (en Node-RED tampoco),
+  no se usa al publicar en el tema de respuesta y los alias se olvidan al
+  reconectar.
+- `mqtt in` resuelve los alias de tema que use el broker, así que
+  `msg.topic` siempre trae el tema entero.
 - `mqtt-broker` envía al conectar sus propiedades de usuario (`userProps`) y
   la duración de la sesión (`sessionExpiry`), y los mensajes de nacimiento,
   cierre y última voluntad llevan las suyas (`birthMsg`, `closeMsg`,
@@ -722,7 +733,13 @@ hablan MQTT 5 y usan sus propiedades con los mismos nombres que Node-RED:
 
 Diferencias con Node-RED:
 
-- `msg.topicAlias` no se usa: se publica siempre con el tema entero.
+- El `mqtt-broker` admite `"topicAliasMaximum"` (sin campo en el editor de
+  Node-RED, hay que ponerlo en el JSON): con MQTT 5 se anuncia al conectar y
+  el broker puede enviar hasta ese número de alias de tema. Node-RED guarda
+  ese campo pero no lo envía, así que su broker nunca le manda alias.
+- Si se pierde la conexión con publicaciones pendientes que usaban un alias,
+  se reenvían con el tema entero y sin alias (la nueva conexión no conoce
+  los alias).
 - Con MQTT 5 el keepalive mínimo es de 5 segundos (lo exige rumqttc); uno
   menor se sube a 5.
 - Al conectar se anuncia un tamaño máximo de paquete de 256 MB, el mismo
