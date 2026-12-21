@@ -813,8 +813,17 @@ WebSocket `/comms`.
 Diferencias con Node-RED:
 
 - **No hay autenticación** (`adminAuth`): cualquiera que llegue al puerto
-  puede leer y desplegar flujos. Por eso `--editor` escucha en local si no se
-  dice otra cosa.
+  puede leer y desplegar flujos (y, con un nodo `file`, escribir cualquier
+  fichero). Por eso `--editor` escucha en local si no se dice otra cosa, y
+  ferrored avisa al arrancar si la API escucha en otra dirección.
+- **Protección frente a webs ajenas**: aunque escuche en `127.0.0.1`, el
+  navegador también llega a la API. Para que una página cualquiera no pueda
+  desplegar flujos (CSRF), abrir `/comms` ni leer la API con DNS rebinding,
+  las peticiones que cambian algo y el WebSocket deben venir del mismo origen
+  (cabecera `Origin`), y la cabecera `Host` debe ser una IP, `localhost` o un
+  nombre `.local`. Otros nombres (un dominio propio, un proxy inverso) se
+  permiten con `--admin-host <nombre>`, que se puede repetir. Node-RED no hace
+  estas comprobaciones.
 - Todo despliegue es completo: «solo flujos modificados» y «solo nodos
   modificados» paran y arrancan todos los nodos. El contexto se conserva.
 - Si un nodo no se puede desplegar (configuración no soportada), se rechaza
