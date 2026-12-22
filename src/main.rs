@@ -6,13 +6,14 @@ use ferrored::context::{ContextStores, FileStorage, MemoryStorage};
 use ferrored::admin::{self, Admin, AdminOptions};
 #[cfg(feature = "http")]
 use ferrored::nodes::http::{self, HttpMount, HttpSettings};
+use ferrored::nodes::function::{self, FunctionSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
                 [--editor <carpeta>] [--hilos <n>]
-                <flows.json>
+                [--memoria-function <MiB>] <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
                         el predeterminado); «memory» sigue disponible
@@ -33,7 +34,11 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         en 127.0.0.1:1880)
   --hilos <n>           hilos de trabajo de tokio; con 1 todo corre en un solo
                         hilo (planificador current_thread), que suele ir más
-                        rápido con nodos function; por defecto, uno por núcleo";
+                        rápido con nodos function; por defecto, uno por núcleo
+  --memoria-function <MiB>
+                        memoria que puede ocupar el motor de JavaScript de cada
+                        nodo function; al pasarse, el mensaje da un error que
+                        llega a los nodos catch; 0, sin límite; por defecto, 256";
 
 struct Args {
     flows: String,
@@ -45,6 +50,7 @@ struct Args {
     editor: Option<String>,
     /// `None`: lo que elija tokio (un hilo por núcleo).
     threads: Option<usize>,
+    function: FunctionSettings,
 }
 
 /// `0.0.0.0:1880`, `127.0.0.1:8080` o solo el puerto (`8080`).
@@ -63,6 +69,17 @@ fn parse_threads(text: &str) -> Result<usize> {
     }
 }
 
+/// Memoria de cada nodo function, en MiB enteros; 0 quita el límite.
+fn parse_memory(text: &str) -> Result<Option<usize>> {
+    match text.parse::<usize>().ok().and_then(|mib| mib.checked_mul(1024 * 1024)) {
+        Some(0) => Ok(None),
+        Some(bytes) => Ok(Some(bytes)),
+        None => bail!(
+            "memoria no válida para --memoria-function: «{text}» (debe ser un número entero de MiB; 0, sin límite)"
+        ),
+    }
+}
+
 fn parse_args() -> Result<Args> {
     parse_args_from(std::env::args().skip(1))
 }
@@ -75,6 +92,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut admin_hosts = Vec::new();
     let mut editor = None;
     let mut threads = None;
+    let mut function = FunctionSettings::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" | "--ayuda" => {
@@ -99,6 +117,9 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--hilos" => {
                 threads = Some(parse_threads(&args.next().context("falta el número tras --hilos")?)?);
             }
+            "--memoria-function" => {
+                function.memory_limit = parse_memory(&args.next().context("falta el número tras --memoria-function")?)?;
+            }
             other if other.starts_with('-') => bail!("opción desconocida: {other}"),
             _ if flows.is_some() => bail!("sobra el argumento «{arg}»"),
             _ => flows = Some(arg),
@@ -116,6 +137,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
         admin_hosts,
         editor,
         threads,
+        function,
     })
 }
 
@@ -164,10 +186,11 @@ async fn run(args: Args) -> Result<()> {
     }
 
     let flow = Flow::from_file(path)?;
-    let registry = match args.http_listen {
+    let mut registry = match args.http_listen {
         None => Registry::with_builtins(),
         Some(listen) => registry_listening_on(listen)?,
     };
+    function::register(&mut registry, args.function);
     let runtime = Runtime::start_with_context(&flow, &registry, stores)
         .with_context(|| format!("no se pudo desplegar {path}"))?;
     info!("{} nodos en marcha desde {path}; Ctrl-C para salir", runtime.node_count());
@@ -194,6 +217,7 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
     }
     // Los `http in` usan el mismo servidor salvo que se pida otro puerto.
     let mut registry = Registry::with_builtins();
+    function::register(&mut registry, args.function.clone());
     let mount = match args.http_listen {
         Some(http_listen) if http_listen != listen => {
             http::register(&mut registry, HttpSettings { listen: http_listen, ..HttpSettings::default() });
@@ -294,6 +318,19 @@ mod tests {
             assert!(format!("{err:#}").contains("--hilos"), "{bad}: {err:#}");
         }
         assert!(parse(&["f.json", "--hilos"]).is_err());
+    }
+
+    #[test]
+    fn memoria_function_en_mib() {
+        let limit = |args: &[&str]| parse(args).unwrap().function.memory_limit;
+        assert_eq!(limit(&["f.json"]), Some(function::DEFAULT_MEMORY_LIMIT));
+        assert_eq!(limit(&["--memoria-function", "64", "f.json"]), Some(64 * 1024 * 1024));
+        assert_eq!(limit(&["f.json", "--memoria-function", "0"]), None);
+        for bad in ["-1", "1.5", "64M", "", "99999999999999999"] {
+            let err = parse(&["--memoria-function", bad, "f.json"]).err().unwrap();
+            assert!(format!("{err:#}").contains("--memoria-function"), "{bad}: {err:#}");
+        }
+        assert!(parse(&["f.json", "--memoria-function"]).is_err());
     }
 
     #[test]

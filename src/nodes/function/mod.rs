@@ -5,6 +5,10 @@
 //! hilos cuesta más que ejecutar una función sencilla. Entre mensaje y
 //! mensaje, una tarea aparte mantiene vivos los temporizadores. Los valores cruzan la frontera Rust/JS convertidos
 //! directamente (ver `convert`): los bytes son `Uint8Array` al otro lado.
+//!
+//! La memoria de cada motor tiene un límite (ver `memory`). Pasarlo es un error
+//! del mensaje en curso, como cualquier otro; si después el motor se queda casi
+//! lleno, se tira y se hace uno nuevo (ver `Function::recover`).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,24 +24,50 @@ use rquickjs::{
     Function as JsFunction, Object as JsObject, TypedArray, Value as JsValue,
 };
 use serde::Deserialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tracing::{debug, error, info, trace, warn};
 
 use crate::context::Context;
 use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::msg::Msg;
-use crate::runtime::{Node, NodeContext};
+use crate::runtime::{Node, NodeContext, Registry};
 use crate::variant::Variant;
 
 mod convert;
+mod memory;
 use convert::{from_js, object_from_js, object_to_js, to_js};
+use memory::{Memory, Metered};
 
 const PRELUDE: &str = include_str!("prelude.js");
 
 /// Nombre de «fichero» con el que se compila el código del usuario, para
 /// reconocer en las trazas de error qué líneas son suyas.
 const USER_CODE: &str = "<function>";
+
+/// Memoria que puede ocupar cada nodo `function` si no se indica otra cosa.
+pub const DEFAULT_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+
+/// Ajustes de los nodos `function`, comunes a todos los del despliegue. No
+/// salen de flows.json: Node-RED no tiene nada parecido y su editor borraría
+/// un campo que no conoce.
+#[derive(Debug, Clone)]
+pub struct FunctionSettings {
+    /// Bytes que puede ocupar el motor de JavaScript de cada nodo; `None`, sin
+    /// límite.
+    pub memory_limit: Option<usize>,
+}
+
+impl Default for FunctionSettings {
+    fn default() -> Self {
+        FunctionSettings { memory_limit: Some(DEFAULT_MEMORY_LIMIT) }
+    }
+}
+
+/// Registra el nodo `function` con estos ajustes; si ya estaba, lo sustituye.
+pub fn register(registry: &mut Registry, settings: FunctionSettings) {
+    registry.register("function", move |cfg| build(cfg, &settings));
+}
 
 #[derive(Deserialize)]
 struct Config {
@@ -66,13 +96,22 @@ struct Function {
     on_stop: Option<String>,
     outputs: usize,
     timeout: Option<Duration>,
-    /// El motor y su buzón de salida; existen tras `start`.
+    memory_limit: Option<usize>,
+    /// Lo que va saliendo del motor; sigue siendo el mismo si se rehace.
+    outbox: Arc<Outbox>,
+    /// El motor en marcha; existe tras `start`.
     running: Option<Running>,
 }
 
 struct Running {
     engine: Engine,
     outbox: Arc<Outbox>,
+    /// Avisa a la llamada en curso de que el motor ha superado el límite de
+    /// memoria mientras lo movía la tarea de los temporizadores: lo que se ha
+    /// parado puede ser la propia función, que ya no respondería.
+    overrun: Arc<Notify>,
+    /// Al soltarlo acaba la tarea que mueve los temporizadores.
+    _alive: oneshot::Sender<()>,
 }
 
 /// Lo que sale del motor camino de los cables o de los nodos que escuchan.
@@ -130,7 +169,7 @@ impl Outbox {
     }
 }
 
-pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+fn build(cfg: &NodeConfig, settings: &FunctionSettings) -> Result<Box<dyn Node>> {
     let c: Config = cfg.parse()?;
     if !c.libs.is_empty() {
         bail!("los módulos externos (npm) de function no están soportados");
@@ -163,6 +202,8 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         on_stop,
         outputs: c.outputs.map_or(1, |n| n as usize),
         timeout,
+        memory_limit: settings.memory_limit,
+        outbox: Arc::default(),
         running: None,
     }))
 }
@@ -267,9 +308,18 @@ struct Setup {
     on_start: Option<String>,
     on_stop: Option<String>,
     out: Arc<Outbox>,
+    memory: Arc<Memory>,
     node: Context,
     flow: Context,
     global: Context,
+}
+
+/// Si el motor ocupa más de lo permitido, sin contar la basura.
+fn over_limit(ctx: &Ctx<'_>, memory: &Memory) -> bool {
+    memory.is_over() && {
+        ctx.run_gc();
+        memory.is_over()
+    }
 }
 
 /// Registra las funciones nativas y deja en `globalThis.__ferrored` lo que
@@ -278,6 +328,7 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     let host = JsObject::new(ctx.clone())?;
 
     let out = setup.out.clone();
+    let memory = setup.memory;
     host.set(
         "send",
         JsFunction::new(ctx.clone(), move |ctx: Ctx<'js>, ports: Vec<usize>, messages: JsValue<'js>| {
@@ -294,6 +345,11 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
                     ));
                 };
                 batch.push(Out::Msg(port, Msg::from_object(object)));
+            }
+            // El intérprete solo consulta el límite de vez en cuando: aquí se
+            // para lo que se ha pasado en pocas instrucciones.
+            if over_limit(&ctx, &memory) {
+                return Err(Exception::throw_message(&ctx, &memory.error()));
             }
             for item in batch {
                 out.push(item);
@@ -483,15 +539,18 @@ struct Engine {
     runtime: AsyncRuntime,
     deadline: Deadline,
     timeout: Option<Duration>,
+    memory: Arc<Memory>,
 }
 
 impl Engine {
-    async fn new(setup: Setup, timeout: Option<Duration>) -> Result<Self> {
-        let runtime = AsyncRuntime::new().map_err(|e| anyhow!("{e}"))?;
+    async fn new(setup: Setup, timeout: Option<Duration>, memory_limit: Option<usize>) -> Result<Self> {
+        let memory = setup.memory.clone();
+        let runtime = AsyncRuntime::new_with_alloc(Metered(memory.clone())).map_err(|e| anyhow!("{e}"))?;
         let deadline = Deadline::new();
         let watch = deadline.clone();
+        let meter = memory.clone();
         runtime
-            .set_interrupt_handler(Some(Box::new(move || watch.expired())))
+            .set_interrupt_handler(Some(Box::new(move || watch.expired() || meter.is_over())))
             .await;
         let context = AsyncContext::full(&runtime).await.map_err(|e| anyhow!("{e}"))?;
 
@@ -499,15 +558,20 @@ impl Engine {
             .with(move |ctx| install(&ctx, setup).catch(&ctx).map_err(describe))
             .await
             .map_err(|e| anyhow!(e))?;
+        // El límite empieza aquí: lo anterior depende solo del código del nodo.
+        memory.set_limit(memory_limit);
 
-        Ok(Engine { context, runtime, deadline, timeout })
+        Ok(Engine { context, runtime, deadline, timeout, memory })
     }
 
     /// Ejecuta una llamada hasta el final, respetando el tiempo máximo.
     async fn call(&self, method: &'static str, msg: Option<Msg>) -> Result<(), String> {
         self.deadline.arm(self.timeout);
+        let memory = self.memory.clone();
         let invocation = self.context.async_with(async move |ctx| {
-            invoke(&ctx, method, msg.as_ref()).await.catch(&ctx).map_err(describe)
+            invoke(&ctx, method, msg.as_ref()).await.catch(&ctx).map_err(describe)?;
+            // Lo que la función deja guardado también cuenta, aunque acabe bien.
+            if over_limit(&ctx, &memory) { Err(memory.error()) } else { Ok(()) }
         });
         let outcome = match self.timeout {
             // Corta las esperas asíncronas; los bucles síncronos los corta `Deadline`.
@@ -519,6 +583,8 @@ impl Engine {
 
         let failure = match outcome {
             Some(Ok(Ok(()))) => return Ok(()),
+            // Sea cual sea el error con el que ha acabado, la causa es esta.
+            _ if self.memory.exceeded() => return Err(self.memory.error()),
             Some(Ok(Err(message))) => Some(message),
             Some(Err(job_error)) => Some(job_error.to_string()),
             None => None,
@@ -538,12 +604,15 @@ impl Running {
     /// vuelve hasta entregarlo todo: así un destino lento frena también al nodo.
     async fn call(&self, method: &'static str, msg: Option<Msg>, node: &NodeContext) -> Result<(), String> {
         self.outbox.busy.store(true, Ordering::Release);
+        let overrun = self.overrun.notified();
+        tokio::pin!(overrun);
         let call = self.engine.call(method, msg);
         tokio::pin!(call);
         let result = loop {
             tokio::select! {
                 biased;
                 result = &mut call => break result,
+                _ = &mut overrun => break Err(self.engine.memory.error()),
                 // `node.send` a mitad de la función sale en el acto.
                 _ = self.outbox.inline.notified() => self.outbox.deliver(node).await,
             }
@@ -556,10 +625,9 @@ impl Running {
     }
 }
 
-#[async_trait]
-impl Node for Function {
-    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        let outbox = Arc::new(Outbox::default());
+impl Function {
+    /// Pone en marcha un motor nuevo y ejecuta el código de arranque.
+    async fn launch(&mut self, ctx: &NodeContext) -> Result<()> {
         let setup = Setup {
             id: ctx.id().to_string(),
             name: ctx.name().to_string(),
@@ -568,51 +636,105 @@ impl Node for Function {
             on_message: self.on_message.clone(),
             on_start: self.on_start.clone(),
             on_stop: self.on_stop.clone(),
-            out: outbox.clone(),
+            out: self.outbox.clone(),
+            memory: Memory::new(),
             node: ctx.node_context(),
             flow: ctx.flow_context(),
             global: ctx.global_context(),
         };
-        let engine = Engine::new(setup, self.timeout).await?;
+        let engine = Engine::new(setup, self.timeout, self.memory_limit).await?;
 
-        // Entre mensaje y mensaje, avanzan los temporizadores pendientes.
+        // Entre mensaje y mensaje, avanzan los temporizadores pendientes. La
+        // tarea no acaba sola: hay que avisarla de que el motor se ha ido.
+        let (alive, gone) = oneshot::channel::<()>();
         let runtime = engine.runtime.clone();
+        let memory = engine.memory.clone();
+        let overrun = Arc::new(Notify::new());
+        let cut = overrun.clone();
         let label = ctx.label().to_string();
         ctx.spawn(async move {
-            loop {
-                match runtime.drive().await {
-                    Ok(()) => break,
-                    Err(e) => error!("[{label}] {e}"),
+            let drive = async {
+                while let Err(e) = runtime.drive().await {
+                    if memory.exceeded() {
+                        error!("[{label}] {}", memory.error());
+                        cut.notify_waiters();
+                    } else {
+                        error!("[{label}] {e}");
+                    }
                 }
+            };
+            tokio::select! {
+                _ = gone => {}
+                _ = drive => {}
             }
         });
 
-        // Y lo que produzcan fuera de una llamada se entrega desde aquí.
+        let running = Running { engine, outbox: self.outbox.clone(), overrun, _alive: alive };
+        if self.on_start.is_some()
+            && let Err(e) = running.call("init", None, ctx).await
+        {
+            error!("[{}] error en el código de arranque: {e}", ctx.label());
+            // Rehacerlo otra vez llevaría al mismo sitio.
+            running.engine.memory.clear();
+        }
+        self.running = Some(running);
+        Ok(())
+    }
+
+    /// Si se ha superado el límite de memoria y, aun recogida la basura, el
+    /// motor sigue casi lleno, lo cambia por uno nuevo: se pierden las
+    /// variables globales de JavaScript y los temporizadores vivos, y se vuelve
+    /// a ejecutar el código de arranque. El contexto vive fuera del motor.
+    async fn recover(&mut self, ctx: &NodeContext) -> Result<()> {
+        if let Some(Running { engine, .. }) = &self.running
+            && engine.memory.exceeded()
+        {
+            engine.runtime.run_gc().await;
+            if engine.memory.is_clogged() {
+                warn!(
+                    "[{}] el motor de JavaScript se ha llenado: se rehace y se pierden sus temporizadores",
+                    ctx.label()
+                );
+                self.running = None;
+            } else {
+                engine.memory.clear();
+            }
+        }
+        if self.running.is_none() {
+            self.launch(ctx).await.context("no se pudo rehacer el motor de JavaScript")?;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Node for Function {
+    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        // Lo que salga del motor fuera de una llamada se entrega desde aquí.
         let node = ctx.clone();
-        let forward = outbox.clone();
+        let forward = self.outbox.clone();
         ctx.spawn(async move {
             loop {
                 forward.wake.notified().await;
                 forward.deliver(&node).await;
             }
         });
-
-        let running = Running { engine, outbox };
-        if self.on_start.is_some()
-            && let Err(e) = running.call("init", None, ctx).await
-        {
-            error!("[{}] error en el código de arranque: {e}", ctx.label());
-        }
-        self.running = Some(running);
-        Ok(())
+        self.launch(ctx).await
     }
 
     async fn on_msg(&mut self, msg: Msg, ctx: &NodeContext) -> Result<()> {
+        // Por si se ha llenado en un temporizador desde el último mensaje.
+        self.recover(ctx).await?;
         let running = self
             .running
             .as_ref()
             .ok_or_else(|| anyhow!("el motor de JavaScript está parado"))?;
-        running.call("run", Some(msg), ctx).await.map_err(|message| anyhow!(message))
+        let result = running.call("run", Some(msg), ctx).await;
+        // Ya, sin esperar al siguiente mensaje: así se devuelve la memoria.
+        if let Err(e) = self.recover(ctx).await {
+            error!("[{}] {e:#}", ctx.label());
+        }
+        result.map_err(|message| anyhow!(message))
     }
 
     async fn stop(&mut self, ctx: &NodeContext) -> Result<()> {

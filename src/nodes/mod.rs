@@ -6,7 +6,7 @@ mod config;
 mod debug;
 mod delay;
 mod file;
-mod function;
+pub mod function;
 #[cfg(feature = "http")]
 pub mod http;
 mod inject;
@@ -44,7 +44,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("range", range::build);
     registry.register("trigger", trigger::build);
     registry.register("rbe", rbe::build);
-    registry.register("function", function::build);
+    function::register(registry, function::FunctionSettings::default());
     registry.register("rhai", rhai::build);
     registry.register("json", json::build);
     registry.register("template", template::build);
