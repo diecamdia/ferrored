@@ -3,6 +3,7 @@
 
 mod change;
 mod config;
+mod csv;
 mod debug;
 mod delay;
 mod file;
@@ -46,6 +47,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("rbe", rbe::build);
     registry.register("function", function::build);
     registry.register("rhai", rhai::build);
+    registry.register("csv", csv::build);
     registry.register("json", json::build);
     registry.register("template", template::build);
     registry.register("file", file::build_out);
