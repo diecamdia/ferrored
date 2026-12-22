@@ -55,8 +55,10 @@ CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 Con `--hilos <n>` se elige cuántos hilos usa tokio (por defecto, uno por
 núcleo). Con `--hilos 1` todo corre en un solo hilo (el planificador
 `current_thread`): se pierde paralelismo entre nodos, pero se ahorra el reparto
-de mensajes entre hilos, y con nodos `function` en la prueba de carga va unas 3
-veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
+de mensajes entre hilos (`CARGA_UN_HILO=1` hace lo mismo en
+`examples/carga.rs`). En la prueba de carga los dos modos tardan parecido: con
+un solo nodo `function` gana por poco un hilo y con varios nodos que trabajan a
+la vez, varios hilos.
 
 ## Nodos soportados
 
@@ -962,7 +964,8 @@ Diferencias con Node-RED:
   procesa de uno en uno (`src/runtime.rs`).
 - **Un cable = un `Sender`** hacia el canal de entrada del nodo destino. Si una
   salida va a varios nodos, cada uno recibe su copia del mensaje.
-- **Los canales son acotados** (256 mensajes): un nodo lento frena a quien le
+- **Los canales son acotados** (256 mensajes, y hasta 64 más que el nodo ya ha
+  sacado para atenderlos de uno en uno): un nodo lento frena a quien le
   envía en vez de acumular memoria sin límite. Es una diferencia deliberada con
   Node-RED y tiene un coste: un bucle en el flujo que multiplique mensajes puede
   bloquearse.

@@ -32,8 +32,8 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         donde se haya hecho «npm install node-red» (sin --admin,
                         en 127.0.0.1:1880)
   --hilos <n>           hilos de trabajo de tokio; con 1 todo corre en un solo
-                        hilo (planificador current_thread), que suele ir más
-                        rápido con nodos function; por defecto, uno por núcleo";
+                        hilo (planificador current_thread); por defecto, uno
+                        por núcleo";
 
 struct Args {
     flows: String,
@@ -120,8 +120,8 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
 }
 
 /// El runtime de tokio: con un hilo, el planificador `current_thread`, que se
-/// ahorra el reparto de tareas entre hilos (el nodo function va unas 3 veces
-/// más rápido así, ver `examples/carga.rs`); con más, `multi_thread`.
+/// ahorra el reparto de tareas entre hilos (ver `examples/carga.rs`); con más,
+/// `multi_thread`.
 fn build_tokio(threads: Option<usize>) -> std::io::Result<tokio::runtime::Runtime> {
     let mut builder = match threads {
         Some(1) => tokio::runtime::Builder::new_current_thread(),

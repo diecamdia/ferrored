@@ -26,6 +26,12 @@ use crate::variant;
 /// mensajes puede bloquearse; Node-RED, en cambio, encola sin límite.
 const CHANNEL_CAPACITY: usize = 256;
 
+/// Mensajes que un nodo saca de su entrada de una vez, para atenderlos después
+/// de uno en uno. Con la entrada llena, sacarlos de uno en uno deja un hueco
+/// por mensaje, y cada hueco despierta a quien estaba esperando para enviar,
+/// casi siempre en otro hilo: costaba más que el trabajo de un nodo sencillo.
+const BATCH: usize = 64;
+
 /// Tiempo que se le da a cada nodo para terminar su parada.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -488,14 +494,25 @@ async fn run_node(
         error!("[{}] no pudo arrancar: {e:#}", ctx.label());
         return;
     }
+    // Una sola espera para todo el bucle: el aviso de parada es común a todos
+    // los nodos, y apuntarse a él con cada mensaje los hace chocar entre hilos.
+    let stop = stopping.cancelled();
+    tokio::pin!(stop);
+    // Los mensajes ya sacados de la entrada, del último al primero.
+    let mut batch = Vec::new();
     loop {
-        let msg = tokio::select! {
-            _ = stopping.cancelled() => break,
-            received = rx.recv() => match received {
-                Some(msg) => msg,
-                None => break,
-            },
-        };
+        if batch.is_empty() {
+            tokio::select! {
+                _ = &mut stop => break,
+                received = rx.recv_many(&mut batch, BATCH) => if received == 0 { break },
+            }
+            batch.reverse();
+        } else {
+            // Como si viniera del canal: cada mensaje gasta su turno, para que
+            // el nodo no acapare el hilo.
+            tokio::task::consume_budget().await;
+        }
+        let Some(msg) = batch.pop() else { continue };
         // Solo se guarda copia de la entrada si alguien la va a querer después.
         let input = ctx.keeps_input().then(|| msg.clone());
         let handle = async {
@@ -510,7 +527,7 @@ async fn run_node(
         };
         // La parada también corta un envío bloqueado por un destino saturado.
         tokio::select! {
-            _ = stopping.cancelled() => break,
+            _ = &mut stop => break,
             _ = handle => {}
         }
     }
