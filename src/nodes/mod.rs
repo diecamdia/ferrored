@@ -30,6 +30,7 @@ mod trigger;
 // `websocket-listener` usan el servidor HTTP de sus ajustes.
 #[cfg(feature = "websocket")]
 mod websocket;
+mod xml;
 
 use crate::runtime::Registry;
 
@@ -48,6 +49,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("rhai", rhai::build);
     registry.register("json", json::build);
     registry.register("template", template::build);
+    registry.register("xml", xml::build);
     registry.register("file", file::build_out);
     registry.register("file in", file::build_in);
     registry.register("mqtt-broker", config::build);

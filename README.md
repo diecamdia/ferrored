@@ -16,6 +16,7 @@ cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
+cargo run -- examples/xml.json       # nodo xml: de XML a objeto y al revés
 cargo run -- examples/template.json  # nodo template: plantillas Mustache
 cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave, por tiempo y con «reduce»
 cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
@@ -72,6 +73,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `range`    | escalar, limitar (`clamp`), dar la vuelta (`roll`) y descartar (`drop`); redondeo, cualquier propiedad; ver [más abajo](#range-trigger-y-filter) | |
 | `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
+| `xml`      | de texto XML a objeto y al revés, con la misma forma que en Node-RED (`xml2js`): atributos en `$` y texto en `_` (o las claves de `attr` y `chr`), elementos repetidos en arrays; cualquier propiedad; `msg.options` con las opciones de `xml2js`: ver [más abajo](#el-nodo-xml) | espacios de nombres (`xmlns`), `doctype`, `strict: false`, funciones en `msg.options` |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
 | `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
 | `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
@@ -234,6 +236,54 @@ Diferencias con Node-RED:
   sección que no se pinta no da error aunque su almacén no exista. Los
   valores se convierten a texto como en JavaScript (`[object Object]` para
   objetos, listas separadas por comas, bytes como su texto UTF-8).
+
+## El nodo xml
+
+`xml` usa los mismos campos que el del núcleo de Node-RED 5.x (`70-XML.js`) y
+da y espera la misma forma de objeto que `xml2js`:
+
+```
+<sala nombre="norte"><t>21.5</t><t>22</t></sala>
+{"sala": {"$": {"nombre": "norte"}, "t": ["21.5", "22"]}}
+```
+
+Un texto se convierte en objeto y un objeto o un array, en texto. Las
+opciones de `msg.options` que se admiten son:
+
+- al leer: `attrkey`, `charkey`, `explicitArray`, `explicitRoot`,
+  `explicitCharkey`, `mergeAttrs`, `ignoreAttrs`, `trim`, `normalize`,
+  `normalizeTags`, `emptyTag`, `explicitChildren`, `childkey`,
+  `preserveChildrenOrder`, `charsAsChildren` e `includeWhiteChars`;
+- al escribir: `attrkey`, `charkey`, `rootName`, `headless`, `cdata`,
+  `xmldec` (`version`, `encoding`, `standalone`) y `renderOpts` (`pretty`,
+  `indent`, `newline`, `allowEmpty`).
+
+Cualquier otra es un error que llega al `catch`: no se ignora. Como en
+Node-RED, `attr` y `chr` solo se usan al leer; al escribir valen las de
+`msg.options`.
+
+El XML que llega puede ser hostil: las entidades que declare el documento
+(`<!ENTITY …>`) no se resuelven y usarlas es un error (igual que en Node-RED),
+nunca se lee un fichero externo, y se admiten como mucho 256 elementos
+anidados, al leer y al escribir.
+
+Se ha contrastado con el nodo original con miles de documentos y objetos
+aleatorios, también mal formados. Diferencias con Node-RED:
+
+- El límite de 256 niveles; Node-RED no tiene.
+- Aquí se rechaza más XML mal formado: `<!cosa>`, `< a>`, `</ a>`, un CDATA mal
+  escrito o un `<!DOCTYPE` sin cerrar (con el que Node-RED da `null`). En
+  cambio, no se revisa lo que hay dentro del `<!DOCTYPE …>`.
+- Un elemento o atributo que se llama como la clave del texto (`<_>`) es un
+  error: en Node-RED se mezcla con el texto.
+- Al escribir, un objeto donde va un texto es un error (Node-RED escribe
+  `[object Object]`), y también las claves especiales de `xmlbuilder` (`#text`,
+  `#cdata`, `#comment`, `#raw`, `?…`).
+- Con `cdata`, los `]]>` de un texto se parten todos bien, y un elemento
+  `<cdata>` no se confunde con una sección CDATA.
+- `emptyTag: null` funciona (Node-RED se queda colgado).
+- Unos bytes o un nulo en la propiedad van al `catch`.
+- Con un número o un booleano, el aviso va al log.
 
 ## Contexto
 

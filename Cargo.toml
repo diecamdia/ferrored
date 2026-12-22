@@ -50,6 +50,8 @@ indexmap = "2"
 # Expresiones JSONata (modo «reduce» del nodo join).
 jsonata-rs = "0.3.14"
 percent-encoding = { version = "2", optional = true }
+# Lector de XML del nodo xml.
+quick-xml = "0.43"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, optional = true }
 rhai = { version = "1.27", features = ["sync"] }
