@@ -316,10 +316,13 @@ struct Setup {
 
 /// Si el motor ocupa más de lo permitido, sin contar la basura.
 fn over_limit(ctx: &Ctx<'_>, memory: &Memory) -> bool {
-    memory.is_over() && {
-        ctx.run_gc();
-        memory.is_over()
+    if !memory.is_over() {
+        return false;
     }
+    ctx.run_gc();
+    // Si solo era basura, aquí no ha pasado nada.
+    memory.clear();
+    memory.is_over()
 }
 
 /// Registra las funciones nativas y deja en `globalThis.__ferrored` lo que
@@ -612,7 +615,11 @@ impl Running {
             tokio::select! {
                 biased;
                 result = &mut call => break result,
-                _ = &mut overrun => break Err(self.engine.memory.error()),
+                _ = &mut overrun => {
+                    // La llamada se abandona sin llegar a quitar su hora límite.
+                    self.engine.deadline.disarm();
+                    break Err(self.engine.memory.error());
+                }
                 // `node.send` a mitad de la función sale en el acto.
                 _ = self.outbox.inline.notified() => self.outbox.deliver(node).await,
             }
