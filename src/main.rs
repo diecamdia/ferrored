@@ -6,12 +6,13 @@ use ferrored::context::{ContextStores, FileStorage, MemoryStorage};
 use ferrored::admin::{self, Admin, AdminOptions};
 #[cfg(feature = "http")]
 use ferrored::nodes::http::{self, HttpMount, HttpSettings};
+use ferrored::nodes::tcp::{self, TcpSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
-                [--editor <carpeta>] [--hilos <n>]
+                [--editor <carpeta>] [--hilos <n>] [--tcp-limite <MiB>]
                 <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
@@ -33,7 +34,10 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         en 127.0.0.1:1880)
   --hilos <n>           hilos de trabajo de tokio; con 1 todo corre en un solo
                         hilo (planificador current_thread), que suele ir más
-                        rápido con nodos function; por defecto, uno por núcleo";
+                        rápido con nodos function; por defecto, uno por núcleo
+  --tcp-limite <MiB>    lo que un «tcp in» acumula como mucho por conexión a la
+                        espera del separador o del cierre; si un mensaje lo
+                        supera, se cierra la conexión (por defecto, 64)";
 
 struct Args {
     flows: String,
@@ -45,6 +49,7 @@ struct Args {
     editor: Option<String>,
     /// `None`: lo que elija tokio (un hilo por núcleo).
     threads: Option<usize>,
+    tcp: TcpSettings,
 }
 
 /// `0.0.0.0:1880`, `127.0.0.1:8080` o solo el puerto (`8080`).
@@ -63,6 +68,14 @@ fn parse_threads(text: &str) -> Result<usize> {
     }
 }
 
+/// El tope de los `tcp in`: un entero de MiB de 1 en adelante, en bytes.
+fn parse_tcp_limit(text: &str) -> Result<usize> {
+    match text.parse::<usize>().ok().and_then(|n| n.checked_mul(1024 * 1024)) {
+        Some(bytes) if bytes > 0 => Ok(bytes),
+        _ => bail!("tope no válido para --tcp-limite: «{text}» (deben ser 1 MiB o más)"),
+    }
+}
+
 fn parse_args() -> Result<Args> {
     parse_args_from(std::env::args().skip(1))
 }
@@ -75,6 +88,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut admin_hosts = Vec::new();
     let mut editor = None;
     let mut threads = None;
+    let mut tcp = TcpSettings::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" | "--ayuda" => {
@@ -99,6 +113,9 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--hilos" => {
                 threads = Some(parse_threads(&args.next().context("falta el número tras --hilos")?)?);
             }
+            "--tcp-limite" => {
+                tcp.max_pending = parse_tcp_limit(&args.next().context("falta el tope tras --tcp-limite")?)?;
+            }
             other if other.starts_with('-') => bail!("opción desconocida: {other}"),
             _ if flows.is_some() => bail!("sobra el argumento «{arg}»"),
             _ => flows = Some(arg),
@@ -116,6 +133,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
         admin_hosts,
         editor,
         threads,
+        tcp,
     })
 }
 
@@ -164,10 +182,11 @@ async fn run(args: Args) -> Result<()> {
     }
 
     let flow = Flow::from_file(path)?;
-    let registry = match args.http_listen {
-        None => Registry::with_builtins(),
-        Some(listen) => registry_listening_on(listen)?,
-    };
+    let mut registry = Registry::with_builtins();
+    tcp::register(&mut registry, args.tcp.clone());
+    if let Some(listen) = args.http_listen {
+        register_http_on(&mut registry, listen)?;
+    }
     let runtime = Runtime::start_with_context(&flow, &registry, stores)
         .with_context(|| format!("no se pudo desplegar {path}"))?;
     info!("{} nodos en marcha desde {path}; Ctrl-C para salir", runtime.node_count());
@@ -194,6 +213,7 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
     }
     // Los `http in` usan el mismo servidor salvo que se pida otro puerto.
     let mut registry = Registry::with_builtins();
+    tcp::register(&mut registry, args.tcp.clone());
     let mount = match args.http_listen {
         Some(http_listen) if http_listen != listen => {
             http::register(&mut registry, HttpSettings { listen: http_listen, ..HttpSettings::default() });
@@ -237,16 +257,15 @@ async fn run_admin(args: &Args, listen: SocketAddr, _stores: ContextStores) -> R
     bail!("{option} ({listen}): la API de administración necesita ferrored compilado con la feature «http»")
 }
 
-/// Los nodos de serie, con el servidor de los `http in` en `listen`.
+/// Pone el servidor de los `http in` en `listen`.
 #[cfg(feature = "http")]
-fn registry_listening_on(listen: SocketAddr) -> Result<Registry> {
-    let mut registry = Registry::with_builtins();
-    http::register(&mut registry, HttpSettings { listen, ..HttpSettings::default() });
-    Ok(registry)
+fn register_http_on(registry: &mut Registry, listen: SocketAddr) -> Result<()> {
+    http::register(registry, HttpSettings { listen, ..HttpSettings::default() });
+    Ok(())
 }
 
 #[cfg(not(feature = "http"))]
-fn registry_listening_on(listen: SocketAddr) -> Result<Registry> {
+fn register_http_on(_registry: &mut Registry, listen: SocketAddr) -> Result<()> {
     bail!("--http {listen}: los nodos HTTP necesitan ferrored compilado con la feature «http»")
 }
 
@@ -294,6 +313,17 @@ mod tests {
             assert!(format!("{err:#}").contains("--hilos"), "{bad}: {err:#}");
         }
         assert!(parse(&["f.json", "--hilos"]).is_err());
+    }
+
+    #[test]
+    fn tcp_limite_en_mib() {
+        assert_eq!(parse(&["f.json"]).unwrap().tcp.max_pending, 64 * 1024 * 1024);
+        assert_eq!(parse(&["--tcp-limite", "2", "f.json"]).unwrap().tcp.max_pending, 2 * 1024 * 1024);
+        for bad in ["0", "-1", "1.5", "2MiB", "18446744073709551615", ""] {
+            let err = parse(&["--tcp-limite", bad, "f.json"]).err().unwrap();
+            assert!(format!("{err:#}").contains("--tcp-limite"), "{bad}: {err:#}");
+        }
+        assert!(parse(&["f.json", "--tcp-limite"]).is_err());
     }
 
     #[test]
