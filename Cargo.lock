@@ -1132,6 +1132,7 @@ dependencies = [
  "rquickjs",
  "rumqttc",
  "rumqttd",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "serde",

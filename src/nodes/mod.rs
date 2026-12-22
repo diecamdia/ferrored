@@ -5,6 +5,8 @@ mod change;
 mod config;
 mod debug;
 mod delay;
+#[cfg(all(feature = "exec", unix))]
+mod exec;
 mod file;
 mod function;
 #[cfg(feature = "http")]
@@ -48,6 +50,8 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("rhai", rhai::build);
     registry.register("json", json::build);
     registry.register("template", template::build);
+    #[cfg(all(feature = "exec", unix))]
+    registry.register("exec", exec::build);
     registry.register("file", file::build_out);
     registry.register("file in", file::build_in);
     registry.register("mqtt-broker", config::build);

@@ -1,0 +1,297 @@
+[
+    {
+        "id": "f1a0c0de0000001c",
+        "type": "tab",
+        "label": "exec",
+        "disabled": false,
+        "info": "Un comando con sus tres salidas, uno en modo spawn que se corta a los 2 segundos y otro que se para con msg.kill. Necesita la feature exec."
+    },
+    {
+        "id": "fcb2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de0000001c",
+        "name": "una carpeta",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "/",
+        "payloadType": "str",
+        "x": 140,
+        "y": 80,
+        "wires": [
+            [
+                "fcb2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "fcb2c3d400000002",
+        "type": "exec",
+        "z": "f1a0c0de0000001c",
+        "name": "df",
+        "command": "df -h",
+        "addpay": "payload",
+        "append": "",
+        "useSpawn": "false",
+        "timer": "",
+        "winHide": false,
+        "oldrc": false,
+        "x": 320,
+        "y": 80,
+        "wires": [
+            [
+                "fcb2c3d400000003"
+            ],
+            [
+                "fcb2c3d400000004"
+            ],
+            [
+                "fcb2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "fcb2c3d400000003",
+        "type": "debug",
+        "z": "f1a0c0de0000001c",
+        "name": "stdout",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 520,
+        "y": 40,
+        "wires": []
+    },
+    {
+        "id": "fcb2c3d400000004",
+        "type": "debug",
+        "z": "f1a0c0de0000001c",
+        "name": "stderr",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 520,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "fcb2c3d400000005",
+        "type": "debug",
+        "z": "f1a0c0de0000001c",
+        "name": "código",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 520,
+        "y": 120,
+        "wires": []
+    },
+    {
+        "id": "fcb2c3d400000006",
+        "type": "inject",
+        "z": "f1a0c0de0000001c",
+        "name": "contar",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 200,
+        "wires": [
+            [
+                "fcb2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "fcb2c3d400000007",
+        "type": "exec",
+        "z": "f1a0c0de0000001c",
+        "name": "2 s como mucho",
+        "command": "bash -c \"for n in 1 2 3 4 5 6; do echo $n; sleep 0.7; done\"",
+        "addpay": "",
+        "append": "",
+        "useSpawn": "true",
+        "timer": "2",
+        "winHide": false,
+        "oldrc": false,
+        "x": 320,
+        "y": 200,
+        "wires": [
+            [
+                "fcb2c3d400000008"
+            ],
+            [],
+            [
+                "fcb2c3d400000009"
+            ]
+        ]
+    },
+    {
+        "id": "fcb2c3d400000008",
+        "type": "debug",
+        "z": "f1a0c0de0000001c",
+        "name": "según llega",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 520,
+        "y": 180,
+        "wires": []
+    },
+    {
+        "id": "fcb2c3d400000009",
+        "type": "debug",
+        "z": "f1a0c0de0000001c",
+        "name": "cortado",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 520,
+        "y": 220,
+        "wires": []
+    },
+    {
+        "id": "fcb2c3d40000000a",
+        "type": "inject",
+        "z": "f1a0c0de0000001c",
+        "name": "esperar",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 300,
+        "wires": [
+            [
+                "fcb2c3d40000000c"
+            ]
+        ]
+    },
+    {
+        "id": "fcb2c3d40000000b",
+        "type": "inject",
+        "z": "f1a0c0de0000001c",
+        "name": "parar",
+        "props": [
+            {
+                "p": "kill",
+                "v": "SIGINT",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1.5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 340,
+        "wires": [
+            [
+                "fcb2c3d40000000c"
+            ]
+        ]
+    },
+    {
+        "id": "fcb2c3d40000000c",
+        "type": "exec",
+        "z": "f1a0c0de0000001c",
+        "name": "sleep",
+        "command": "sleep 60",
+        "addpay": "",
+        "append": "",
+        "useSpawn": "false",
+        "timer": "",
+        "winHide": false,
+        "oldrc": false,
+        "x": 320,
+        "y": 300,
+        "wires": [
+            [],
+            [],
+            [
+                "fcb2c3d40000000d"
+            ]
+        ]
+    },
+    {
+        "id": "fcb2c3d40000000d",
+        "type": "debug",
+        "z": "f1a0c0de0000001c",
+        "name": "parado",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 520,
+        "y": 300,
+        "wires": []
+    }
+]

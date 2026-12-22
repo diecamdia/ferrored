@@ -28,6 +28,10 @@ websocket = ["http", "dep:tokio-tungstenite", "dep:futures-util", "futures-util/
 # rustls y su proveedor criptográfico por defecto (aws-lc-rs, el mismo que
 # usa la feature `https`). Por defecto; sin ella, `--no-default-features`.
 tls = ["dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "rumqttc/use-rustls-no-provider"]
+# Nodo exec, que ejecuta comandos del sistema. No va por defecto porque da
+# acceso a la máquina a quien pueda desplegar flujos. Solo en Unix:
+# `cargo build --features exec`.
+exec = ["dep:rustix", "tokio/process"]
 
 [dependencies]
 anyhow = "1"
@@ -66,6 +70,10 @@ tokio-tungstenite = { version = "0.26", default-features = false, features = ["h
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+# Señales a grupos de procesos (nodo exec). La 0.38, que ya usa async-opcua.
+rustix = { version = "0.38", default-features = false, features = ["std", "process"], optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }

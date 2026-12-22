@@ -218,7 +218,7 @@ fn escape_html(text: &str, out: &mut String) {
 
 /// `String(x)` de JavaScript: los arrays se unen con comas y los objetos
 /// quedan en `[object Object]`.
-fn js_string(value: &Variant) -> String {
+pub(super) fn js_string(value: &Variant) -> String {
     match value {
         Variant::Array(items) => items
             .iter()
