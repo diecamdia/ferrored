@@ -908,6 +908,7 @@ Opciones:
 cargo run --features http -- --editor ~/node-red --admin 0.0.0.0:1880 flows.json   # accesible desde otras máquinas
 cargo run --features http -- --admin 1880 flows.json                              # solo la API, sin editor
 cargo run --features http -- --editor ~/node-red --http 8080 flows.json          # http in en otro puerto
+cargo run --features http -- --editor ~/node-red --admin-usuarios usuarios.json flows.json   # con usuario y contraseña
 ```
 
 `--editor` sin `--admin` escucha solo en local (`127.0.0.1:1880`). Como en
@@ -919,14 +920,61 @@ con la revisión para detectar despliegues de otro y `reload` para releer el
 fichero), `/flows/state`, `/settings`, `/settings/user`, `/nodes`,
 `/nodes/messages`, `/icons`, `/locales`, `/plugins`, `/credentials`,
 `/context`, `POST /inject/<id>`, `POST /debug/<id>/<enable|disable>` y el
-WebSocket `/comms`.
+WebSocket `/comms`; con usuarios, también `/auth/login`, `/auth/token` y
+`/auth/revoke`.
 
-Diferencias con Node-RED:
+### Usuarios y contraseñas
 
-- **No hay autenticación** (`adminAuth`): cualquiera que llegue al puerto
-  puede leer y desplegar flujos (y, con un nodo `file`, escribir cualquier
-  fichero). Por eso `--editor` escucha en local si no se dice otra cosa, y
-  ferrored avisa al arrancar si la API escucha en otra dirección.
+Sin más opciones la API **no pide contraseña**: cualquiera que llegue al
+puerto puede leer y desplegar flujos (y, con un nodo `file`, escribir
+cualquier fichero). Por eso `--editor` escucha en local si no se dice otra
+cosa, y ferrored avisa al arrancar si la API escucha en otra dirección.
+
+Con `--admin-usuarios <fichero.json>` hay que entrar con usuario y contraseña,
+como con `adminAuth` en Node-RED, y el editor enseña su pantalla de acceso. El
+fichero es ese mismo objeto, en JSON:
+
+```json
+{
+  "type": "credentials",
+  "users": [
+    {"username": "ana", "password": "$2b$08$…", "permissions": "*"},
+    {"username": "panel", "password": "$2b$08$…", "permissions": "read"}
+  ],
+  "sessionExpiryTime": 604800
+}
+```
+
+- `password` es el hash bcrypt de la contraseña, el que da
+  `npx node-red admin hash-pw` (`$2a$`, `$2b$` o `$2y$`).
+- `permissions` es `*` (todo) o `read` (ver los flujos, el contexto, la barra
+  de depuración y el estado, sin cambiar ni pulsar nada).
+- `sessionExpiryTime` son los segundos que dura una sesión; si no está, una
+  semana, como en Node-RED.
+- Cualquier otra cosa (`default` para el acceso anónimo, `strategy` para
+  OAuth, `tokens`, permisos sueltos como `flows.read`…) no está soportada y
+  ferrored no arranca. El fichero solo se lee al arrancar.
+- Tras 5 fallos con un usuario desde una misma dirección, o 50 desde
+  cualquiera, ese usuario no puede entrar desde ahí (o desde ningún sitio)
+  hasta 10 minutos después del primero.
+- **Los `http in` no piden contraseña**, aunque compartan el puerto: `adminAuth`
+  tampoco los protege en Node-RED. También son públicos los ficheros del
+  editor (la página, sus scripts, textos e iconos), que se cargan antes de
+  entrar.
+- ferrored no sirve HTTPS: fuera de una red de confianza, las contraseñas
+  necesitan delante un proxy que lo ponga (y `--admin-host` con su nombre).
+  Detrás de un proxy, todas las conexiones parecen venir de su dirección, y el
+  límite de 5 fallos cuenta para todos los que prueben ese usuario.
+
+### Diferencias con Node-RED
+
+- **Autenticación**: las sesiones se guardan solo en memoria, así que al
+  reiniciar ferrored hay que volver a entrar (Node-RED las guarda en
+  `.sessions.json`). Un usuario puede tener 100 abiertas; al pasarse, se cierra
+  la más antigua. El token solo se admite en la cabecera `Authorization`, no
+  en `?access_token=`. Quien solo tiene `read` no ve el valor de ninguna
+  credencial de los nodos, solo si está puesta; en Node-RED ve las que no son
+  de tipo contraseña.
 - **Protección frente a webs ajenas**: aunque escuche en `127.0.0.1`, el
   navegador también llega a la API. Para que una página cualquiera no pueda
   desplegar flujos (CSRF), abrir `/comms` ni leer la API con DNS rebinding,

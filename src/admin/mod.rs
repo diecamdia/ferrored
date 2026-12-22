@@ -12,7 +12,11 @@
 //! Las peticiones que no son de la API van a los `http in` del despliegue en
 //! marcha (con [`HttpMount`]), como en Node-RED, donde el editor y los nodos
 //! HTTP comparten el puerto 1880.
+//!
+//! Con [`AdminOptions::auth`] hay que entrar con usuario y contraseña, como
+//! con `adminAuth` en Node-RED.
 
+mod auth;
 mod comms;
 mod editor;
 mod encode;
@@ -48,6 +52,8 @@ use crate::msg::Msg;
 use crate::nodes::http::{HttpMount, HttpResponse};
 use crate::runtime::{Events, Registry, Runtime};
 use crate::variant::Variant;
+pub use auth::AdminAuth;
+use auth::{Access, Session};
 use comms::Hub;
 use editor::Install;
 
@@ -74,6 +80,9 @@ pub struct AdminOptions {
     /// Nombres de host, además de IP, `localhost` y `.local`, con los que se
     /// puede llegar a la API (`--admin-host`); ver [`guard`].
     pub allowed_hosts: Vec<String>,
+    /// Los usuarios que pueden entrar (`--admin-usuarios`). Sin ellos, la API
+    /// no pide contraseña.
+    pub auth: Option<AdminAuth>,
 }
 
 /// La API de administración y el despliegue que controla.
@@ -89,10 +98,12 @@ struct Inner {
     stores: Arc<ContextStores>,
     mount: Option<HttpMount>,
     allowed_hosts: Vec<String>,
+    auth: Option<Arc<AdminAuth>>,
     hub: Arc<Hub>,
     state: tokio::sync::Mutex<State>,
     deployed: Mutex<Deployed>,
-    user_settings: Mutex<Value>,
+    /// Los ajustes del editor de cada usuario; sin usuarios, los de "".
+    user_settings: Mutex<HashMap<String, Value>>,
     cancel: CancellationToken,
 }
 
@@ -134,10 +145,11 @@ impl Admin {
                 stores: Arc::new(options.stores),
                 mount: options.mount,
                 allowed_hosts: options.allowed_hosts,
+                auth: options.auth.map(Arc::new),
                 hub: Arc::default(),
                 state: tokio::sync::Mutex::default(),
                 deployed: Mutex::default(),
-                user_settings: Mutex::new(json!({})),
+                user_settings: Mutex::default(),
                 cancel: CancellationToken::new(),
             }),
         })
@@ -365,21 +377,46 @@ impl Inner {
             return rejected;
         }
 
+        // Con usuarios, nada llega a las rutas de la API sin su permiso: lo
+        // que no está en la lista de `auth::access` va directo a los `http in`.
+        let mut session = None;
+        if let Some(auth) = &self.auth {
+            match auth::access(&method, &parts) {
+                None => return self.outside(req, peer, &path).await,
+                Some(Access::Public) => {}
+                Some(Access::Needs(permission)) => {
+                    match auth.authorize(req.headers(), permission) {
+                        Ok(found) => session = Some(found),
+                        Err(rejected) => return *rejected,
+                    }
+                }
+            }
+            match parts.as_slice() {
+                ["auth", "login"] => return auth.login_prompts(),
+                ["auth", "token"] => return auth.token(req, peer.ip()).await,
+                ["auth", "revoke"] => return auth.revoke(req).await,
+                _ => {}
+            }
+        }
+        let session = session.as_ref();
+
         match parts.as_slice() {
             [""] if get => self.index().await,
             ["comms"] if get => self.comms(req),
             ["flows"] if get => self.get_flows(&req).await,
             ["flows"] if post => self.post_flows(req).await,
             ["flows", "state"] if get => json_response(StatusCode::OK, json!({"state": "start"})),
-            ["settings"] if get => json_response(StatusCode::OK, self.settings()),
+            ["settings"] if get => json_response(StatusCode::OK, self.settings(session)),
             ["settings", "user"] if get => json_response(
                 StatusCode::OK,
                 self.user_settings
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
+                    .get(session.map_or("", Session::username))
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             ),
-            ["settings", "user"] if post => self.post_user_settings(req).await,
+            ["settings", "user"] if post => self.post_user_settings(req, session).await,
             ["theme"] if get => json_response(
                 StatusCode::OK,
                 self.editor.as_ref().map_or(json!({}), Install::theme),
@@ -441,7 +478,13 @@ impl Inner {
             }
             ["credentials", _kind, id] if get => {
                 let state = self.state.lock().await;
-                json_response(StatusCode::OK, flows::safe_credentials(&state.flows, id))
+                // Quien solo puede leer no ve ningún valor: por el nombre del
+                // campo no siempre se sabe si es un secreto.
+                let values = session.is_none_or(|s| s.can("credentials.write"));
+                json_response(
+                    StatusCode::OK,
+                    flows::safe_credentials(&state.flows, id, values),
+                )
             }
             ["context", rest @ ..] if get || method == Method::DELETE => {
                 self.context(&method, rest, &query)
@@ -465,14 +508,19 @@ impl Inner {
                 )
                 .await
             }
-            _ => match &self.mount {
-                Some(mount) => mount.handle(req, peer).await,
-                None => text_response(
-                    StatusCode::NOT_FOUND,
-                    "text/plain; charset=utf-8",
-                    format!("Cannot {method} {path}"),
-                ),
-            },
+            _ => self.outside(req, peer, &path).await,
+        }
+    }
+
+    /// Lo que no es de la API: los `http in`, si comparten el puerto.
+    async fn outside(&self, req: Request<Incoming>, peer: SocketAddr, path: &str) -> HttpResponse {
+        match &self.mount {
+            Some(mount) => mount.handle(req, peer).await,
+            None => text_response(
+                StatusCode::NOT_FOUND,
+                "text/plain; charset=utf-8",
+                format!("Cannot {} {path}", req.method()),
+            ),
         }
     }
 
@@ -487,7 +535,9 @@ impl Inner {
         ];
         const EDITOR: &[&str] = &["red", "vendor", "types", "favicon.ico"];
         let first = parts.first().copied().unwrap_or_default();
-        if !API.contains(&first) && !(self.editor.is_some() && EDITOR.contains(&first)) {
+        // Solo estas de `/auth`: un `http in` puede tener las demás.
+        let auth = self.auth.is_some() && matches!(parts, ["auth", "login" | "token" | "revoke"]);
+        if !API.contains(&first) && !(self.editor.is_some() && EDITOR.contains(&first)) && !auth {
             return None;
         }
         let header = |name| req.headers().get(name).and_then(|v: &HeaderValue| v.to_str().ok());
@@ -557,10 +607,11 @@ impl Inner {
         let accept = comms::accept_key(key);
         let hub = self.hub.clone();
         let cancel = self.cancel.clone();
+        let auth = self.auth.clone();
         let upgrade = hyper::upgrade::on(&mut req);
         tokio::spawn(async move {
             match upgrade.await {
-                Ok(upgraded) => comms::serve(upgraded, hub, cancel).await,
+                Ok(upgraded) => comms::serve(upgraded, hub, cancel, auth).await,
                 Err(e) => warn!("comms: no se pudo abrir el WebSocket: {e}"),
             }
         });
@@ -654,7 +705,7 @@ impl Inner {
         }
     }
 
-    fn settings(&self) -> Value {
+    fn settings(&self, session: Option<&Session>) -> Value {
         let version = self
             .editor
             .as_ref()
@@ -664,7 +715,7 @@ impl Inner {
             .as_ref()
             .map(Install::languages)
             .unwrap_or_default();
-        json!({
+        let mut settings = json!({
             // ferrored no consulta versiones nuevas: sin la pregunta del editor.
             "telemetryEnabled": false,
             "httpNodeRoot": "/",
@@ -689,10 +740,18 @@ impl Inner {
                 "multiplayer": {"enabled": false},
                 "languages": languages,
             },
-        })
+        });
+        if let Some(session) = session {
+            settings["user"] = session.describe();
+        }
+        settings
     }
 
-    async fn post_user_settings(&self, req: Request<Incoming>) -> HttpResponse {
+    async fn post_user_settings(
+        &self,
+        req: Request<Incoming>,
+        session: Option<&Session>,
+    ) -> HttpResponse {
         let body = match read_json(req).await {
             Ok(body) => body,
             Err(response) => return response,
@@ -707,7 +766,8 @@ impl Inner {
         // Es un ajuste del runtime, no del usuario (y en ferrored, siempre no).
         changes.remove("telemetryEnabled");
         let mut settings = self.user_settings.lock().unwrap_or_else(|e| e.into_inner());
-        if let Value::Object(current) = &mut *settings {
+        let user = session.map_or("", Session::username).to_string();
+        if let Value::Object(current) = settings.entry(user).or_insert_with(|| json!({})) {
             current.extend(changes);
         }
         empty_response(StatusCode::NO_CONTENT)

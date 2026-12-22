@@ -360,6 +360,7 @@ async fn listener_on_the_admin_api_port() {
         stores: ContextStores::default(),
         mount: Some(mount),
         allowed_hosts: Vec::new(),
+        auth: None,
     })
     .unwrap();
     admin.start().await.unwrap();

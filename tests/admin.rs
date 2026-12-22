@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::Arrivals;
-use ferrored::admin::{Admin, AdminOptions};
+use ferrored::admin::{Admin, AdminAuth, AdminOptions};
 use ferrored::context::ContextStores;
 use ferrored::nodes::http::{self, HttpMount, HttpSettings};
 use serde_json::{Value, json};
@@ -91,6 +91,10 @@ impl Server {
 
 /// Arranca la API con los `http in` en el mismo puerto.
 async fn start(name: &str, flows: Value, editor: Option<&Path>) -> Server {
+    start_with(name, flows, editor, None).await
+}
+
+async fn start_with(name: &str, flows: Value, editor: Option<&Path>, auth: Option<AdminAuth>) -> Server {
     let dir = temp_dir(name);
     let flows_file = dir.join("flows.json");
     std::fs::write(&flows_file, flows.to_string()).unwrap();
@@ -113,6 +117,7 @@ async fn start(name: &str, flows: Value, editor: Option<&Path>) -> Server {
         stores: ContextStores::default(),
         mount: Some(mount),
         allowed_hosts: Vec::new(),
+        auth,
     })
     .unwrap();
     admin.start().await.unwrap();
@@ -720,6 +725,7 @@ fn a_folder_without_node_red_is_an_error() {
         stores: ContextStores::default(),
         mount: None,
         allowed_hosts: Vec::new(),
+        auth: None,
     })
     .err()
     .expect("debería fallar");
@@ -808,4 +814,377 @@ async fn cross_site_websocket_is_rejected() {
     let n = timeout(WAIT, stream.read(&mut buf)).await.unwrap().unwrap();
     let head = String::from_utf8_lossy(&buf[..n]);
     assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+}
+
+// ---------------------------------------------------------------------------
+// Usuarios y contraseñas (`--admin-usuarios`)
+
+/// Dos usuarios: «ana», con todos los permisos, y «leo», que solo lee. Los
+/// hashes son los de «clave-ana» y «clave-leo» con el coste mínimo.
+fn users(session_seconds: u64) -> AdminAuth {
+    let hash = |password: &str| bcrypt::hash(password, 4).unwrap();
+    let config = json!({
+        "type": "credentials",
+        "sessionExpiryTime": session_seconds,
+        "users": [
+            {"username": "ana", "password": hash("clave-ana"), "permissions": "*"},
+            {"username": "leo", "password": hash("clave-leo"), "permissions": "read"},
+        ],
+    });
+    AdminAuth::from_json(&config.to_string()).unwrap()
+}
+
+impl Server {
+    /// Como la pantalla de acceso del editor: un formulario.
+    async fn login(&self, username: &str, password: &str) -> (u16, Value) {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", "node-red-editor")
+            .append_pair("grant_type", "password")
+            .append_pair("scope", "")
+            .append_pair("username", username)
+            .append_pair("password", password)
+            .finish();
+        let request = self.client.post(self.url("/auth/token"));
+        let request = request.header("content-type", "application/x-www-form-urlencoded; charset=UTF-8");
+        let response = request.body(body).send().await.unwrap();
+        (response.status().as_u16(), response.json_text().await)
+    }
+
+    async fn token(&self, username: &str, password: &str) -> String {
+        let (status, body) = self.login(username, password).await;
+        assert_eq!(status, 200, "{body}");
+        body["access_token"].as_str().unwrap().to_string()
+    }
+
+    /// Una petición con un token (vacío: sin él).
+    async fn with_token(&self, method: &str, path: &str, token: &str, body: Value) -> (u16, String) {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut request = self
+            .client
+            .request(method, self.url(path))
+            .header("Node-RED-API-Version", "v2")
+            .header("content-type", "application/json");
+        if !token.is_empty() {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response = request.body(body.to_string()).send().await.unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    }
+
+    async fn read(&self, path: &str, token: &str) -> Value {
+        let (status, body) = self.with_token("GET", path, token, json!({})).await;
+        assert_eq!(status, 200, "GET {path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+}
+
+const READS: &[&str] = &[
+    "/flows", "/flows/state", "/settings", "/settings/user", "/nodes", "/nodes/messages", "/icons",
+    "/plugins", "/plugins/messages", "/credentials/mqtt-broker/b1", "/context/global",
+];
+
+const WRITES: &[(&str, &str)] = &[
+    ("POST", "/flows"),
+    ("POST", "/settings/user"),
+    ("DELETE", "/context/global/x?store=memory"),
+    ("POST", "/inject/i1"),
+    ("POST", "/debug/disable"),
+    ("POST", "/debug/d1/disable"),
+];
+
+#[tokio::test]
+async fn the_api_needs_a_token_and_the_right_permission() {
+    let install = fake_node_red();
+    let server = start_with("auth", inject_to_sink(), Some(&install), Some(users(60))).await;
+
+    // Sin token, o con uno inventado, nada de la API.
+    for token in ["", "inventado"] {
+        for path in READS {
+            assert_eq!(server.with_token("GET", path, token, json!({})).await.0, 401, "GET {path}");
+        }
+        for (method, path) in WRITES {
+            assert_eq!(server.with_token(method, path, token, json!([])).await.0, 401, "{method} {path}");
+        }
+        assert_eq!(server.with_token("POST", "/auth/revoke", token, json!({})).await.0, 401);
+        // Ni disimulando la ruta.
+        for path in ["//flows", "/%66lows", "/flows%2Fstate", "/flows?access_token=x"] {
+            assert_eq!(server.with_token("GET", path, token, json!({})).await.0, 401, "GET {path}");
+        }
+    }
+
+    // Lo que carga el navegador antes de entrar sí es público.
+    for path in [
+        "/", "/red/red.min.js", "/theme", "/locales/editor?lng=es-ES", "/icons/node-red/inject.svg",
+        "/resources/node-red-contrib-prueba/lib.js", "/debug/view/debug-utils.js", "/auth/login",
+    ] {
+        assert_eq!(server.get(path).await.0, 200, "GET {path}");
+    }
+
+    // «leo» lee todo y no cambia nada.
+    let leo = server.token("leo", "clave-leo").await;
+    for path in READS {
+        assert_eq!(server.with_token("GET", path, &leo, json!({})).await.0, 200, "GET {path}");
+    }
+    for (method, path) in WRITES {
+        assert_eq!(server.with_token(method, path, &leo, json!([])).await.0, 401, "{method} {path}");
+    }
+    assert_eq!(server.read("/flows", &leo).await["flows"], inject_to_sink());
+    assert_eq!(
+        server.read("/settings", &leo).await["user"],
+        json!({"username": "leo", "permissions": ["read"]})
+    );
+
+    // «ana» puede con todo.
+    let ana = server.token("ana", "clave-ana").await;
+    let rev = server.read("/flows", &ana).await["rev"].clone();
+    let deploy = json!({"flows": inject_to_sink(), "rev": rev});
+    assert_eq!(server.with_token("POST", "/flows", &ana, deploy).await.0, 200);
+    assert_eq!(server.with_token("POST", "/inject/i1", &ana, json!({})).await.0, 200);
+    assert_eq!(server.with_token("POST", "/debug/d1/disable", &ana, json!({})).await.0, 201);
+
+    // Los ajustes del editor son de cada usuario.
+    assert_eq!(server.with_token("POST", "/settings/user", &ana, json!({"a": 1})).await.0, 204);
+    assert_eq!(server.read("/settings/user", &ana).await, json!({"a": 1}));
+    assert_eq!(server.read("/settings/user", &leo).await, json!({}));
+    server.admin.shutdown().await;
+}
+
+#[tokio::test]
+async fn login_answers_like_node_red() {
+    let server = start_with("login", json!([]), None, Some(users(60))).await;
+    let login = server.get_json("/auth/login").await;
+    assert_eq!(login["type"], "credentials");
+    assert_eq!(login["prompts"][0], json!({"id": "username", "type": "text", "label": "user.username"}));
+    assert_eq!(login["prompts"][1]["type"], "password");
+
+    let (status, body) = server.login("ana", "clave-ana").await;
+    assert_eq!(status, 200);
+    assert_eq!(body["token_type"], "Bearer");
+    assert_eq!(body["expires_in"], 60);
+
+    for (user, password) in [("ana", "clave-leo"), ("nadie", "clave-ana"), ("ana", "CLAVE-ANA")] {
+        let (status, body) = server.login(user, password).await;
+        assert_eq!((status, &body["error"]), (403, &json!("invalid_grant")), "{user}");
+    }
+    assert_eq!(server.login("", "x").await.0, 400);
+
+    // También como JSON, como node-red-admin, y pidiendo menos permisos.
+    let ask = |client: &str, grant: &str, scope: &str| {
+        json!({"client_id": client, "grant_type": grant, "scope": scope,
+               "username": "ana", "password": "clave-ana"})
+    };
+    let token = |body: Value| server.with_token("POST", "/auth/token", "", body);
+    let (status, body) = token(ask("node-red-admin", "password", "flows.read")).await;
+    assert_eq!(status, 200, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let narrow = body["access_token"].as_str().unwrap();
+    assert_eq!(server.with_token("GET", "/flows", narrow, json!({})).await.0, 200);
+    assert_eq!(server.with_token("GET", "/settings", narrow, json!({})).await.0, 401);
+    assert_eq!(token(ask("otro", "password", "*")).await.0, 401);
+    assert_eq!(token(ask("node-red-admin", "refresh_token", "*")).await.0, 501);
+    assert_eq!(token(json!({"client_id": 1})).await.0, 400);
+    let huge = json!({"client_id": "x".repeat(100_000)});
+    assert_eq!(token(huge).await.0, 413);
+    server.admin.shutdown().await;
+}
+
+#[tokio::test]
+async fn too_many_failed_logins_are_blocked() {
+    let server = start_with("intentos", json!([]), None, Some(users(60))).await;
+    // A la vez, para que ninguno se cuele antes de contar los demás.
+    let tries = futures(8, || server.login("ana", "mala")).await;
+    assert_eq!(tries.iter().filter(|(status, _)| *status == 403).count(), 5, "{tries:?}");
+    assert_eq!(tries.iter().filter(|(status, _)| *status == 429).count(), 3, "{tries:?}");
+    // Ni con la contraseña buena, hasta que pase el tiempo; los demás, sí.
+    assert_eq!(server.login("ana", "clave-ana").await.0, 429);
+    assert_eq!(server.login("leo", "clave-leo").await.0, 200);
+    server.admin.shutdown().await;
+}
+
+/// Lanza `n` peticiones a la vez y espera a todas.
+async fn futures<F: Future>(n: usize, make: impl Fn() -> F) -> Vec<F::Output> {
+    let mut pending: Vec<_> = (0..n).map(|_| (Box::pin(make()), None)).collect();
+    std::future::poll_fn(|cx| {
+        for (future, output) in &mut pending {
+            if output.is_none()
+                && let std::task::Poll::Ready(value) = future.as_mut().poll(cx)
+            {
+                *output = Some(value);
+            }
+        }
+        if pending.iter().all(|(_, output)| output.is_some()) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    pending.into_iter().filter_map(|(_, output)| output).collect()
+}
+
+#[tokio::test]
+async fn read_only_users_never_see_credentials() {
+    // «dsn» no parece un secreto por el nombre, pero puede llevar uno.
+    let flows = json!([
+        {"id": "b1", "type": "mqtt-broker", "broker": "127.0.0.1", "port": "1",
+         "credentials": {"user": "usuario-mqtt", "password": "secreto-1", "dsn": "x://y:secreto-2@z"}}
+    ]);
+    let server = start_with("secretos", flows, None, Some(users(60))).await;
+    let leo = server.token("leo", "clave-leo").await;
+    assert_eq!(
+        server.read("/credentials/mqtt-broker/b1", &leo).await,
+        json!({"has_user": true, "has_password": true, "has_dsn": true})
+    );
+    for path in READS {
+        let (_, body) = server.with_token("GET", path, &leo, json!({})).await;
+        assert!(!body.contains("secreto") && !body.contains("usuario-mqtt"), "GET {path}: {body}");
+    }
+    let ana = server.token("ana", "clave-ana").await;
+    assert_eq!(server.read("/credentials/mqtt-broker/b1", &ana).await["user"], "usuario-mqtt");
+    server.admin.shutdown().await;
+}
+
+/// Los `http in` del mismo puerto no piden autenticación, tampoco los que
+/// tienen una ruta o un método que la API no usa.
+#[tokio::test]
+async fn http_in_stays_public_with_users() {
+    let mut flows = vec![
+        json!({"id": "r1", "type": "http response", "statusCode": "", "headers": {}, "wires": []}),
+    ];
+    for (i, (method, url)) in
+        [("get", "/hola"), ("get", "/auth/callback"), ("post", "/auth/login"), ("put", "/flows")]
+            .iter()
+            .enumerate()
+    {
+        flows.push(json!({"id": format!("h{i}"), "type": "http in", "url": url, "method": method,
+                          "wires": [["r1"]]}));
+    }
+    let server = start_with("publicos", Value::Array(flows), None, Some(users(60))).await;
+    for (method, path) in [
+        ("GET", "/hola?x=1"), ("GET", "/auth/callback"), ("POST", "/auth/login"), ("PUT", "/flows"),
+    ] {
+        assert_eq!(server.with_token(method, path, "", json!({"x": 1})).await.0, 200, "{method} {path}");
+    }
+    assert_eq!(server.get("/flows").await.0, 401);
+    server.admin.shutdown().await;
+}
+
+/// `Origin` y `Host` se comprueban igual, también en `/auth/*`.
+#[tokio::test]
+async fn origin_and_host_are_checked_with_users() {
+    let server = start_with("auth-origen", inject_to_sink(), None, Some(users(60))).await;
+    let ana = server.token("ana", "clave-ana").await;
+    let evil = [("origin", "http://evil.example"), ("host", "evil.example")];
+    for (name, value) in evil {
+        for path in ["/inject/i1", "/auth/token", "/auth/revoke"] {
+            let request = self::request(&server, path, &ana).header(name, value);
+            assert_eq!(request.send().await.unwrap().status().as_u16(), 403, "{name} {path}");
+        }
+    }
+    let own = format!("http://{}", server.addr);
+    let response = request(&server, "/inject/i1", &ana).header("origin", own).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    server.admin.shutdown().await;
+}
+
+fn request(server: &Server, path: &str, token: &str) -> reqwest::RequestBuilder {
+    server.client.post(server.url(path)).header("authorization", format!("Bearer {token}"))
+}
+
+impl Comms {
+    /// El siguiente mensaje de texto tal cual, o `None` si se cierra.
+    async fn next_raw(&mut self) -> Option<Value> {
+        timeout(WAIT, async {
+            let opcode = self.0.read_u8().await.ok()? & 0x0F;
+            let len = match self.0.read_u8().await.ok()? & 0x7F {
+                126 => self.0.read_u16().await.ok()? as usize,
+                127 => self.0.read_u64().await.ok()? as usize,
+                n => n as usize,
+            };
+            let mut payload = vec![0; len];
+            self.0.read_exact(&mut payload).await.ok()?;
+            (opcode == 1).then(|| serde_json::from_slice(&payload).unwrap())
+        })
+        .await
+        .expect("ni mensaje ni cierre")
+    }
+
+    async fn assert_rejected(&mut self) {
+        assert_eq!(self.next_raw().await, Some(json!({"auth": "fail"})));
+        assert_eq!(self.next_raw().await, None);
+    }
+}
+
+#[tokio::test]
+async fn comms_needs_a_token() {
+    let mut server = start_with("auth-comms", inject_to_sink(), None, Some(users(60))).await;
+    let ana = server.token("ana", "clave-ana").await;
+    let leo = server.token("leo", "clave-leo").await;
+
+    // Suscribirse sin entrar, o con un token que no vale.
+    for first in [
+        json!({"subscribe": "#"}), json!({"auth": "inventado"}), json!({"auth": ""}), json!({"auth": null}),
+        json!({"auth": 1, "subscribe": "#"}),
+    ] {
+        let mut comms = Comms::connect(server.addr).await;
+        comms.send(first).await;
+        comms.assert_rejected().await;
+    }
+
+    // Quien no se identifica no recibe nada, ni el latido; quien sí, todo.
+    let mut silent = Comms::connect(server.addr).await;
+    let mut comms = Comms::connect(server.addr).await;
+    comms.send(json!({"auth": leo})).await;
+    assert_eq!(comms.next_raw().await, Some(json!({"auth": "ok"})));
+    comms.subscribe("notification/#").await;
+    comms.next("notification/runtime-deploy").await;
+    comms.subscribe("debug").await;
+    // Otro token por la misma conexión también se comprueba.
+    comms.send(json!({"auth": ana})).await;
+    while comms.next_raw().await != Some(json!({"auth": "ok"})) {}
+    assert_eq!(server.with_token("POST", "/inject/i1", &ana, json!({})).await.0, 200);
+    next(&mut server.arrivals).await;
+    assert_eq!(comms.next("debug").await["id"], "d1");
+    silent.send(json!({"auth": leo})).await;
+    assert_eq!(silent.next_raw().await, Some(json!({"auth": "ok"})), "sin nada antes");
+
+    // Al cerrar la sesión, el token deja de valer y su `/comms` se corta.
+    let (status, _) = server.with_token("POST", "/auth/revoke", &ana, json!({"token": ana})).await;
+    assert_eq!(status, 200);
+    while let Some(message) = comms.next_raw().await {
+        if message == json!({"auth": "fail"}) {
+            break;
+        }
+    }
+    assert_eq!(comms.next_raw().await, None);
+    assert_eq!(server.with_token("GET", "/flows", &ana, json!({})).await.0, 401);
+    assert_eq!(server.with_token("GET", "/flows", &leo, json!({})).await.0, 200, "la otra sigue");
+    server.admin.shutdown().await;
+}
+
+#[tokio::test]
+async fn sessions_expire() {
+    let server = start_with("caduca", json!([]), None, Some(users(1))).await;
+    let ana = server.token("ana", "clave-ana").await;
+    let mut comms = Comms::connect(server.addr).await;
+    comms.send(json!({"auth": ana})).await;
+    // Al caducar, `/comms` avisa y se cierra, y el token ya no vale.
+    loop {
+        match comms.next_raw().await {
+            Some(message) if message == json!({"auth": "fail"}) => break,
+            Some(_) => {}
+            None => panic!("se cerró sin avisar"),
+        }
+    }
+    assert_eq!(server.with_token("GET", "/settings", &ana, json!({})).await.0, 401);
+    server.admin.shutdown().await;
+}
+
+/// Sin la opción, `/auth/*` no existe y nada pide un token.
+#[tokio::test]
+async fn without_users_there_is_no_login() {
+    let server = start("sin-auth", json!([]), None).await;
+    assert_eq!(server.get("/auth/login").await.0, 404);
+    assert!(server.get_json("/settings").await.get("user").is_none());
+    server.admin.shutdown().await;
 }
