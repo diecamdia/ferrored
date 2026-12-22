@@ -361,10 +361,11 @@ async fn a_flood_of_recursive_calls_recovers_by_timeout() {
     };
     tokio::join!(flood, collect);
 
-    // Y después sigue funcionando.
-    while next(&mut rx).await.0 != "completados" {
-        rt.send("call", Msg::with_payload(3)).await.unwrap();
-    }
+    // Y, cuando han salido las respuestas tardías, sigue funcionando.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    while rx.try_recv().is_ok() {}
+    let (sink, _) = call_with(&rt, &mut rx, Msg::with_payload(3)).await;
+    assert_eq!(sink, "salida");
 }
 
 #[tokio::test(start_paused = true)]
