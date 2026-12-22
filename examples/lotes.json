@@ -1,0 +1,171 @@
+[
+    {
+        "id": "f1a0c0de00000019",
+        "type": "tab",
+        "label": "batch",
+        "disabled": false,
+        "info": "Un contador cada segundo, agrupado de 3 en 3 con un mensaje repetido entre un grupo y el siguiente, y lo que llega en cada intervalo de 5 segundos."
+    },
+    {
+        "id": "f9b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000019",
+        "name": "cada segundo",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 80,
+        "wires": [
+            [
+                "f9b2c3d400000002",
+                "f9b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "f9b2c3d400000002",
+        "type": "batch",
+        "z": "f1a0c0de00000019",
+        "name": "de 3 en 3, solape 1",
+        "count": 3,
+        "overlap": 1,
+        "interval": 10,
+        "allowEmptySequence": false,
+        "honourParts": false,
+        "topics": [
+            {
+                "topic": ""
+            }
+        ],
+        "mode": "count",
+        "x": 340,
+        "y": 60,
+        "wires": [
+            [
+                "f9b2c3d400000003"
+            ]
+        ]
+    },
+    {
+        "id": "f9b2c3d400000003",
+        "type": "join",
+        "z": "f1a0c0de00000019",
+        "name": "",
+        "mode": "custom",
+        "build": "array",
+        "property": "payload",
+        "propertyType": "msg",
+        "key": "topic",
+        "joiner": "\\n",
+        "joinerType": "str",
+        "accumulate": false,
+        "timeout": "",
+        "count": "",
+        "reduceRight": false,
+        "useparts": true,
+        "x": 530,
+        "y": 60,
+        "wires": [
+            [
+                "f9b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "f9b2c3d400000004",
+        "type": "debug",
+        "z": "f1a0c0de00000019",
+        "name": "3 marcas de tiempo",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 700,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "f9b2c3d400000005",
+        "type": "batch",
+        "z": "f1a0c0de00000019",
+        "name": "cada 5 s",
+        "count": 10,
+        "overlap": 0,
+        "interval": 5,
+        "allowEmptySequence": false,
+        "honourParts": false,
+        "topics": [
+            {
+                "topic": ""
+            }
+        ],
+        "mode": "interval",
+        "x": 340,
+        "y": 140,
+        "wires": [
+            [
+                "f9b2c3d400000006"
+            ]
+        ]
+    },
+    {
+        "id": "f9b2c3d400000006",
+        "type": "join",
+        "z": "f1a0c0de00000019",
+        "name": "",
+        "mode": "custom",
+        "build": "array",
+        "property": "payload",
+        "propertyType": "msg",
+        "key": "topic",
+        "joiner": "\\n",
+        "joinerType": "str",
+        "accumulate": false,
+        "timeout": "",
+        "count": "",
+        "reduceRight": false,
+        "useparts": true,
+        "x": 530,
+        "y": 140,
+        "wires": [
+            [
+                "f9b2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "f9b2c3d400000007",
+        "type": "debug",
+        "z": "f1a0c0de00000019",
+        "name": "las de los últimos 5 s",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 700,
+        "y": 140,
+        "wires": []
+    }
+]
