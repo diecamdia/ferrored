@@ -1,0 +1,134 @@
+[
+    {
+        "id": "f1a0c0de0000001b",
+        "type": "tab",
+        "label": "xml",
+        "disabled": false,
+        "info": "Un texto XML pasado a objeto, con los atributos en $ y el texto en _, y un objeto pasado a XML con sangría."
+    },
+    {
+        "id": "fbb2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de0000001b",
+        "name": "un XML",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "<planta id=\"7\"><sala nombre=\"norte\">21.5</sala><sala nombre=\"sur\">19</sala></planta>",
+        "payloadType": "str",
+        "x": 140,
+        "y": 80,
+        "wires": [
+            [
+                "fbb2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "fbb2c3d400000002",
+        "type": "xml",
+        "z": "f1a0c0de0000001b",
+        "name": "a objeto",
+        "property": "payload",
+        "attr": "",
+        "chr": "",
+        "x": 310,
+        "y": 80,
+        "wires": [
+            [
+                "fbb2c3d400000003"
+            ]
+        ]
+    },
+    {
+        "id": "fbb2c3d400000003",
+        "type": "debug",
+        "z": "f1a0c0de0000001b",
+        "name": "objeto",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 490,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "fbb2c3d400000004",
+        "type": "inject",
+        "z": "f1a0c0de0000001b",
+        "name": "un objeto",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "options",
+                "v": "{\"renderOpts\":{\"pretty\":true,\"indent\":\"    \",\"newline\":\"\\n\"}}",
+                "vt": "json"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "{\"sala\": {\"$\": {\"nombre\": \"norte\"}, \"grados\": [21.5, 22], \"aviso\": \"calor & humedad\"}}",
+        "payloadType": "json",
+        "x": 140,
+        "y": 160,
+        "wires": [
+            [
+                "fbb2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "fbb2c3d400000005",
+        "type": "xml",
+        "z": "f1a0c0de0000001b",
+        "name": "a XML",
+        "property": "payload",
+        "attr": "",
+        "chr": "",
+        "x": 310,
+        "y": 160,
+        "wires": [
+            [
+                "fbb2c3d400000006"
+            ]
+        ]
+    },
+    {
+        "id": "fbb2c3d400000006",
+        "type": "debug",
+        "z": "f1a0c0de0000001b",
+        "name": "texto",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 490,
+        "y": 160,
+        "wires": []
+    }
+]
