@@ -16,6 +16,7 @@ cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
+cargo run -- examples/csv.json       # nodo csv: de CSV a objetos y al revés
 cargo run -- examples/template.json  # nodo template: plantillas Mustache
 cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave, por tiempo y con «reduce»
 cargo run -- examples/ordenar.json   # sort: un array y una secuencia de mensajes, ordenados
@@ -77,6 +78,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
 | `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
+| `csv`      | de texto CSV a objetos (uno por mensaje o todos en un array) y de objetos o arrays a CSV; columnas de la plantilla, de la cabecera o de `msg.columns`; separador, final de línea, `skip`, números, textos vacíos y nulos, cabecera de salida (nunca, siempre o una vez hasta `msg.reset`), secuencias con `msg.parts`; los dos intérpretes de Node-RED, `rfc` y el antiguo: ver [más abajo](#el-nodo-csv) | |
 | `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
 | `rhai`     | experimental: como `function`, pero en Rhai; ver [más abajo](#el-nodo-rhai-experimental) | no existe en Node-RED              |
 | `catch`    | toda la pestaña, nodos elegidos, mismo grupo, «solo no capturados»         |                                             |
@@ -237,6 +239,54 @@ Diferencias con Node-RED:
   sección que no se pinta no da error aunque su almacén no exista. Los
   valores se convierten a texto como en JavaScript (`[object Object]` para
   objetos, listas separadas por comas, bytes como su texto UTF-8).
+
+## El nodo csv
+
+`csv` usa los mismos campos que el del núcleo de Node-RED 5.x (`70-CSV.js`) y,
+como él, tiene dos intérpretes: el de la RFC 4180 (`spec: "rfc"`, el de los
+nodos nuevos) y el antiguo (sin `spec`, el de los flujos anteriores a Node-RED
+4), que conserva sus rarezas para que esos flujos sigan igual.
+
+- **De CSV a objetos**: cada fila es un objeto con las columnas de la
+  plantilla (`temp`), de la primera línea (`hdrin`) o, si no hay, `col1`,
+  `col2`… Sale un mensaje por fila, con su `msg.parts`, o uno solo con todas
+  (`multi: "mult"`). Si las líneas llegan una a una con `msg.parts` (de un
+  `split` o de `file in`), la cabecera es la primera y, con `mult`, el array
+  sale con la última. `msg.columns` lleva los nombres de las columnas.
+- **De objetos a CSV**: un objeto, un array de objetos o de arrays, o un array
+  de valores sueltos (una fila). Las columnas son las de la plantilla, las de
+  `msg.columns` o las claves del primer objeto.
+
+Está hecho a mano, sin crate: los de CSV no reproducen cómo trata Node-RED las
+comillas fuera de sitio, los finales de línea sueltos o las celdas vacías. Se
+ha contrastado con el nodo original con decenas de miles de casos aleatorios.
+
+De lo que hace Node-RED, y aquí también, conviene saber que:
+
+- con `rfc`, `skip` cuenta cada `\r\n` como dos líneas;
+- con `rfc`, unas comillas mal puestas en la cabecera son un error, pero en
+  los datos se admiten;
+- un separador de más de un carácter solo sirve para escribir CSV;
+- si no se saben las columnas, en la primera fila se omiten las celdas que son
+  objetos o nulas.
+
+Diferencias con Node-RED:
+
+- Una plantilla de columnas mal formada (con `rfc`) o un valor de `spec`,
+  `hdrout`, `multi` o `skip` que no existe fallan al desplegar.
+- Unos bytes en `msg.payload` van al `catch` (Node-RED los convierte en una
+  fila con un número por byte), igual que un payload o una fila nulos y, si
+  las filas son objetos, una que no lo sea. En una celda, los bytes son su
+  texto UTF-8.
+- Un número demasiado grande (`1e999`) o `Infinity` se queda en texto.
+- Con la cabecera de salida «una vez», solo cuenta como enviada si el
+  mensaje no da error.
+- En el intérprete antiguo, la plantilla de columnas se separa siempre por
+  comas; Node-RED puede usar el separador de los datos después de leer una
+  cabecera.
+- Una secuencia sin `msg.parts.count` sigue sin él (Node-RED pone `NaN`).
+- Los avisos (faltan las columnas, comillas sin cerrar, y con el intérprete
+  antiguo un payload que no se puede convertir) van al log.
 
 ## Contexto
 
