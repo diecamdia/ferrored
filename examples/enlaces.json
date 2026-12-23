@@ -1,0 +1,343 @@
+[
+    {
+        "id": "f1a0c0de00000030",
+        "type": "tab",
+        "label": "principal",
+        "disabled": false,
+        "info": "Llama a los flujos de la pestaña «biblioteca» como si fueran funciones y manda los resultados a un registro común."
+    },
+    {
+        "id": "f1a0c0de00000031",
+        "type": "tab",
+        "label": "biblioteca",
+        "disabled": false,
+        "info": "Cada flujo empieza en un link in y acaba en un link out en modo «return»."
+    },
+    {
+        "id": "e1b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000030",
+        "name": "20 °C",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "20",
+        "payloadType": "num",
+        "x": 150,
+        "y": 60,
+        "wires": [
+            [
+                "e1b2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000002",
+        "type": "link call",
+        "z": "f1a0c0de00000030",
+        "name": "",
+        "links": [
+            "e1b2c3d400000010"
+        ],
+        "linkType": "static",
+        "timeout": "30",
+        "x": 360,
+        "y": 60,
+        "wires": [
+            [
+                "e1b2c3d400000008"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000003",
+        "type": "inject",
+        "z": "f1a0c0de00000030",
+        "name": "68 °F, destino en msg.target",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "target",
+                "v": "a celsius",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1",
+        "topic": "",
+        "payload": "68",
+        "payloadType": "num",
+        "x": 150,
+        "y": 120,
+        "wires": [
+            [
+                "e1b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000004",
+        "type": "inject",
+        "z": "f1a0c0de00000030",
+        "name": "destino que no existe",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "target",
+                "v": "a kelvin",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1.5",
+        "topic": "",
+        "payload": "1",
+        "payloadType": "num",
+        "x": 150,
+        "y": 180,
+        "wires": [
+            [
+                "e1b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000005",
+        "type": "link call",
+        "z": "f1a0c0de00000030",
+        "name": "",
+        "links": [],
+        "linkType": "dynamic",
+        "timeout": "30",
+        "x": 380,
+        "y": 150,
+        "wires": [
+            [
+                "e1b2c3d400000008"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000006",
+        "type": "inject",
+        "z": "f1a0c0de00000030",
+        "name": "sin respuesta",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "2",
+        "topic": "",
+        "payload": "1",
+        "payloadType": "num",
+        "x": 150,
+        "y": 240,
+        "wires": [
+            [
+                "e1b2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000007",
+        "type": "link call",
+        "z": "f1a0c0de00000030",
+        "name": "",
+        "links": [
+            "e1b2c3d400000014"
+        ],
+        "linkType": "static",
+        "timeout": "2",
+        "x": 360,
+        "y": 240,
+        "wires": [
+            [
+                "e1b2c3d400000008"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000008",
+        "type": "link out",
+        "z": "f1a0c0de00000030",
+        "name": "al registro",
+        "mode": "link",
+        "links": [
+            "e1b2c3d400000016"
+        ],
+        "x": 555,
+        "y": 120,
+        "wires": []
+    },
+    {
+        "id": "e1b2c3d400000009",
+        "type": "catch",
+        "z": "f1a0c0de00000030",
+        "name": "",
+        "scope": null,
+        "uncaught": false,
+        "x": 150,
+        "y": 320,
+        "wires": [
+            [
+                "e1b2c3d400000018"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000010",
+        "type": "link in",
+        "z": "f1a0c0de00000031",
+        "name": "a fahrenheit",
+        "links": [],
+        "x": 95,
+        "y": 60,
+        "wires": [
+            [
+                "e1b2c3d400000011"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000011",
+        "type": "function",
+        "z": "f1a0c0de00000031",
+        "name": "°C → °F",
+        "func": "msg.payload = msg.payload * 9 / 5 + 32;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 260,
+        "y": 60,
+        "wires": [
+            [
+                "e1b2c3d400000015"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000012",
+        "type": "link in",
+        "z": "f1a0c0de00000031",
+        "name": "a celsius",
+        "links": [],
+        "x": 95,
+        "y": 120,
+        "wires": [
+            [
+                "e1b2c3d400000013"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000013",
+        "type": "function",
+        "z": "f1a0c0de00000031",
+        "name": "°F → °C",
+        "func": "msg.payload = (msg.payload - 32) * 5 / 9;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 260,
+        "y": 120,
+        "wires": [
+            [
+                "e1b2c3d400000015"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000014",
+        "type": "link in",
+        "z": "f1a0c0de00000031",
+        "name": "no contesta",
+        "links": [],
+        "x": 95,
+        "y": 180,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "e1b2c3d400000015",
+        "type": "link out",
+        "z": "f1a0c0de00000031",
+        "name": "devolver",
+        "mode": "return",
+        "links": [],
+        "x": 435,
+        "y": 90,
+        "wires": []
+    },
+    {
+        "id": "e1b2c3d400000016",
+        "type": "link in",
+        "z": "f1a0c0de00000031",
+        "name": "registro",
+        "links": [
+            "e1b2c3d400000008"
+        ],
+        "x": 95,
+        "y": 260,
+        "wires": [
+            [
+                "e1b2c3d400000017"
+            ]
+        ]
+    },
+    {
+        "id": "e1b2c3d400000017",
+        "type": "debug",
+        "z": "f1a0c0de00000031",
+        "name": "resultado",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 260,
+        "y": 260,
+        "wires": []
+    },
+    {
+        "id": "e1b2c3d400000018",
+        "type": "debug",
+        "z": "f1a0c0de00000030",
+        "name": "errores",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "true",
+        "targetType": "full",
+        "x": 360,
+        "y": 320,
+        "wires": []
+    }
+]
