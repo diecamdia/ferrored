@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result, bail};
 use ferrored::context::{ContextStores, FileStorage, MemoryStorage};
 #[cfg(feature = "http")]
-use ferrored::admin::{self, Admin, AdminOptions};
+use ferrored::admin::{self, Admin, AdminAuth, AdminOptions};
 #[cfg(feature = "http")]
 use ferrored::nodes::http::{self, HttpMount, HttpSettings};
 use ferrored::nodes::tcp::{self, TcpSettings};
@@ -12,6 +12,7 @@ use tracing::info;
 
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
+                [--admin-usuarios <usuarios.json>]
                 [--editor <carpeta>] [--hilos <n>] [--tcp-limite <MiB>]
                 <flows.json>
 
@@ -23,12 +24,17 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
   --admin <dirección>   abre la API de administración de Node-RED para que el
                         editor despliegue en caliente; los «http in» comparten
                         su puerto si no se indica --http; necesita la feature «http».
-                        No tiene usuarios ni contraseñas: quien llegue al puerto
-                        puede desplegar cualquier flujo. Mejor en 127.0.0.1
+                        Sin --admin-usuarios no pide contraseña: quien llegue al
+                        puerto puede desplegar cualquier flujo. Mejor en 127.0.0.1
   --admin-host <nombre> nombre con el que se llega a la API (además de IP,
                         localhost y nombres .local); los demás se rechazan para
                         que una web ajena no la alcance por DNS rebinding.
                         Se puede repetir
+  --admin-usuarios <fichero>
+                        pide usuario y contraseña en la API y en el editor: los
+                        de un fichero JSON con el «adminAuth» de Node-RED (type,
+                        users con username, password en bcrypt y permissions
+                        «*» o «read», y sessionExpiryTime)
   --editor <carpeta>    sirve también el editor de Node-RED desde una carpeta
                         donde se haya hecho «npm install node-red» (sin --admin,
                         en 127.0.0.1:1880)
@@ -46,6 +52,8 @@ struct Args {
     admin_listen: Option<SocketAddr>,
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
     admin_hosts: Vec<String>,
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    admin_users: Option<String>,
     editor: Option<String>,
     /// `None`: lo que elija tokio (un hilo por núcleo).
     threads: Option<usize>,
@@ -86,6 +94,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut http_listen = None;
     let mut admin_listen = None;
     let mut admin_hosts = Vec::new();
+    let mut admin_users = None;
     let mut editor = None;
     let mut threads = None;
     let mut tcp = TcpSettings::default();
@@ -107,6 +116,9 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--admin-host" => {
                 admin_hosts.push(args.next().context("falta el nombre tras --admin-host")?);
             }
+            "--admin-usuarios" => {
+                admin_users = Some(args.next().context("falta el fichero tras --admin-usuarios")?);
+            }
             "--editor" => {
                 editor = Some(args.next().context("falta la carpeta tras --editor")?);
             }
@@ -125,12 +137,17 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     if editor.is_some() && admin_listen.is_none() {
         admin_listen = Some(SocketAddr::from(([127, 0, 0, 1], 1880)));
     }
+    // Que nadie crea que ha puesto contraseña a algo que no está abierto.
+    if admin_users.is_some() && admin_listen.is_none() {
+        bail!("--admin-usuarios necesita --admin o --editor");
+    }
     Ok(Args {
         flows: flows.context("falta el fichero de flujos")?,
         context_file,
         http_listen,
         admin_listen,
         admin_hosts,
+        admin_users,
         editor,
         threads,
         tcp,
@@ -200,11 +217,18 @@ async fn run(args: Args) -> Result<()> {
 /// Con la API de administración: los flujos se despliegan desde el editor.
 #[cfg(feature = "http")]
 async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Result<()> {
+    let auth = args.admin_users.as_ref().map(|f| AdminAuth::from_file(f.as_ref())).transpose()?;
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("no se pudo escuchar en {listen}"))?;
     let addr = listener.local_addr()?;
-    if !addr.ip().is_loopback() {
+    if !addr.ip().is_loopback() && auth.is_some() {
+        tracing::warn!(
+            "la API de administración escucha en {addr} sin cifrar (HTTP): las contraseñas \
+             van en claro por la red. Fuera de una red de confianza, ponle delante un \
+             proxy con HTTPS"
+        );
+    } else if !addr.ip().is_loopback() {
         tracing::warn!(
             "la API de administración escucha en {addr} y no pide contraseña: \
              cualquiera que llegue a ese puerto puede desplegar flujos (y escribir \
@@ -234,6 +258,7 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
         stores,
         mount,
         allowed_hosts: args.admin_hosts.clone(),
+        auth,
     })?;
     admin.start().await?;
     info!("{} nodos en marcha desde {}", admin.node_count().await, args.flows);
@@ -313,6 +338,17 @@ mod tests {
             assert!(format!("{err:#}").contains("--hilos"), "{bad}: {err:#}");
         }
         assert!(parse(&["f.json", "--hilos"]).is_err());
+    }
+
+    #[test]
+    fn admin_usuarios_necesita_la_api() {
+        let args = parse(&["--admin", "0", "--admin-usuarios", "u.json", "f.json"]).unwrap();
+        assert_eq!(args.admin_users.as_deref(), Some("u.json"));
+        assert!(parse(&["--editor", "nr", "--admin-usuarios", "u.json", "f.json"]).is_ok());
+        for bad in [&["--admin-usuarios", "u.json", "f.json"][..], &["f.json", "--admin", "0", "--admin-usuarios"]] {
+            let err = parse(bad).err().unwrap();
+            assert!(format!("{err:#}").contains("--admin-usuarios"), "{err:#}");
+        }
     }
 
     #[test]

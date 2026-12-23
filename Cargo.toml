@@ -13,9 +13,10 @@ opcua = ["dep:async-opcua"]
 # Nodos de SQL Server (MSSQL-CN y MSSQL), con tiberius y un pool bb8:
 # `cargo build --features mssql`.
 mssql = ["dep:tiberius", "dep:bb8", "dep:futures-util", "tokio-util/compat"]
-# Nodos HTTP (http in, http response y http request), con hyper y reqwest:
+# Nodos HTTP (http in, http response y http request), con hyper y reqwest, y
+# la API de administración (con bcrypt y getrandom para sus usuarios):
 # `cargo build --features http`.
-http = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:reqwest", "dep:form_urlencoded", "dep:percent-encoding"]
+http = ["dep:bcrypt", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:reqwest", "dep:form_urlencoded", "dep:percent-encoding"]
 # Además, URL https en el nodo http request (rustls): `cargo build --features https`.
 https = ["http", "reqwest/rustls"]
 # Nodos WebSocket (websocket in, websocket out, websocket-listener y
@@ -35,6 +36,8 @@ async-opcua = { version = "0.19", default-features = false, features = ["client"
 async-trait = "0.1"
 base64 = "0.23.1"
 bb8 = { version = "0.9", optional = true }
+# Contraseñas de la API de administración: los hashes de `node-red admin hash-pw`.
+bcrypt = { version = "0.19", default-features = false, features = ["alloc", "zeroize"], optional = true }
 # Arena que pide la API de jsonata-rs.
 bumpalo = "3"
 bytes = "1"
@@ -43,6 +46,8 @@ croner = { version = "5", default-features = false, features = ["chrono", "std"]
 fastrand = "2"
 futures-util = { version = "0.3", default-features = false, optional = true }
 form_urlencoded = { version = "1", optional = true }
+# Los tokens de la API de administración salen del generador del sistema.
+getrandom = { version = "0.4", optional = true }
 http-body-util = { version = "0.1", optional = true }
 hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }

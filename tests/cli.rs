@@ -88,3 +88,28 @@ fn rejects_zero_threads() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--hilos"));
 }
+
+/// Un fichero de usuarios que no vale no deja la API abierta sin contraseña:
+/// el programa no arranca y dice por qué.
+#[cfg(feature = "http")]
+#[test]
+fn rejects_an_invalid_users_file() {
+    let dir = std::env::temp_dir();
+    let flow = write_flow(&dir, "usuarios");
+    let users = dir.join(format!("cli-usuarios-{}.json", std::process::id()));
+    std::fs::write(
+        &users,
+        json!({"type": "credentials", "users": [], "default": {"permissions": "read"}}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ferrored"))
+        .args(["--admin", "127.0.0.1:0", "--admin-usuarios"])
+        .args([&users, &flow])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(flow);
+    let _ = std::fs::remove_file(users);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("anónimo"), "{stderr}");
+}

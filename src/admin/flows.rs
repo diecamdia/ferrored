@@ -79,8 +79,8 @@ pub fn merge_credentials(new: &mut [Value], old: &[Value]) {
 }
 
 /// Las credenciales de un nodo como las ve el editor: `has_<campo>` dice si
-/// hay valor y los campos secretos no se envían.
-pub fn safe_credentials(flows: &[Value], id: &str) -> Value {
+/// hay valor y los campos secretos no se envían; sin `values`, ninguno.
+pub fn safe_credentials(flows: &[Value], id: &str, values: bool) -> Value {
     let credentials = flows
         .iter()
         .find(|node| node.get("id").and_then(Value::as_str) == Some(id))
@@ -90,7 +90,7 @@ pub fn safe_credentials(flows: &[Value], id: &str) -> Value {
     for (key, value) in credentials.into_iter().flatten() {
         let present = !value.is_null() && value.as_str() != Some("");
         safe.insert(format!("has_{key}"), Value::Bool(present));
-        if !is_secret(key) {
+        if values && !is_secret(key) {
             safe.insert(key.clone(), value.clone());
         }
     }
@@ -189,10 +189,14 @@ mod tests {
         );
 
         assert_eq!(
-            safe_credentials(&old, "b"),
+            safe_credentials(&old, "b", true),
             json!({"has_user": true, "user": "u", "has_password": true})
         );
-        assert_eq!(safe_credentials(&old, "x"), json!({}));
+        assert_eq!(
+            safe_credentials(&old, "b", false),
+            json!({"has_user": true, "has_password": true})
+        );
+        assert_eq!(safe_credentials(&old, "x", true), json!({}));
     }
 
     #[cfg(unix)]

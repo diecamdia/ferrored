@@ -1,6 +1,6 @@
 //! Defensa de la API de administración frente a páginas web ajenas.
 //!
-//! La API no tiene usuarios ni contraseñas: quien llegue a ella puede
+//! Sin usuarios (ver [`auth`](super::auth)), quien llegue a la API puede
 //! desplegar flujos (y con un nodo `file`, escribir cualquier fichero). Aunque
 //! escuche solo en `127.0.0.1`, el navegador de quien la usa también llega,
 //! así que una página cualquiera podría:
@@ -16,7 +16,7 @@
 //! WebSocket tienen que venir del mismo origen que el servidor (cabecera
 //! `Origin`, que los navegadores ponen siempre en esos casos). Contra el
 //! rebinding, la cabecera `Host` tiene que ser una IP, `localhost` o uno de
-//! los nombres permitidos (`--admin-host`).
+//! los nombres permitidos (`--admin-host`). Con usuarios se comprueba igual.
 
 /// `host` (de la cabecera `Host`) es aceptable: una IP, `localhost`, un nombre
 /// mDNS (`.local`, que una web ajena no puede hacer resolver) o uno de los
