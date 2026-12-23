@@ -21,6 +21,7 @@ cargo run -- examples/template.json  # nodo template: plantillas Mustache
 cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave, por tiempo y con «reduce»
 cargo run -- examples/ordenar.json   # sort: un array y una secuencia de mensajes, ordenados
 cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
+cargo run -- examples/lotes.json     # batch: mensajes agrupados por número (con solape) y por tiempo
 cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
 cargo run -- examples/enlaces.json   # link in, link out y link call: llamar a flujos de otra pestaña
@@ -75,6 +76,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset`; modo «reduce» con expresiones JSONata: ver [más abajo](#el-modo-reduce-de-join) | |
 | `sort`     | un array de cualquier propiedad (por elemento o por expresión JSONata) o una secuencia con `msg.parts` (por una propiedad o por expresión JSONata); ascendente o descendente, como texto o como número (`as_num`): ver [más abajo](#el-nodo-sort) | |
 | `range`    | escalar, limitar (`clamp`), dar la vuelta (`roll`) y descartar (`drop`); redondeo, cualquier propiedad; ver [más abajo](#range-trigger-y-filter) | |
+| `batch`    | por número de mensajes, con solape y `honourParts`; por intervalo, con `allowEmptySequence`; juntando secuencias por topic; `msg.parts` y `msg.reset`: ver [más abajo](#el-nodo-batch) | |
 | `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
@@ -509,6 +511,39 @@ Diferencias con Node-RED:
   un valor de reset numérico se compara como texto (Node-RED ignora el 0).
 - Unidades, modos o tipos desconocidos fallan al desplegar en los tres
   nodos; Node-RED los trata como el valor por defecto o los ignora.
+
+## El nodo batch
+
+`batch` usa los mismos campos que el del núcleo de Node-RED 5.x
+(`19-batch.js`) y convierte los mensajes que llegan en secuencias nuevas: pone
+en `msg.parts` el `id` (el `_msgid` del primer mensaje), el `index` y el
+`count`, y deja los demás campos que hubiera.
+
+- **`count`**: cada `count` mensajes. Con `overlap`, los últimos de un grupo
+  empiezan también el siguiente. Con `honourParts`, el último mensaje de una
+  secuencia de entrada cierra el grupo aunque no esté lleno.
+- **`interval`**: cada `interval` segundos, con lo que haya llegado. Si no ha
+  llegado nada no envía nada o, con `allowEmptySequence`, un mensaje con
+  `msg.payload` nulo.
+- **`concat`**: guarda las secuencias de los topics de la lista y, cuando la
+  más antigua de cada topic está completa, las envía como una sola, en el
+  orden de la lista. Un topic que no está en ella se descarta y un mensaje
+  sin `msg.parts` va al `catch`.
+
+En los tres modos, un mensaje con `msg.reset` olvida lo pendiente (y empieza
+de nuevo el intervalo).
+
+Diferencias con Node-RED:
+
+- No hay límite de mensajes pendientes (`nodeMessageBufferMaxLength`), que
+  en Node-RED tampoco está puesto por defecto.
+- Fallan al desplegar un número de mensajes que no es un entero mayor que 0, un
+  solape mayor o igual, y un intervalo que no es mayor que 0 (o de más de 24
+  días); Node-RED deja el nodo sin enviar nada.
+- Un mensaje con un `msg.parts` que no es un objeto va al `catch` y no
+  afecta al resto del grupo.
+- Un topic repetido en la lista de `concat` cuenta una sola vez.
+- El nodo `complete` se dispara al llegar cada mensaje, no al salir su grupo.
 
 ## Los nodos OPC UA
 

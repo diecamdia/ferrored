@@ -1,6 +1,7 @@
 //! Nodos incluidos de serie. Cada módulo expone un `build` que valida la
 //! configuración de flows.json y devuelve el nodo listo para arrancar.
 
+mod batch;
 mod change;
 mod config;
 mod csv;
@@ -44,6 +45,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("delay", delay::build);
     registry.register("split", split::build);
     registry.register("join", join::build);
+    registry.register("batch", batch::build);
     registry.register("sort", sort::build);
     registry.register("range", range::build);
     registry.register("trigger", trigger::build);
