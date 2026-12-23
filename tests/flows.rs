@@ -223,3 +223,46 @@ async fn invalid_config_fails_the_deploy() {
     assert!(deploy(json!([{"id": "i", "type": "inject", "crontab": "0 25 * * *"}])).is_err());
     assert!(Flow::from_json("{\"no\": \"es un array\"}").is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_across_threads_arrives_complete_and_in_order() {
+    // Muchos más mensajes de los que caben en las colas: los nodos los sacan
+    // por tandas mientras quien envía espera sitio.
+    const COUNT: i64 = 3000;
+    let (rt, mut rx) = deploy(json!([
+        {"id": "ch", "type": "change", "wires": [["fn"]],
+         "rules": [{"t": "set", "p": "visto", "pt": "msg", "to": "true", "tot": "bool"}]},
+        {"id": "fn", "type": "function", "func": "msg.payload += 1; return msg;", "outputs": 1, "wires": [["out"]]},
+        {"id": "out", "type": "sink", "wires": []}
+    ]));
+    let flood = async {
+        for n in 0..COUNT {
+            rt.send("ch", Msg::with_payload(n)).await.unwrap();
+        }
+    };
+    let collect = async {
+        for n in 0..COUNT {
+            assert_eq!(next(&mut rx).await.1.get("payload"), Some(&variant!(n + 1)));
+        }
+    };
+    tokio::join!(flood, collect);
+    rt.shutdown().await;
+    assert!(rx.recv().await.is_none(), "llegó un mensaje de más");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_node_does_not_accept_messages_without_limit() {
+    let (rt, _rx) = deploy(json!([{"id": "tapón", "type": "stuck", "wires": []}]));
+    let mut accepted = 0;
+    let flood = async {
+        loop {
+            rt.send("tapón", Msg::with_payload(accepted)).await.unwrap();
+            accepted += 1;
+        }
+    };
+    assert!(tokio::time::timeout(Duration::from_secs(60), flood).await.is_err());
+    // Los 256 de la entrada y los que el nodo haya sacado de una vez.
+    assert!((256..=320).contains(&accepted), "aceptó {accepted}");
+    // Con mensajes a medio atender se para igual.
+    rt.shutdown().await;
+}
