@@ -27,7 +27,7 @@ use tracing::{info, warn};
 
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
-use crate::runtime::{Node, NodeContext};
+use crate::runtime::{Node, NodeContext, Registry};
 use crate::value::to_js_string;
 use crate::variant::{Object, Variant};
 
@@ -37,6 +37,31 @@ const RECONNECT: Duration = Duration::from_secs(10);
 /// datos, o la cerramos nosotros con `end`.
 const QUICK_RECONNECT: Duration = Duration::from_millis(20);
 const READ_BUFFER: usize = 64 * 1024;
+
+/// Ajustes de los nodos TCP que no salen del flujo: en Node-RED serían de
+/// `settings.js`, como `socketTimeout`; aquí los pone quien arranca el
+/// runtime.
+#[derive(Debug, Clone)]
+pub struct TcpSettings {
+    /// Bytes que un `tcp in` acumula como mucho por conexión a la espera del
+    /// separador (modo `stream`) o del cierre (modo `single`). Si un mensaje
+    /// lo supera, se descarta y se cierra la conexión. Node-RED no tiene tope.
+    pub max_pending: usize,
+}
+
+impl Default for TcpSettings {
+    fn default() -> Self {
+        TcpSettings { max_pending: 64 * 1024 * 1024 }
+    }
+}
+
+/// Registra `tcp in`, `tcp out` y `tcp request` con estos ajustes. Si ya
+/// estaban registrados, los sustituye.
+pub fn register(registry: &mut Registry, settings: TcpSettings) {
+    registry.register("tcp in", move |cfg| build_in(cfg, &settings));
+    registry.register("tcp out", build_out);
+    registry.register("tcp request", build_request);
+}
 
 // ---------------------------------------------------------------------------
 // Piezas comunes
@@ -287,27 +312,43 @@ struct Framer {
     newline: Vec<u8>,
     /// Volver a poner el separador al final de cada mensaje.
     reattach: bool,
+    /// Tope de lo acumulado para un mensaje, sin contar el separador.
+    max_pending: usize,
     pending: Vec<u8>,
 }
+
+/// Un mensaje ha superado el tope de [`Framer`].
+#[derive(Debug, PartialEq)]
+struct TooLong;
 
 impl Framer {
     fn splits(&self) -> bool {
         self.stream && self.datatype == DataType::Utf8 && !self.newline.is_empty()
     }
 
-    fn push(&mut self, data: &[u8]) -> Vec<Variant> {
+    /// Añade un trozo y deja en `out` los mensajes completos. Si un mensaje
+    /// pasa del tope, descarta lo acumulado y da error; los que se completaron
+    /// antes quedan en `out`. El tope es por mensaje, así que da igual en qué
+    /// trozos llegue y cuántos mensajes vengan en una sola lectura.
+    fn push(&mut self, data: &[u8], out: &mut Vec<Variant>) -> Result<(), TooLong> {
         if !self.stream {
+            if self.pending.len() + data.len() > self.max_pending {
+                return self.overflow();
+            }
             self.pending.extend_from_slice(data);
-            return Vec::new();
+            return Ok(());
         }
         if !self.splits() {
-            return vec![self.datatype.convert(data)];
+            out.push(self.datatype.convert(data));
+            return Ok(());
         }
         self.pending.extend_from_slice(data);
-        let mut out = Vec::new();
         let sep = self.newline.len();
         let mut start = 0;
         while let Some(pos) = find(&self.pending[start..], &self.newline) {
+            if pos > self.max_pending {
+                return self.overflow();
+            }
             let end = start + pos;
             let line =
                 if self.reattach { &self.pending[start..end + sep] } else { &self.pending[start..end] };
@@ -315,7 +356,20 @@ impl Framer {
             start = end + sep;
         }
         self.pending.drain(..start);
-        out
+        // Lo último puede ser un separador a medias, que no cuenta.
+        if self.pending.len() > self.max_pending {
+            let partial =
+                (1..sep).rev().find(|&n| self.pending.ends_with(&self.newline[..n])).unwrap_or(0);
+            if self.pending.len() - partial > self.max_pending {
+                return self.overflow();
+            }
+        }
+        Ok(())
+    }
+
+    fn overflow(&mut self) -> Result<(), TooLong> {
+        self.pending = Vec::new();
+        Err(TooLong)
     }
 
     /// Lo que quede al terminar la conexión.
@@ -361,7 +415,7 @@ struct TcpIn {
     framer: Framer,
 }
 
-pub fn build_in(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+fn build_in(cfg: &NodeConfig, settings: &TcpSettings) -> Result<Box<dyn Node>> {
     let c: TcpInConfig = cfg.parse()?;
     let server = match &c.server {
         Value::Bool(b) => *b,
@@ -393,6 +447,7 @@ pub fn build_in(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
             stream,
             newline: unescape(&c.newline).into_bytes(),
             reattach: truthy(&c.trim),
+            max_pending: settings.max_pending,
             pending: Vec::new(),
         },
     }))
@@ -445,7 +500,9 @@ impl Reader {
         Msg::from_object(map)
     }
 
-    /// Atiende una conexión hasta que termina. Devuelve si llegó algún dato.
+    /// Atiende una conexión hasta que termina. Devuelve si, en modo cliente,
+    /// conviene volver a conectar enseguida: llegó algún dato y no hubo que
+    /// cortar por pasarse del tope (el otro extremo repetiría lo mismo).
     async fn serve(&self, stream: Conn, peer: Option<std::net::SocketAddr>) -> bool {
         let id = session_id();
         let sessions = Sessions::of(&self.ctx);
@@ -455,10 +512,16 @@ impl Reader {
         let mut framer = self.framer.clone();
         let mut buf = vec![0; READ_BUFFER];
         let mut got_data = false;
+        let mut too_long = false;
+        let mut payloads = Vec::new();
         while let Some(n) = read_chunk(&mut rd, &mut buf, &closed).await {
             got_data = true;
-            for payload in framer.push(&buf[..n]) {
+            too_long = framer.push(&buf[..n], &mut payloads).is_err();
+            for payload in payloads.drain(..) {
                 self.ctx.send(self.msg(payload, &id, peer)).await;
+            }
+            if too_long {
+                break;
             }
         }
         if let Some(payload) = framer.finish() {
@@ -467,7 +530,19 @@ impl Reader {
         if let Some(writer) = sessions.lock().remove(&id) {
             let _ = writer.send(Cmd::Close(None));
         }
-        got_data
+        if too_long {
+            drop(rd);
+            let from = peer.map(|p| format!(" con {p}")).unwrap_or_default();
+            let text = format!(
+                "conexión{from} cerrada: un mensaje supera el tope de {} bytes; se descarta lo acumulado",
+                framer.max_pending
+            );
+            // Para los `catch`: de qué conexión era, sin payload.
+            let mut msg = self.msg(Variant::Null, &id, peer);
+            msg.remove("payload");
+            self.ctx.error(&text, Some(msg)).await;
+        }
+        got_data && !too_long
     }
 }
 
@@ -511,9 +586,9 @@ async fn client_loop(host: String, port: u16, dialer: Dialer, reader: Reader) {
         let wait = match dialer.connect(&host, port).await {
             Ok(stream) => {
                 ctx.status(crate::variant!({"fill": "green", "shape": "dot", "text": "conectado"})).await;
-                let got_data = reader.serve(stream, None).await;
+                let quick = reader.serve(stream, None).await;
                 ctx.status(crate::variant!({"fill": "red", "shape": "ring", "text": "desconectado"})).await;
-                if got_data { QUICK_RECONNECT } else { RECONNECT }
+                if quick { QUICK_RECONNECT } else { RECONNECT }
             }
             Err(e) => {
                 warn!("[{}] no se pudo conectar a {host}:{port}: {e}", ctx.label());
@@ -559,7 +634,7 @@ struct TcpOut {
     end: bool,
 }
 
-pub fn build_out(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+fn build_out(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     let c: TcpOutConfig = cfg.parse()?;
     let mode = match c.beserver.as_str() {
         "" | "client" => {
@@ -825,7 +900,7 @@ fn split_number(splitc: &Value) -> Result<f64> {
     }
 }
 
-pub fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     let c: TcpRequestConfig = cfg.parse()?;
     let until = match c.out.as_str() {
         "" | "time" => Until::Time(split_number(&c.splitc)?.max(0.0) as u64),
@@ -1077,5 +1152,73 @@ async fn stay_reader(
         } else {
             ctx.send(reply(&base, &buf[..n], &settings)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn framer(stream: bool, newline: &str, max_pending: usize) -> Framer {
+        Framer {
+            datatype: DataType::Utf8,
+            stream,
+            newline: newline.as_bytes().to_vec(),
+            reattach: false,
+            max_pending,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Lo que sale al meter estos trozos, y si se pasó del tope.
+    fn run(mut framer: Framer, chunks: &[&str]) -> (Vec<Variant>, bool) {
+        let mut out = Vec::new();
+        for chunk in chunks {
+            if framer.push(chunk.as_bytes(), &mut out).is_err() {
+                assert!(framer.pending.is_empty(), "lo acumulado se descarta");
+                assert_eq!(framer.finish(), None);
+                return (out, true);
+            }
+        }
+        out.extend(framer.finish());
+        (out, false)
+    }
+
+    fn strings(items: &[&str]) -> Vec<Variant> {
+        items.iter().map(|s| Variant::from(*s)).collect()
+    }
+
+    #[test]
+    fn single_mode_limit() {
+        assert_eq!(run(framer(false, "", 4), &["ab", "cd"]), (strings(&["abcd"]), false));
+        assert_eq!(run(framer(false, "", 4), &["ab", "cde"]), (vec![], true));
+        assert_eq!(run(framer(false, "", 4), &["abcde"]), (vec![], true));
+    }
+
+    #[test]
+    fn separator_right_at_the_limit() {
+        // Entero, con el separador en el trozo siguiente y partido en dos.
+        for chunks in [&["abcd\r\nx"][..], &["abcd", "\r\nx"], &["abcd\r", "\nx"]] {
+            assert_eq!(run(framer(true, "\r\n", 4), chunks), (strings(&["abcd", "x"]), false), "{chunks:?}");
+        }
+        // Uno más se pasa, llegue como llegue.
+        for chunks in [&["abcde\r\nx"][..], &["abcde", "\r\nx"], &["abcd\r", "x"]] {
+            assert_eq!(run(framer(true, "\r\n", 4), chunks), (vec![], true), "{chunks:?}");
+        }
+    }
+
+    #[test]
+    fn several_messages_in_one_read_do_not_add_up() {
+        assert_eq!(
+            run(framer(true, "\n", 4), &["uno\ndos\ntres\ncinc", "\n"]),
+            (strings(&["uno", "dos", "tres", "cinc"]), false)
+        );
+        // Los completos salen aunque el siguiente se pase.
+        assert_eq!(run(framer(true, "\n", 4), &["uno\ndemasiado"]), (strings(&["uno"]), true));
+    }
+
+    #[test]
+    fn without_separator_nothing_is_kept() {
+        assert_eq!(run(framer(true, "", 2), &["abcdef"]), (strings(&["abcdef"]), false));
     }
 }

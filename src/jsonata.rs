@@ -1,6 +1,6 @@
 //! Expresiones JSONata, con el crate `jsonata-rs`.
 //!
-//! Por ahora solo las usa el modo «reduce» del nodo `join`. La expresión se
+//! Las usan el modo «reduce» del nodo `join` y el nodo `sort`. La expresión se
 //! valida al construir el nodo (al desplegar) y se vuelve a analizar en cada
 //! evaluación, porque el árbol que da `jsonata-rs` vive en una arena que no
 //! se puede guardar en el nodo.
