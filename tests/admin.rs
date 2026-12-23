@@ -255,6 +255,36 @@ async fn invalid_flows_keep_the_previous_deployment() {
 }
 
 #[tokio::test]
+async fn link_nodes_can_be_deployed_from_the_editor() {
+    // Como los guarda el editor, con el enlace en los dos extremos.
+    let flows = json!([
+        {"id": "t1", "type": "tab", "label": "Uno", "disabled": false, "info": ""},
+        {"id": "t2", "type": "tab", "label": "Dos", "disabled": false, "info": ""},
+        {"id": "i1", "type": "inject", "z": "t1", "name": "", "props": [{"p": "payload"}], "repeat": "",
+         "crontab": "", "once": false, "onceDelay": 0.1, "topic": "", "payload": "1", "payloadType": "num",
+         "x": 100, "y": 40, "wires": [["lc"]]},
+        {"id": "lc", "type": "link call", "z": "t1", "name": "", "links": ["li1"], "linkType": "static",
+         "timeout": "30", "x": 250, "y": 40, "wires": [["lo2"]]},
+        {"id": "li1", "type": "link in", "z": "t2", "name": "servicio", "links": [], "x": 60, "y": 40, "wires": [["lo1"]]},
+        {"id": "lo1", "type": "link out", "z": "t2", "name": "", "mode": "return", "links": [], "x": 200, "y": 40, "wires": []},
+        {"id": "lo2", "type": "link out", "z": "t1", "name": "", "mode": "link", "links": ["li2"], "x": 400, "y": 40, "wires": []},
+        {"id": "li2", "type": "link in", "z": "t2", "name": "", "links": ["lo2"], "x": 60, "y": 100, "wires": [["s1"]]},
+        {"id": "s1", "type": "sink", "z": "t2", "x": 200, "y": 100, "wires": []}
+    ]);
+    let mut server = start("link", json!([]), None).await;
+    let (status, body) = server.deploy(flows.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    // Vuelven tal cual: los cables de los enlaces son cosa del runtime.
+    assert_eq!(server.get_json("/flows").await["flows"], flows);
+    let response = server.client.post(server.url("/inject/i1")).send().await;
+    assert_eq!(response.unwrap().status().as_u16(), 200);
+    let (sink, msg) = next(&mut server.arrivals).await;
+    assert_eq!(sink, "s1");
+    assert_eq!(msg.get("payload"), Some(&ferrored::Variant::from(1)));
+    server.admin.shutdown().await;
+}
+
+#[tokio::test]
 async fn credentials_stay_on_the_server() {
     let flows = json!([
         {"id": "b1", "type": "mqtt-broker", "broker": "127.0.0.1", "port": "1",
