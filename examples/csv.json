@@ -1,0 +1,168 @@
+[
+    {
+        "id": "f1a0c0de0000001a",
+        "type": "tab",
+        "label": "csv",
+        "disabled": false,
+        "info": "Un texto CSV con cabecera pasado a objetos, uno por mensaje, y unos objetos pasados a CSV con punto y coma."
+    },
+    {
+        "id": "fab2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de0000001a",
+        "name": "un CSV",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "str",
+        "x": 140,
+        "y": 80,
+        "wires": [
+            [
+                "fab2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "fab2c3d400000002",
+        "type": "template",
+        "z": "f1a0c0de0000001a",
+        "name": "lecturas",
+        "field": "payload",
+        "fieldType": "msg",
+        "format": "text",
+        "syntax": "plain",
+        "template": "sala,grados,nota\nnorte,21.5,\"calor, poco\"\nsur,19,\n",
+        "output": "str",
+        "x": 310,
+        "y": 80,
+        "wires": [
+            [
+                "fab2c3d400000003"
+            ]
+        ]
+    },
+    {
+        "id": "fab2c3d400000003",
+        "type": "csv",
+        "z": "f1a0c0de0000001a",
+        "name": "a objetos",
+        "spec": "rfc",
+        "sep": ",",
+        "hdrin": true,
+        "hdrout": "none",
+        "multi": "one",
+        "ret": "\\r\\n",
+        "temp": "",
+        "skip": "0",
+        "strings": true,
+        "include_empty_strings": "",
+        "include_null_values": "",
+        "x": 470,
+        "y": 80,
+        "wires": [
+            [
+                "fab2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "fab2c3d400000004",
+        "type": "debug",
+        "z": "f1a0c0de0000001a",
+        "name": "una fila por mensaje",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 650,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "fab2c3d400000005",
+        "type": "inject",
+        "z": "f1a0c0de0000001a",
+        "name": "unos objetos",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "[{\"sala\": \"norte\", \"grados\": 21.5}, {\"sala\": \"sur; planta 2\", \"grados\": 19}]",
+        "payloadType": "json",
+        "x": 140,
+        "y": 160,
+        "wires": [
+            [
+                "fab2c3d400000006"
+            ]
+        ]
+    },
+    {
+        "id": "fab2c3d400000006",
+        "type": "csv",
+        "z": "f1a0c0de0000001a",
+        "name": "a CSV",
+        "spec": "rfc",
+        "sep": ";",
+        "hdrin": "",
+        "hdrout": "all",
+        "multi": "one",
+        "ret": "\\r\\n",
+        "temp": "sala,grados",
+        "skip": "0",
+        "strings": true,
+        "include_empty_strings": "",
+        "include_null_values": "",
+        "x": 330,
+        "y": 160,
+        "wires": [
+            [
+                "fab2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "fab2c3d400000007",
+        "type": "debug",
+        "z": "f1a0c0de0000001a",
+        "name": "texto con ;",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 500,
+        "y": 160,
+        "wires": []
+    }
+]

@@ -103,7 +103,7 @@ fn parse(text: &str) -> Result<Variant> {
 }
 
 /// `JSON.stringify(valor, null, pretty ? 4 : 0)`.
-fn stringify(value: &Variant, pretty: bool) -> Result<String> {
+pub(super) fn stringify(value: &Variant, pretty: bool) -> Result<String> {
     let json = js_numbers(value.to_json());
     if !pretty {
         return Ok(serde_json::to_string(&json)?);
