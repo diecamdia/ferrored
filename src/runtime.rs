@@ -54,6 +54,12 @@ pub trait Node: Send + 'static {
     async fn stop(&mut self, _ctx: &NodeContext) -> Result<()> {
         Ok(())
     }
+
+    /// El mensaje no está terminado cuando [`on_msg`](Self::on_msg) acaba
+    /// bien: el nodo avisa él mismo después, con [`NodeContext::complete`].
+    fn completes_later(&self) -> bool {
+        false
+    }
 }
 
 /// Lo que un nodo necesita del runtime: su identidad y sus salidas.
@@ -69,6 +75,8 @@ struct ContextInner {
     label: String,
     /// Por cada puerto de salida, las entradas de los nodos conectados.
     outputs: Vec<Vec<mpsc::Sender<Msg>>>,
+    /// La entrada de cada nodo en marcha, por id.
+    inputs: Arc<HashMap<String, mpsc::Sender<Msg>>>,
     cancel: CancellationToken,
     /// Su contexto propio, el de su pestaña y el global.
     scopes: Scopes,
@@ -136,6 +144,21 @@ impl NodeContext {
             let _ = tx.send(msg.clone()).await;
         }
         let _ = last.send(msg).await;
+    }
+
+    /// Hay un nodo en marcha con ese id.
+    pub fn is_running(&self, node_id: &str) -> bool {
+        self.inner.inputs.contains_key(node_id)
+    }
+
+    /// Entrega un mensaje en la entrada de otro nodo sin que haya un cable,
+    /// como `RED.nodes.getNode(id).receive(msg)`. Si está saturado, espera.
+    /// Devuelve `false` si no hay ningún nodo en marcha con ese id.
+    pub async fn deliver(&self, node_id: &str, msg: Msg) -> bool {
+        match self.inner.inputs.get(node_id) {
+            Some(tx) => tx.send(msg).await.is_ok(),
+            None => false,
+        }
     }
 
     /// Informa de un error, como `node.error()` en Node-RED. Si se indica el
@@ -246,7 +269,15 @@ impl NodeContext {
         !listeners.catch.is_empty() || !listeners.complete.is_empty()
     }
 
-    async fn completed(&self, msg: Msg) {
+    /// Hay algún nodo `complete` que escucha a este.
+    pub fn completion_observed(&self) -> bool {
+        !self.inner.listeners.complete.is_empty()
+    }
+
+    /// Da por terminado un mensaje: lo reciben los `complete` que escuchan a
+    /// este nodo. Lo hace el runtime cuando acaba `on_msg`, salvo en los nodos
+    /// que terminan más tarde (ver [`Node::completes_later`]).
+    pub async fn complete(&self, msg: Msg) {
         for target in &self.inner.listeners.complete {
             let _ = target.send(msg.clone()).await;
         }
@@ -314,7 +345,7 @@ impl Registry {
 
 /// Un flujo desplegado y en marcha.
 pub struct Runtime {
-    inputs: HashMap<String, mpsc::Sender<Msg>>,
+    inputs: Arc<HashMap<String, mpsc::Sender<Msg>>>,
     stores: Arc<ContextStores>,
     /// Primera fase de la parada: los nodos dejan de recibir y hacen su `stop`.
     stopping: CancellationToken,
@@ -374,6 +405,7 @@ impl Runtime {
             inputs.insert(cfg.id.clone(), tx);
             receivers.push(rx);
         }
+        let inputs = Arc::new(inputs);
 
         let running: Vec<&NodeConfig> = built.iter().map(|(cfg, _)| *cfg).collect();
         let mut listeners = listeners::resolve(flow, &running, &inputs)?;
@@ -398,6 +430,7 @@ impl Runtime {
                     name: cfg.name.clone(),
                     label: cfg.label(),
                     outputs,
+                    inputs: inputs.clone(),
                     cancel: cancel.clone(),
                     scopes: Scopes::new(&stores, &cfg.id, cfg.z.as_deref().unwrap_or_default()),
                     listeners: listeners.remove(&cfg.id).unwrap_or_default(),
@@ -501,8 +534,10 @@ async fn run_node(
         let handle = async {
             match node.on_msg(msg, &ctx).await {
                 Ok(()) => {
-                    if let Some(input) = input {
-                        ctx.completed(input).await;
+                    if let Some(input) = input
+                        && !node.completes_later()
+                    {
+                        ctx.complete(input).await;
                     }
                 }
                 Err(e) => ctx.error(&format!("{e:#}"), input).await,
