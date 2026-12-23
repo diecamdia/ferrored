@@ -32,6 +32,7 @@ MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL 
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
+cargo run -- --tcp-limite 8 examples/tcp.json   # los tcp in acumulan como mucho 8 MiB por conexión
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
 cargo run -- examples/opcua.json     # en otra terminal, un cliente
@@ -84,7 +85,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `junction` | completo                                                                   |                                             |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
-| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; TLS con la feature `tls` | |
+| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; tope de lo acumulado por conexión (`--tcp-limite`): ver [más abajo](#tcp-y-mqtt); TLS con la feature `tls` | |
 | `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset`; TLS con la feature `tls` | |
 | `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; TLS con la feature `tls` | |
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
@@ -810,6 +811,13 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
   `[object Object]`).
 - En `tcp in` la división por líneas trabaja sobre bytes, así que un carácter
   UTF-8 partido entre dos paquetes no se rompe.
+- `tcp in` tiene un tope de lo que acumula por conexión mientras espera el
+  separador (por líneas) o el cierre (un mensaje al cerrar): 64 MiB, o lo que
+  se diga con `--tcp-limite <MiB>`. Si un mensaje lo supera, se descarta, se
+  cierra la conexión y el error llega a los `catch` (sin `payload`, con la
+  `ip`, el `port` y la `_session` de la conexión); en modo cliente, se vuelve a
+  conectar a los 10 s. Node-RED acumula sin límite, así que una sola conexión
+  puede agotar la memoria. `tcp request` no tiene tope.
 - Las credenciales del broker, que Node-RED guarda aparte en
   `flows_cred.json`, se pueden poner en el propio nodo:
   `"credentials": {"user": "…", "password": "…"}`.

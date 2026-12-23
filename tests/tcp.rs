@@ -5,7 +5,8 @@ mod common;
 use std::time::Duration;
 
 use common::{Arrivals, deploy, try_deploy};
-use ferrored::{Bytes, Msg, Variant, variant};
+use ferrored::nodes::tcp::{self, TcpSettings};
+use ferrored::{Bytes, Flow, Msg, Runtime, Variant, variant};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -281,5 +282,157 @@ fn tls_needs_the_feature() {
     ] {
         let err = try_deploy(json!([tls.clone(), node])).err().unwrap();
         assert!(format!("{err:#}").contains("feature «tls»"), "{err:#}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tope de lo que acumula un `tcp in` por conexión (`--tcp-limite`)
+
+/// Despliega con este tope, en bytes, para los `tcp in`.
+fn deploy_with_limit(max_pending: usize, flow: serde_json::Value) -> (Runtime, Arrivals) {
+    let (mut registry, rx) = common::registry();
+    tcp::register(&mut registry, TcpSettings { max_pending });
+    let flow = Flow::from_json(&flow.to_string()).unwrap();
+    (Runtime::start(&flow, &registry).unwrap(), rx)
+}
+
+/// Un `tcp in` servidor hacia el sink `out`, con un `catch` hacia `err`.
+fn limited_server(port: u16, datamode: &str, datatype: &str, newline: &str) -> serde_json::Value {
+    json!([
+        {"id": "in", "type": "tcp in", "server": "server", "host": "", "port": port.to_string(),
+         "datamode": datamode, "datatype": datatype, "newline": newline, "topic": "t", "trim": false,
+         "base64": false, "tls": "", "wires": [["out"]]},
+        {"id": "c", "type": "catch", "scope": null, "uncaught": false, "wires": [["err"]]},
+        {"id": "out", "type": "sink", "wires": []},
+        {"id": "err", "type": "sink", "wires": []}
+    ])
+}
+
+async fn assert_closed(stream: &mut TcpStream) {
+    let mut buf = [0; 16];
+    let read = timeout(WAIT, stream.read(&mut buf)).await.expect("la conexión sigue abierta");
+    // Con datos nuestros sin leer, el sistema cierra con un RST en vez de un FIN.
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+}
+
+/// El aviso del tope: qué conexión era, sin lo acumulado.
+fn assert_limit_error(id: &str, msg: &Msg, client: std::net::SocketAddr) {
+    assert_eq!(id, "err", "{msg:?}");
+    let text = msg.get("error.message").and_then(Variant::as_str).unwrap();
+    assert!(text.contains("tope de 1000 bytes") && text.contains(&client.to_string()), "{text}");
+    assert_eq!(msg.get("error.source.id"), Some(&variant!("in")));
+    assert_eq!(msg.get("payload"), None);
+    assert_eq!(msg.get("port"), Some(&variant!(client.port())));
+    assert_eq!(msg.get("_session.type"), Some(&variant!("tcp")));
+}
+
+async fn next_with_id(rx: &mut Arrivals) -> (String, Msg) {
+    timeout(WAIT, rx.recv()).await.expect("no llegó ningún mensaje").expect("canal cerrado")
+}
+
+#[tokio::test]
+async fn tcp_in_single_mode_closes_over_the_limit() {
+    let port = free_port();
+    let (_rt, mut rx) = deploy_with_limit(1000, limited_server(port, "single", "buffer", ""));
+
+    let mut client = connect(port).await;
+    let mut other = connect(port).await;
+    other.write_all(&[7; 1000]).await.unwrap();
+    client.write_all(&[1; 600]).await.unwrap();
+    client.write_all(&[2; 401]).await.unwrap();
+    assert_closed(&mut client).await;
+    let (id, msg) = next_with_id(&mut rx).await;
+    assert_limit_error(&id, &msg, client.local_addr().unwrap());
+
+    // El tope es por conexión y justo en él no salta: la otra sigue.
+    other.shutdown().await.unwrap();
+    let (id, msg) = next_with_id(&mut rx).await;
+    assert_eq!(id, "out");
+    assert_eq!(msg.get("payload"), Some(&Variant::bytes(vec![7u8; 1000])));
+    quiet(&mut rx).await;
+}
+
+#[tokio::test]
+async fn tcp_in_lines_close_over_the_limit() {
+    let port = free_port();
+    let (_rt, mut rx) = deploy_with_limit(1000, limited_server(port, "stream", "utf8", "\\r\\n"));
+
+    // Muchas líneas seguidas suman más que el tope, pero cada una cabe.
+    let mut client = connect(port).await;
+    let line = "x".repeat(1000);
+    client.write_all(format!("{line}\r\n").repeat(20).as_bytes()).await.unwrap();
+    for _ in 0..20 {
+        let (id, msg) = next_with_id(&mut rx).await;
+        assert_eq!(id, "out", "{msg:?}");
+        assert_eq!(msg.get("payload"), Some(&variant!(line.as_str())));
+    }
+
+    // La línea completa sale; la que se pasa cierra la conexión.
+    client.write_all(format!("fin\r\n{}", "y".repeat(1001)).as_bytes()).await.unwrap();
+    let (id, msg) = next_with_id(&mut rx).await;
+    assert_eq!((id.as_str(), msg.get("payload")), ("out", Some(&variant!("fin"))));
+    let (id, msg) = next_with_id(&mut rx).await;
+    assert_limit_error(&id, &msg, client.local_addr().unwrap());
+    assert_closed(&mut client).await;
+    quiet(&mut rx).await;
+}
+
+#[tokio::test]
+async fn tcp_in_without_separator_has_no_limit() {
+    let port = free_port();
+    let (_rt, mut rx) = deploy_with_limit(10, limited_server(port, "stream", "buffer", ""));
+    let mut client = connect(port).await;
+    client.write_all(&[5; 5000]).await.unwrap();
+    let mut received = 0;
+    while received < 5000 {
+        let (id, msg) = next_with_id(&mut rx).await;
+        assert_eq!(id, "out", "{msg:?}");
+        received += msg.get("payload").and_then(Variant::as_bytes).unwrap().len();
+    }
+    assert_eq!(received, 5000);
+}
+
+/// En modo cliente, tras pasarse del tope no se vuelve a conectar enseguida
+/// (el otro extremo mandaría lo mismo en bucle), sino con la espera larga.
+#[tokio::test]
+async fn tcp_in_client_waits_before_reconnecting_over_the_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut flow = limited_server(port, "single", "utf8", "");
+    flow[0]["server"] = json!("client");
+    flow[0]["host"] = json!("127.0.0.1");
+    let (_rt, mut rx) = deploy_with_limit(1000, flow);
+
+    let (mut socket, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+    socket.write_all(&[b'a'; 1001]).await.unwrap();
+    assert_closed(&mut socket).await;
+    let (id, msg) = next_with_id(&mut rx).await;
+    assert_eq!(id, "err");
+    assert!(msg.get("error.message").and_then(Variant::as_str).unwrap().contains("tope"), "{msg:?}");
+    let again = timeout(Duration::from_millis(500), listener.accept()).await;
+    assert!(again.is_err(), "ha vuelto a conectar enseguida");
+}
+
+/// `tcp out` en modo respuesta y `tcp request` no acumulan con ese tope.
+#[tokio::test]
+async fn the_limit_does_not_affect_replies_or_requests() {
+    let port = free_port();
+    let (rt, mut rx) = deploy_with_limit(10, json!([
+        {"id": "in", "type": "tcp in", "server": "server", "port": port, "datamode": "stream",
+         "datatype": "utf8", "newline": "\\n", "trim": false, "wires": [["big"]]},
+        {"id": "big", "type": "change", "rules": [{"t": "set", "p": "payload", "pt": "msg",
+         "to": format!("{}\n", "z".repeat(5000)), "tot": "str"}], "wires": [["reply"]]},
+        {"id": "reply", "type": "tcp out", "beserver": "reply", "wires": []},
+        {"id": "req", "type": "tcp request", "server": "127.0.0.1", "port": port, "out": "char",
+         "ret": "string", "splitc": "\\n", "wires": [["out"]]},
+        {"id": "sit", "type": "tcp request", "server": "127.0.0.1", "port": port, "out": "sit",
+         "ret": "string", "splitc": "0", "newline": "\\n", "trim": true, "wires": [["out"]]},
+        {"id": "out", "type": "sink", "wires": []}
+    ]));
+    drop(connect(port).await);
+    for node in ["req", "sit"] {
+        rt.send(node, Msg::with_payload("hola\n")).await.unwrap();
+        let msg = next(&mut rx).await;
+        assert_eq!(msg.get("payload"), Some(&variant!(format!("{}\n", "z".repeat(5000)))), "{node}");
     }
 }

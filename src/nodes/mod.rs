@@ -24,7 +24,7 @@ mod rhai;
 mod sort;
 mod split;
 mod switch;
-mod tcp;
+pub mod tcp;
 mod template;
 mod trigger;
 // Los nodos WebSocket se registran desde `http::register`, porque los
@@ -58,9 +58,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("mqtt out", mqtt::build_out);
     #[cfg(feature = "http")]
     http::register(registry, http::HttpSettings::default());
-    registry.register("tcp in", tcp::build_in);
-    registry.register("tcp out", tcp::build_out);
-    registry.register("tcp request", tcp::build_request);
+    tcp::register(registry, tcp::TcpSettings::default());
     #[cfg(feature = "opcua")]
     opcua::register(registry);
     #[cfg(feature = "mssql")]
