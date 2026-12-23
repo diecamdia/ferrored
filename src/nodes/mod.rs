@@ -3,6 +3,7 @@
 
 mod change;
 mod config;
+mod csv;
 mod debug;
 mod delay;
 #[cfg(all(feature = "exec", unix))]
@@ -23,9 +24,10 @@ mod range;
 mod rbe;
 mod relay;
 mod rhai;
+mod sort;
 mod split;
 mod switch;
-mod tcp;
+pub mod tcp;
 mod template;
 mod trigger;
 // Los nodos WebSocket se registran desde `http::register`, porque los
@@ -43,11 +45,13 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("delay", delay::build);
     registry.register("split", split::build);
     registry.register("join", join::build);
+    registry.register("sort", sort::build);
     registry.register("range", range::build);
     registry.register("trigger", trigger::build);
     registry.register("rbe", rbe::build);
     registry.register("function", function::build);
     registry.register("rhai", rhai::build);
+    registry.register("csv", csv::build);
     registry.register("json", json::build);
     registry.register("template", template::build);
     #[cfg(all(feature = "exec", unix))]
@@ -60,9 +64,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("mqtt out", mqtt::build_out);
     #[cfg(feature = "http")]
     http::register(registry, http::HttpSettings::default());
-    registry.register("tcp in", tcp::build_in);
-    registry.register("tcp out", tcp::build_out);
-    registry.register("tcp request", tcp::build_request);
+    tcp::register(registry, tcp::TcpSettings::default());
     #[cfg(feature = "opcua")]
     opcua::register(registry);
     #[cfg(feature = "mssql")]
