@@ -49,6 +49,11 @@ impl NodeConfig {
         self.all.get(id)
     }
 
+    /// Todos los nodos del mismo flows.json, también los deshabilitados.
+    pub fn flow_nodes(&self) -> impl Iterator<Item = &NodeConfig> {
+        self.all.values()
+    }
+
     /// Deserializa la configuración propia del tipo de nodo.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_value(Value::Object(self.props.clone()))
@@ -58,6 +63,30 @@ impl NodeConfig {
 
 /// Entradas que organizan el editor pero no se ejecutan.
 const STRUCTURAL: &[&str] = &["tab", "group", "comment", "subflow", "global-config"];
+
+/// Pone los enlaces de los `link out` como cables hacia sus `link in`, que es
+/// lo que hace Node-RED al cargar los flujos. El enlace está normalmente en los
+/// dos extremos, pero basta con que esté en uno.
+fn connect_links(nodes: &mut [NodeConfig]) {
+    let mut links: HashMap<String, Vec<String>> = HashMap::new();
+    for node in nodes.iter() {
+        let ends = node.props.get("links").and_then(Value::as_array);
+        for end in ends.into_iter().flatten().filter_map(Value::as_str) {
+            let (out, target) = match node.kind.as_str() {
+                "link out" => (node.id.as_str(), end),
+                "link in" => (end, node.id.as_str()),
+                _ => continue,
+            };
+            let targets = links.entry(out.to_string()).or_default();
+            if !targets.iter().any(|known| known == target) {
+                targets.push(target.to_string());
+            }
+        }
+    }
+    for node in nodes.iter_mut().filter(|n| n.kind == "link out") {
+        node.wires = vec![links.remove(&node.id).unwrap_or_default()];
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Flow {
@@ -75,6 +104,7 @@ impl Flow {
                 serde_json::from_value(entry).with_context(|| format!("entrada nº {i} de flows.json"))
             })
             .collect::<Result<_>>()?;
+        connect_links(&mut nodes);
         let all: Arc<HashMap<String, NodeConfig>> =
             Arc::new(nodes.iter().map(|n| (n.id.clone(), n.clone())).collect());
         for node in &mut nodes {
