@@ -12,6 +12,7 @@ pub mod function;
 pub mod http;
 mod inject;
 mod json;
+mod link;
 mod join;
 #[cfg(feature = "mssql")]
 mod mssql;
@@ -65,7 +66,9 @@ pub fn register_builtins(registry: &mut Registry) {
     opcua::register(registry);
     #[cfg(feature = "mssql")]
     mssql::register(registry);
-    for kind in ["junction", "catch", "status", "complete"] {
+    registry.register("link out", link::build_out);
+    registry.register("link call", link::build_call);
+    for kind in ["junction", "catch", "status", "complete", "link in"] {
         registry.register(kind, relay::build);
     }
 }

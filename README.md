@@ -23,6 +23,7 @@ cargo run -- examples/ordenar.json   # sort: un array y una secuencia de mensaje
 cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
 cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
+cargo run -- examples/enlaces.json   # link in, link out y link call: llamar a flujos de otra pestaña
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
@@ -86,6 +87,9 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
 | `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
 | `junction` | completo                                                                   |                                             |
+| `link in`  | enlaces desde cualquier pestaña, y destino de un `link call`               | dentro de un subflujo                       |
+| `link out` | a todos los `link in` enlazados, o devolver a quien llamó (`return`)       | dentro de un subflujo                       |
+| `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | `link in` dentro de un subflujo; `node.linkcall` desde `function` |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; tope de lo acumulado por conexión (`--tcp-limite`): ver [más abajo](#tcp-y-mqtt); TLS con la feature `tls` | |
@@ -369,6 +373,43 @@ sistema (con [croner](https://crates.io/crates/croner)). Si hay `repeat` y
 al arrancar», ese primer disparo va antes y la repetición empieza después.
 Si el reloj del sistema cambia o el equipo se suspende, no se repiten ni se
 recuperan los disparos perdidos: se sigue con el siguiente.
+
+## Los nodos link
+
+`link in`, `link out` y `link call` leen los mismos campos que los del núcleo
+de Node-RED (5.0.12). Un `link out` en modo enlace es un cable más, aunque el
+`link in` esté en otra pestaña, y basta con que el enlace esté guardado en uno
+de los dos extremos.
+
+`link call` manda el mensaje a un `link in` y saca por su salida lo que un
+`link out` en modo «return» devuelva. Quién llamó viaja en `msg._linkSource`,
+que es una pila: un flujo llamado puede llamar a otro. Una función del camino
+que construya un mensaje nuevo tiene que conservar esa propiedad, igual que en
+Node-RED.
+
+- **Destino dinámico.** `msg.target` es el id o el nombre de un `link in`.
+  Primero se busca por id; después, por nombre en la pestaña del `link call` y,
+  si allí no hay exactamente uno, en todas. Si no existe o el nombre se repite,
+  el error va a `catch`.
+- **Sin respuesta** en el tiempo máximo (30 s si no se indica), `catch` recibe
+  el mensaje como entró con el error `timeout`. Una respuesta que llega tarde, o
+  la segunda de una misma llamada, sale igualmente por la salida.
+- **No espera en fila**: mientras una llamada está pendiente se atienden las
+  siguientes, y las respuestas salen en el orden en que llegan.
+- **`complete`** se dispara cuando llega la respuesta, y con ella, no cuando
+  entra el mensaje. No se dispara si se agota el tiempo.
+
+Diferencias con Node-RED:
+
+- El tiempo máximo cuenta también lo que el mensaje tarda en entrar en el
+  destino si este tiene la cola llena (en Node-RED las colas no se llenan). Si
+  se agota ahí, el mensaje no llega a entrar.
+- Con 256 respuestas sin entregar porque lo que va detrás es lento, `link call`
+  deja de aceptar mensajes hasta que salgan.
+- Un tiempo máximo que no es un número, es negativo o pasa de 2 147 483 s falla
+  al desplegar; Node-RED usa 30 s o caduca en el acto. También falla un `mode` o
+  un `linkType` desconocido.
+- El error `timeout` no añade al mensaje un `_linkSource` vacío.
 
 ## Los nodos split y join
 
@@ -738,7 +779,8 @@ cargo test --features mssql --test mssql -- --ignored
   los de TCP y MQTT, `OpcUa-Client`, `MSSQL` y `trigger`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
-  ocurre al encolar el mensaje, no al soltarlo.
+  ocurre al encolar el mensaje, no al soltarlo. En `link call`, al llegar la
+  respuesta, que es lo que recibe.
 - **Parada.** Con Ctrl-C los nodos dejan de recibir mensajes, cada uno ejecuta
   su parada y después se cortan temporizadores y tareas pendientes. Los
   mensajes que estuvieran en camino se pierden.
@@ -1168,7 +1210,7 @@ buenos ejemplos.
 - Suscripción dinámica en `mqtt in`.
 
 - OPC UA: `msg.OpcUaEndpoint` y estructuras en `writemultiple`.
-- `link in` / `link out` y subflujos.
+- Subflujos.
 - Despliegues parciales («solo nodos modificados») en la API de administración.
 - Nodos como módulos WASM cargados en caliente.
 
