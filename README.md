@@ -16,8 +16,10 @@ cargo run -- examples/funcion.json   # nodo function
 cargo run -- examples/errores.json   # catch, status y código «al parar»
 cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
+cargo run -- examples/csv.json       # nodo csv: de CSV a objetos y al revés
 cargo run -- examples/template.json  # nodo template: plantillas Mustache
 cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave, por tiempo y con «reduce»
+cargo run -- examples/ordenar.json   # sort: un array y una secuencia de mensajes, ordenados
 cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
 cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
@@ -32,6 +34,7 @@ cargo run -- --contexto contexto.json examples/contexto.json   # contexto guarda
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
+cargo run -- --tcp-limite 8 examples/tcp.json   # los tcp in acumulan como mucho 8 MiB por conexión
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
 cargo run -- examples/opcua.json     # en otra terminal, un cliente
@@ -70,11 +73,13 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
 | `split`    | cadenas por texto, por bytes o en trozos de longitud fija; bytes igual; arrays en trozos de `arraySplt`; objetos clave a clave con «copiar la clave a»; modo stream; `msg.parts` como Node-RED: ver [más abajo](#los-nodos-split-y-join) | |
 | `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset`; modo «reduce» con expresiones JSONata: ver [más abajo](#el-modo-reduce-de-join) | |
+| `sort`     | un array de cualquier propiedad (por elemento o por expresión JSONata) o una secuencia con `msg.parts` (por una propiedad o por expresión JSONata); ascendente o descendente, como texto o como número (`as_num`): ver [más abajo](#el-nodo-sort) | |
 | `range`    | escalar, limitar (`clamp`), dar la vuelta (`roll`) y descartar (`drop`); redondeo, cualquier propiedad; ver [más abajo](#range-trigger-y-filter) | |
 | `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
 | `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
 | `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
+| `csv`      | de texto CSV a objetos (uno por mensaje o todos en un array) y de objetos o arrays a CSV; columnas de la plantilla, de la cabecera o de `msg.columns`; separador, final de línea, `skip`, números, textos vacíos y nulos, cabecera de salida (nunca, siempre o una vez hasta `msg.reset`), secuencias con `msg.parts`; los dos intérpretes de Node-RED, `rfc` y el antiguo: ver [más abajo](#el-nodo-csv) | |
 | `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
 | `rhai`     | experimental: como `function`, pero en Rhai; ver [más abajo](#el-nodo-rhai-experimental) | no existe en Node-RED              |
 | `catch`    | toda la pestaña, nodos elegidos, mismo grupo, «solo no capturados»         |                                             |
@@ -83,7 +88,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `junction` | completo                                                                   |                                             |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
-| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; TLS con la feature `tls` | |
+| `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; tope de lo acumulado por conexión (`--tcp-limite`): ver [más abajo](#tcp-y-mqtt); TLS con la feature `tls` | |
 | `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset`; TLS con la feature `tls` | |
 | `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; TLS con la feature `tls` | |
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
@@ -270,6 +275,54 @@ Diferencias con Node-RED:
   valores se convierten a texto como en JavaScript (`[object Object]` para
   objetos, listas separadas por comas, bytes como su texto UTF-8).
 
+## El nodo csv
+
+`csv` usa los mismos campos que el del núcleo de Node-RED 5.x (`70-CSV.js`) y,
+como él, tiene dos intérpretes: el de la RFC 4180 (`spec: "rfc"`, el de los
+nodos nuevos) y el antiguo (sin `spec`, el de los flujos anteriores a Node-RED
+4), que conserva sus rarezas para que esos flujos sigan igual.
+
+- **De CSV a objetos**: cada fila es un objeto con las columnas de la
+  plantilla (`temp`), de la primera línea (`hdrin`) o, si no hay, `col1`,
+  `col2`… Sale un mensaje por fila, con su `msg.parts`, o uno solo con todas
+  (`multi: "mult"`). Si las líneas llegan una a una con `msg.parts` (de un
+  `split` o de `file in`), la cabecera es la primera y, con `mult`, el array
+  sale con la última. `msg.columns` lleva los nombres de las columnas.
+- **De objetos a CSV**: un objeto, un array de objetos o de arrays, o un array
+  de valores sueltos (una fila). Las columnas son las de la plantilla, las de
+  `msg.columns` o las claves del primer objeto.
+
+Está hecho a mano, sin crate: los de CSV no reproducen cómo trata Node-RED las
+comillas fuera de sitio, los finales de línea sueltos o las celdas vacías. Se
+ha contrastado con el nodo original con decenas de miles de casos aleatorios.
+
+De lo que hace Node-RED, y aquí también, conviene saber que:
+
+- con `rfc`, `skip` cuenta cada `\r\n` como dos líneas;
+- con `rfc`, unas comillas mal puestas en la cabecera son un error, pero en
+  los datos se admiten;
+- un separador de más de un carácter solo sirve para escribir CSV;
+- si no se saben las columnas, en la primera fila se omiten las celdas que son
+  objetos o nulas.
+
+Diferencias con Node-RED:
+
+- Una plantilla de columnas mal formada (con `rfc`) o un valor de `spec`,
+  `hdrout`, `multi` o `skip` que no existe fallan al desplegar.
+- Unos bytes en `msg.payload` van al `catch` (Node-RED los convierte en una
+  fila con un número por byte), igual que un payload o una fila nulos y, si
+  las filas son objetos, una que no lo sea. En una celda, los bytes son su
+  texto UTF-8.
+- Un número demasiado grande (`1e999`) o `Infinity` se queda en texto.
+- Con la cabecera de salida «una vez», solo cuenta como enviada si el
+  mensaje no da error.
+- En el intérprete antiguo, la plantilla de columnas se separa siempre por
+  comas; Node-RED puede usar el separador de los datos después de leer una
+  cabecera.
+- Una secuencia sin `msg.parts.count` sigue sin él (Node-RED pone `NaN`).
+- Los avisos (faltan las columnas, comillas sin cerrar, y con el intérprete
+  antiguo un payload que no se puede convertir) van al log.
+
 ## Contexto
 
 Como en Node-RED, cada nodo tiene su contexto propio (`context`), los nodos
@@ -383,6 +436,32 @@ Rust puro, suma unos 1,9 MB al binario). Diferencias:
   `{"type": "Buffer", "data": [...]}`.
 - Las demás propiedades de tipo JSONata (en `change`, `switch`, `inject`…)
   siguen sin estar soportadas.
+
+## El nodo sort
+
+`sort` usa los mismos campos que el del núcleo de Node-RED 5.x
+(`18-sort.js`). Con `targetType: "msg"` ordena el array de la propiedad
+`target`; un mensaje en el que no hay un array ahí se descarta en silencio.
+Con `targetType: "seq"` guarda los mensajes de cada secuencia (por
+`msg.parts.id`) hasta tener `msg.parts.count` y los envía en orden, con
+`msg.parts.index` renumerado; un mensaje sin `msg.parts.id` o
+`msg.parts.index` se descarta. Las claves se comparan como en JavaScript: dos
+textos, letra a letra (`"10"` va antes que `"9"`) y lo demás, como números;
+con `as_num`, todo como números. Un error de la expresión JSONata va al
+`catch` (en una secuencia, con el mensaje que la completó, y la secuencia se
+descarta). Vale lo dicho de [JSONata en `join`](#el-modo-reduce-de-join).
+
+Diferencias con Node-RED:
+
+- Las claves que no se pueden comparar entre sí (un texto con un número, dos
+  objetos, una clave que falta) cuentan como iguales y conservan el orden en
+  que llegaron; en Node-RED el orden depende entonces del algoritmo de V8.
+- No hay límite de mensajes pendientes (`nodeMessageBufferMaxLength`), que
+  en Node-RED tampoco está puesto por defecto: una secuencia a la que le
+  falte un mensaje se queda en memoria hasta parar o volver a desplegar.
+- Un `order`, `targetType` o tipo de clave desconocido falla al desplegar.
+- El nodo `complete` se dispara al llegar cada mensaje, no al salir la
+  secuencia.
 
 ## range, trigger y filter
 
@@ -817,6 +896,13 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
   `[object Object]`).
 - En `tcp in` la división por líneas trabaja sobre bytes, así que un carácter
   UTF-8 partido entre dos paquetes no se rompe.
+- `tcp in` tiene un tope de lo que acumula por conexión mientras espera el
+  separador (por líneas) o el cierre (un mensaje al cerrar): 64 MiB, o lo que
+  se diga con `--tcp-limite <MiB>`. Si un mensaje lo supera, se descarta, se
+  cierra la conexión y el error llega a los `catch` (sin `payload`, con la
+  `ip`, el `port` y la `_session` de la conexión); en modo cliente, se vuelve a
+  conectar a los 10 s. Node-RED acumula sin límite, así que una sola conexión
+  puede agotar la memoria. `tcp request` no tiene tope.
 - Las credenciales del broker, que Node-RED guarda aparte en
   `flows_cred.json`, se pueden poner en el propio nodo:
   `"credentials": {"user": "…", "password": "…"}`.
