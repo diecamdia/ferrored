@@ -1,0 +1,254 @@
+[
+    {
+        "id": "f1a0c0de00000018",
+        "type": "tab",
+        "label": "sort",
+        "disabled": false,
+        "info": "Ordena un array por sus elementos (como números, de mayor a menor), un array de objetos por una expresión JSONata y los mensajes de una secuencia por msg.payload."
+    },
+    {
+        "id": "f8b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000018",
+        "name": "textos numéricos",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "[\"10\", \"9\", \"100\"]",
+        "payloadType": "json",
+        "x": 130,
+        "y": 60,
+        "wires": [
+            [
+                "f8b2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d400000002",
+        "type": "sort",
+        "z": "f1a0c0de00000018",
+        "name": "de mayor a menor",
+        "order": "descending",
+        "as_num": true,
+        "target": "payload",
+        "targetType": "msg",
+        "msgKey": "payload",
+        "msgKeyType": "elem",
+        "seqKey": "payload",
+        "seqKeyType": "msg",
+        "x": 340,
+        "y": 60,
+        "wires": [
+            [
+                "f8b2c3d400000003"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d400000003",
+        "type": "debug",
+        "z": "f1a0c0de00000018",
+        "name": "100, 10, 9",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 560,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "f8b2c3d400000004",
+        "type": "inject",
+        "z": "f1a0c0de00000018",
+        "name": "lecturas",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "[{\"sala\": \"norte\", \"grados\": 23}, {\"sala\": \"sur\", \"grados\": 19}]",
+        "payloadType": "json",
+        "x": 130,
+        "y": 140,
+        "wires": [
+            [
+                "f8b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d400000005",
+        "type": "sort",
+        "z": "f1a0c0de00000018",
+        "name": "por grados",
+        "order": "ascending",
+        "as_num": true,
+        "target": "payload",
+        "targetType": "msg",
+        "msgKey": "grados",
+        "msgKeyType": "jsonata",
+        "seqKey": "payload",
+        "seqKeyType": "msg",
+        "x": 340,
+        "y": 140,
+        "wires": [
+            [
+                "f8b2c3d400000006"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d400000006",
+        "type": "debug",
+        "z": "f1a0c0de00000018",
+        "name": "primero la sala sur",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 560,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "f8b2c3d400000007",
+        "type": "inject",
+        "z": "f1a0c0de00000018",
+        "name": "frutas",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "pera limón fresa",
+        "payloadType": "str",
+        "x": 130,
+        "y": 220,
+        "wires": [
+            [
+                "f8b2c3d400000008"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d400000008",
+        "type": "split",
+        "z": "f1a0c0de00000018",
+        "name": "una a una",
+        "splt": " ",
+        "spltType": "str",
+        "arraySplt": 1,
+        "arraySpltType": "len",
+        "stream": false,
+        "addname": "",
+        "property": "payload",
+        "x": 290,
+        "y": 220,
+        "wires": [
+            [
+                "f8b2c3d400000009"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d400000009",
+        "type": "sort",
+        "z": "f1a0c0de00000018",
+        "name": "la secuencia",
+        "order": "ascending",
+        "as_num": false,
+        "target": "",
+        "targetType": "seq",
+        "msgKey": "payload",
+        "msgKeyType": "elem",
+        "seqKey": "payload",
+        "seqKeyType": "msg",
+        "x": 450,
+        "y": 220,
+        "wires": [
+            [
+                "f8b2c3d40000000a"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d40000000a",
+        "type": "join",
+        "z": "f1a0c0de00000018",
+        "name": "",
+        "mode": "auto",
+        "build": "object",
+        "property": "payload",
+        "propertyType": "msg",
+        "key": "topic",
+        "joiner": "\\n",
+        "joinerType": "str",
+        "accumulate": false,
+        "timeout": "",
+        "count": "",
+        "reduceRight": false,
+        "x": 610,
+        "y": 220,
+        "wires": [
+            [
+                "f8b2c3d40000000b"
+            ]
+        ]
+    },
+    {
+        "id": "f8b2c3d40000000b",
+        "type": "debug",
+        "z": "f1a0c0de00000018",
+        "name": "fresa limón pera",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 780,
+        "y": 220,
+        "wires": []
+    }
+]

@@ -21,6 +21,7 @@ mod range;
 mod rbe;
 mod relay;
 mod rhai;
+mod sort;
 mod split;
 mod switch;
 mod tcp;
@@ -41,6 +42,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("delay", delay::build);
     registry.register("split", split::build);
     registry.register("join", join::build);
+    registry.register("sort", sort::build);
     registry.register("range", range::build);
     registry.register("trigger", trigger::build);
     registry.register("rbe", rbe::build);

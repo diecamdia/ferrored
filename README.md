@@ -18,6 +18,7 @@ cargo run -- examples/binario.json   # datos binarios (buffers)
 cargo run -- examples/json.json      # nodo json: texto JSON a objeto y al revés
 cargo run -- examples/template.json  # nodo template: plantillas Mustache
 cargo run -- examples/split_join.json   # split y join: partir y volver a juntar, por clave, por tiempo y con «reduce»
+cargo run -- examples/ordenar.json   # sort: un array y una secuencia de mensajes, ordenados
 cargo run -- examples/rango.json     # range: lecturas de 0 a 1023 pasadas a porcentaje
 cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
@@ -69,6 +70,7 @@ veces más rápido (`CARGA_UN_HILO=1` hace lo mismo en `examples/carga.rs`).
 | `delay`    | espera fija y espera según `msg.delay`                                     | límite de ritmo, colas, `msg.reset`/`flush` |
 | `split`    | cadenas por texto, por bytes o en trozos de longitud fija; bytes igual; arrays en trozos de `arraySplt`; objetos clave a clave con «copiar la clave a»; modo stream; `msg.parts` como Node-RED: ver [más abajo](#los-nodos-split-y-join) | |
 | `join`     | automático (con `msg.parts`, también secuencias anidadas) y manual: cadena, bytes, array, objeto por clave u objeto mezclado, con una propiedad o el mensaje entero; por número de partes, tiempo límite (`msg.restartTimeout`) o `msg.complete`; acumular, `msg.reset`; modo «reduce» con expresiones JSONata: ver [más abajo](#el-modo-reduce-de-join) | |
+| `sort`     | un array de cualquier propiedad (por elemento o por expresión JSONata) o una secuencia con `msg.parts` (por una propiedad o por expresión JSONata); ascendente o descendente, como texto o como número (`as_num`): ver [más abajo](#el-nodo-sort) | |
 | `range`    | escalar, limitar (`clamp`), dar la vuelta (`roll`) y descartar (`drop`); redondeo, cualquier propiedad; ver [más abajo](#range-trigger-y-filter) | |
 | `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
@@ -348,6 +350,32 @@ Rust puro, suma unos 1,9 MB al binario). Diferencias:
   `{"type": "Buffer", "data": [...]}`.
 - Las demás propiedades de tipo JSONata (en `change`, `switch`, `inject`…)
   siguen sin estar soportadas.
+
+## El nodo sort
+
+`sort` usa los mismos campos que el del núcleo de Node-RED 5.x
+(`18-sort.js`). Con `targetType: "msg"` ordena el array de la propiedad
+`target`; un mensaje en el que no hay un array ahí se descarta en silencio.
+Con `targetType: "seq"` guarda los mensajes de cada secuencia (por
+`msg.parts.id`) hasta tener `msg.parts.count` y los envía en orden, con
+`msg.parts.index` renumerado; un mensaje sin `msg.parts.id` o
+`msg.parts.index` se descarta. Las claves se comparan como en JavaScript: dos
+textos, letra a letra (`"10"` va antes que `"9"`) y lo demás, como números;
+con `as_num`, todo como números. Un error de la expresión JSONata va al
+`catch` (en una secuencia, con el mensaje que la completó, y la secuencia se
+descarta). Vale lo dicho de [JSONata en `join`](#el-modo-reduce-de-join).
+
+Diferencias con Node-RED:
+
+- Las claves que no se pueden comparar entre sí (un texto con un número, dos
+  objetos, una clave que falta) cuentan como iguales y conservan el orden en
+  que llegaron; en Node-RED el orden depende entonces del algoritmo de V8.
+- No hay límite de mensajes pendientes (`nodeMessageBufferMaxLength`), que
+  en Node-RED tampoco está puesto por defecto: una secuencia a la que le
+  falte un mensaje se queda en memoria hasta parar o volver a desplegar.
+- Un `order`, `targetType` o tipo de clave desconocido falla al desplegar.
+- El nodo `complete` se dispara al llegar cada mensaje, no al salir la
+  secuencia.
 
 ## range, trigger y filter
 
