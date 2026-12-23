@@ -7,6 +7,8 @@ mod config;
 mod csv;
 mod debug;
 mod delay;
+#[cfg(all(feature = "exec", unix))]
+mod exec;
 mod file;
 pub mod function;
 #[cfg(feature = "http")]
@@ -59,6 +61,8 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("xml", xml::build);
     registry.register("file", file::build_out);
     registry.register("file in", file::build_in);
+    #[cfg(all(feature = "exec", unix))]
+    registry.register("exec", exec::build);
     registry.register("mqtt-broker", config::build);
     registry.register("tls-config", config::build);
     registry.register("mqtt in", mqtt::build_in);

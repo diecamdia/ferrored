@@ -30,6 +30,7 @@ cargo run -- examples/fichero.json   # file y file in: añade líneas a un fiche
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
 cargo run --features websocket -- examples/websocket.json   # servidor de eco WebSocket en ws://localhost:1880/ws/eco y un cliente
+cargo run --features exec -- examples/exec.json   # nodo exec: comandos del sistema, con tiempo máximo y msg.kill
 cargo run -- examples/mqtt.json      # publicar y suscribirse (necesita un broker en localhost:1883)
 cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
@@ -98,6 +99,7 @@ la vez, varios hilos.
 | `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | `link in` dentro de un subflujo; `node.linkcall` desde `function` |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
+| `exec`     | con la feature `exec` (no va por defecto: da acceso al sistema): modos `exec` (con shell) y `spawn` (sin él, la salida según llega); stdout, stderr y código de retorno por sus tres salidas; `addpay`, `append`, `timer`, `oldrc`, `msg.kill` y `msg.pid`: ver [más abajo](#el-nodo-exec) | `execMaxBufferSize` (el tope son 10 MB); Windows |
 | `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; tope de lo acumulado por conexión (`--tcp-limite`): ver [más abajo](#tcp-y-mqtt); TLS con la feature `tls` | |
 | `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset`; TLS con la feature `tls` | |
 | `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; TLS con la feature `tls` | |
@@ -863,7 +865,7 @@ cargo test --features mssql --test mssql -- --ignored
   décima vez.
 - **Estado.** Sin editor, el estado de un nodo solo es visible a través de
   nodos `status`; con el [editor](#el-editor-de-node-red), también debajo de cada nodo. De los nodos incluidos, lo publican `function`, `rhai`,
-  los de TCP y MQTT, `OpcUa-Client`, `MSSQL` y `trigger`.
+  los de TCP y MQTT, `OpcUa-Client`, `MSSQL`, `trigger` y `exec`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
   al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
   ocurre al encolar el mensaje, no al soltarlo. En `link call`, al llegar la
@@ -1012,6 +1014,59 @@ almacenamiento de Node-RED, así que se exportan del editor sin cambios
   rompe entre dos trozos de lectura. El texto de los errores está en español
   y `msg.error` lleva `message` y `code` (`ENOENT`, `EACCES`…).
 - No se publica el estado gris con el nombre del fichero.
+
+## El nodo exec
+
+`exec` ejecuta comandos del sistema, con los mismos campos que el del núcleo de
+Node-RED 5.x (`90-exec.js`). Va tras la feature `exec`, que **no** está en las
+de por defecto:
+
+```sh
+cargo run --features exec -- examples/exec.json
+```
+
+**Ojo con la seguridad.** Con esta feature, quien pueda desplegar flujos (con
+el [editor](#el-editor-de-node-red) o cambiando flows.json) puede ejecutar
+cualquier cosa en la máquina con los permisos de ferrored. Además, en modo
+`exec` lo que venga de `msg` se pega al comando tal cual y lo interpreta el
+shell: si el payload llega de fuera, `; rm -rf ~` también es un payload. Para
+datos ajenos, mejor el modo `spawn`, que no usa shell (aunque un payload con
+espacios son varios argumentos). Sin la feature, un nodo `exec` se trata como
+cualquier tipo que no existe: aviso y se ignora.
+
+- **Modo `exec`** (`useSpawn: "false"`): el comando va a `/bin/bash` (o a
+  `/bin/sh`, si no está) y, cuando termina, sale todo a la vez: stdout por la
+  primera salida, stderr por la segunda (si hay) y `{code, message, signal}`
+  por la tercera; el mismo código va en `msg.rc` de las otras dos. Si stdout o
+  stderr pasan de 10 MB, el comando se mata.
+- **Modo `spawn`** (`useSpawn: "true"`): el comando se parte por espacios
+  (las comillas dobles agrupan) y se lanza sin shell. Cada trozo de salida es un
+  mensaje, según llega, y al final sale `{code, signal}`. Un comando que no
+  existe da el código -2.
+- La salida es texto si es UTF-8 y, si no, bytes. En modo `spawn`, un trozo
+  puede cortar un carácter por la mitad, y entonces también son bytes.
+- `timer` (segundos) termina el comando con SIGTERM. `msg.kill` manda la
+  señal que diga (`"SIGINT"`; SIGTERM si no es el nombre de una) al proceso
+  `msg.pid`, o al único que haya. El pid sale en el estado del nodo.
+- Cada mensaje lanza su proceso, sin esperar a los anteriores.
+
+Al parar o al volver a desplegar no queda nada en marcha: cada comando va en su
+propio grupo de procesos, y el grupo entero recibe SIGTERM y, si a los 3
+segundos queda alguien, SIGKILL. Solo escapa lo que cambie de grupo o de sesión
+a propósito (`setsid`), y todo si a ferrored lo matan con SIGKILL.
+
+Diferencias con Node-RED:
+
+- Las señales de `timer`, de `msg.kill` y de la parada van al grupo entero;
+  en Node-RED, solo al shell, y lo que este hubiera lanzado sigue en marcha
+  (y en modo `exec`, el nodo sin responder).
+- Un programa dejado en segundo plano (`servidor &`) sigue en marcha cuando
+  termina el comando, pero también muere al parar o volver a desplegar.
+- Un `complete` recibe el mensaje al lanzar el comando, no al terminar.
+- Si no se puede lanzar el shell, el error va al `catch`.
+- Un `timer` que no es un número, o negativo, falla al desplegar.
+- `winHide` se admite, pero solo tiene sentido en Windows, donde este nodo no
+  está.
 
 ## TCP y MQTT
 
