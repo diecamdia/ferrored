@@ -4,8 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{assert_quiet, deploy, next, try_deploy};
-use ferrored::{Msg, Variant, variant};
+use common::{Arrivals, assert_quiet, deploy, next, registry, try_deploy};
+use ferrored::nodes::function::{self, FunctionSettings};
+use ferrored::{Flow, Msg, Runtime, Variant, variant};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -298,5 +299,159 @@ async fn synchronous_code_keeps_node_red_ordering() {
     rt.send("fn", Msg::with_payload("normal")).await.unwrap();
     assert_eq!(payload(&next(&mut rx).await.1), variant!("enviado"));
     assert_eq!(payload(&next(&mut rx).await.1), variant!("normal"));
+    assert_quiet(&mut rx).await;
+}
+
+/// Como `function_flow`, con un `catch` hacia el sink `errores` y un límite de
+/// memoria en MiB.
+fn deploy_with_memory(func: &str, extra: Value, mib: usize) -> (Runtime, Arrivals) {
+    let mut flow = function_flow(func, extra);
+    flow.as_array_mut().unwrap().extend([
+        json!({"id": "catch", "type": "catch", "z": "tab", "scope": null, "uncaught": false, "wires": [["errores"]]}),
+        json!({"id": "errores", "type": "sink", "z": "tab", "wires": []}),
+    ]);
+    let (mut registry, rx) = registry();
+    function::register(&mut registry, FunctionSettings { memory_limit: Some(mib * 1024 * 1024) });
+    let flow = Flow::from_json(&flow.to_string()).unwrap();
+    (Runtime::start(&flow, &registry).unwrap(), rx)
+}
+
+/// Espera el error de memoria de un mensaje, que tiene que llegar al `catch`.
+async fn assert_out_of_memory(rx: &mut Arrivals, sent: &str) {
+    let (sink, msg) = next(rx).await;
+    assert_eq!(sink, "errores", "{sent}: {msg:?}");
+    assert_eq!(payload(&msg), variant!(sent));
+    let text = msg.get("error.message").and_then(Variant::as_str).unwrap().to_string();
+    assert!(text.contains("límite de memoria de 16 MiB"), "{sent}: {text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn running_out_of_memory_is_an_error_of_that_message() {
+    let (rt, mut rx) = deploy_with_memory(
+        "switch (msg.payload) {
+             case 'array': { const a = []; for (;;) a.push(a.length); }
+             case 'objetos': { const a = []; for (;;) a.push({n: a.length, t: 'x' + a.length}); }
+             case 'cadena': { let s = 'abc'; for (;;) { s += s; s.charCodeAt(0); } }
+             case 'cadena al salir': msg.payload = 'x'; for (let i = 0; i < 28; i++) msg.payload += msg.payload; return msg;
+             case 'repeat': msg.payload = 'x'.repeat(100 * 1024 * 1024); return msg;
+             case 'buffer': msg.payload = new ArrayBuffer(1024 * 1024 * 1024); return msg;
+             case 'bytes': { const a = []; for (;;) a.push(new Uint8Array(1024 * 1024)); }
+             case 'microtarea': return Promise.resolve().then(() => { const a = []; for (;;) a.push([a.length]); });
+         }
+         return msg;",
+        json!({}),
+        16,
+    );
+
+    let cases = ["array", "objetos", "cadena", "cadena al salir", "repeat", "buffer", "bytes", "microtarea"];
+    for case in cases {
+        rt.send("fn", Msg::with_payload(case)).await.unwrap();
+        assert_out_of_memory(&mut rx, case).await;
+        // El siguiente mensaje se atiende como si nada.
+        rt.send("fn", Msg::with_payload("bien")).await.unwrap();
+        let (sink, msg) = next(&mut rx).await;
+        assert_eq!((sink.as_str(), payload(&msg)), ("a", variant!("bien")), "tras {case}");
+    }
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn running_out_of_memory_after_an_await_never_hangs_the_node() {
+    // Con `await` de por medio, lo que falla al faltar memoria puede ser la
+    // propia microtarea que haría avanzar la función.
+    let (rt, mut rx) = deploy_with_memory(
+        "if (msg.payload === 'bien') return msg;
+         const a = [];
+         for (;;) {
+             for (let i = 0; i < 5000; i++) a.push({n: a.length, relleno: 'x'.repeat(msg.payload)});
+             await (msg.payload % 2 ? null : new Promise((resolve) => setTimeout(resolve, 1)));
+         }",
+        json!({}),
+        16,
+    );
+    for size in [1, 2, 7, 50, 101, 200, 333] {
+        rt.send("fn", Msg::with_payload(size)).await.unwrap();
+        let (sink, msg) = next(&mut rx).await;
+        assert_eq!((sink.as_str(), payload(&msg)), ("errores", variant!(size)));
+        let text = msg.get("error.message").and_then(Variant::as_str).unwrap();
+        assert!(text.contains("límite de memoria"), "{text}");
+        rt.send("fn", Msg::with_payload("bien")).await.unwrap();
+        assert_eq!(payload(&next(&mut rx).await.1), variant!("bien"));
+    }
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn memory_kept_between_messages_restarts_the_engine() {
+    let (rt, mut rx) = deploy_with_memory(
+        "context.set('n', (context.get('n') || 0) + 1);
+         globalThis.guardado.push(new Uint8Array(3 * 1024 * 1024));
+         msg.payload = [context.get('n'), guardado.length, globalThis.arranques];
+         return msg;",
+        json!({"initialize": "globalThis.guardado = [];
+                              context.set('arranques', (context.get('arranques') || 0) + 1);
+                              globalThis.arranques = context.get('arranques');
+                              setInterval(() => node.send([null, {payload: arranques}]), 1000);"}),
+        16,
+    );
+    let mut send = async || {
+        rt.send("fn", Msg::with_payload("va")).await.unwrap();
+        let (sink, msg) = next(&mut rx).await;
+        (sink, payload(&msg))
+    };
+    for n in 1..=5 {
+        assert_eq!(send().await, ("a".to_string(), variant!([n, n, 1])));
+    }
+    // Aquí ya no cabe: falla este mensaje y el motor se rehace.
+    assert_eq!(send().await, ("errores".to_string(), variant!("va")));
+    // El contexto sigue; las variables globales empiezan de cero y el código
+    // de arranque se ha vuelto a ejecutar.
+    assert_eq!(send().await, ("a".to_string(), variant!([7, 1, 2])));
+    drop(send);
+
+    // Del temporizador del motor viejo no queda nada: solo late el nuevo.
+    for _ in 0..3 {
+        let (sink, msg) = next(&mut rx).await;
+        assert_eq!((sink.as_str(), payload(&msg)), ("b", variant!(2)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_message_keeps_timers_if_the_engine_is_healthy() {
+    let (rt, mut rx) = deploy_with_memory(
+        "if (msg.payload === 'grande') { new ArrayBuffer(1024 * 1024 * 1024); }
+         setTimeout(() => node.send({payload: 'despertador'}), 1000);",
+        json!({}),
+        16,
+    );
+    rt.send("fn", Msg::with_payload("va")).await.unwrap();
+    rt.send("fn", Msg::with_payload("grande")).await.unwrap();
+    assert_out_of_memory(&mut rx, "grande").await;
+    assert_eq!(payload(&next(&mut rx).await.1), variant!("despertador"));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timer_that_fills_the_memory_does_not_break_the_node() {
+    let (rt, mut rx) = deploy_with_memory(
+        "if (msg.payload === 'llena') {
+             globalThis.a = [];
+             setTimeout(() => { for (;;) a.push({n: a.length}); }, 1000);
+             setTimeout(() => node.send({payload: 'lleno'}), 2000);
+             return;
+         }
+         return msg;",
+        json!({}),
+        16,
+    );
+    rt.send("fn", Msg::with_payload("llena")).await.unwrap();
+    // El error del temporizador va al log: no hay mensaje al que cargárselo.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    while rx.try_recv().is_ok() {}
+    for n in 0..3 {
+        rt.send("fn", Msg::with_payload(n)).await.unwrap();
+        let (sink, msg) = next(&mut rx).await;
+        assert_eq!((sink.as_str(), payload(&msg)), ("a", variant!(n)));
+    }
     assert_quiet(&mut rx).await;
 }

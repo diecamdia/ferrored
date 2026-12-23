@@ -35,6 +35,7 @@ MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL 
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
+cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
 cargo run -- --tcp-limite 8 examples/tcp.json   # los tcp in acumulan como mucho 8 MiB por conexión
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
@@ -146,6 +147,7 @@ Disponible dentro de la función:
 | Pestaña «Al iniciar» | se ejecuta antes del primer mensaje |
 | Pestaña «Al parar» | se ejecuta en la parada ordenada (Ctrl-C), con 10 s de margen |
 | Tiempo máximo | corta tanto esperas asíncronas como bucles infinitos |
+| Límite de memoria | 256 MiB por nodo; se cambia con `--memoria-function`: ver [más abajo](#límite-de-memoria) |
 
 Diferencias con Node-RED que conviene conocer:
 
@@ -168,6 +170,39 @@ Diferencias con Node-RED que conviene conocer:
   de línea (o al log, si no hay ninguno); el nodo sigue con el siguiente.
 - Sin tiempo máximo configurado, un bucle infinito síncrono bloquea ese nodo
   para siempre (y uno de los hilos del runtime).
+
+### Límite de memoria
+
+El motor de cada nodo `function` puede ocupar 256 MiB como mucho, para que un
+array que crece sin fin no se lleve por delante todo el proceso (en Node-RED,
+Node.js entero se cae). El límite es una opción del runtime, no un campo del
+nodo: Node-RED no tiene nada parecido, y su editor borraría al desplegar un
+campo que no conoce. Se cambia con `--memoria-function <MiB>` (0, sin límite),
+vale para cada nodo por separado y, desde Rust, está en
+`nodes::function::FunctionSettings`.
+
+Al superarlo:
+
+- El mensaje en curso da un error (`la función ha superado el límite de memoria
+  de 256 MiB`) que llega a los nodos `catch`, y el nodo sigue con el siguiente.
+  Un `try`/`catch` dentro de la función no lo captura. Si pasa en un
+  temporizador, sin mensaje en curso, el error va al log.
+- Si después de recoger la basura el motor sigue ocupando más de la cuarta
+  parte del límite (porque la función guarda datos en variables globales de
+  JavaScript, por ejemplo), se rehace: **se pierden esas variables y los
+  temporizadores vivos**, con un aviso en el log, y se vuelve a ejecutar la
+  pestaña «Al iniciar», que es donde conviene crear los temporizadores fijos.
+  «Al parar» no se ejecuta en ese momento. El contexto (`context`, `flow`,
+  `global`) se conserva siempre.
+- Si no hace falta rehacerlo, los temporizadores siguen vivos.
+
+Cuenta lo que vive dentro del motor, incluida la copia del mensaje que se está
+procesando, pero no los mensajes ya enviados ni lo guardado en el contexto. Se
+mira cada cierto número de instrucciones, al enviar y al acabar, así que por un
+momento puede llegar hasta el doble; una sola reserva mayor que el límite falla
+en el acto. Lo único que no se corta bien es un `eval` o `new Function` con un
+código tan enorme que compilarlo no quepa: el compilador de QuickJS no sabe
+quedarse sin memoria y se cae el proceso.
 
 ## El nodo rhai (experimental)
 
