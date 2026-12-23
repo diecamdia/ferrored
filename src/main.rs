@@ -36,13 +36,13 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
   --hilos <n>           hilos de trabajo de tokio; con 1 todo corre en un solo
                         hilo (planificador current_thread), que suele ir más
                         rápido con nodos function; por defecto, uno por núcleo
+  --tcp-limite <MiB>    lo que un «tcp in» acumula como mucho por conexión a la
+                        espera del separador o del cierre; si un mensaje lo
+                        supera, se cierra la conexión (por defecto, 64)
   --memoria-function <MiB>
                         memoria que puede ocupar el motor de JavaScript de cada
                         nodo function; al pasarse, el mensaje da un error que
-                        llega a los nodos catch; 0, sin límite; por defecto, 256
-  --tcp-limite <MiB>    lo que un «tcp in» acumula como mucho por conexión a la
-                        espera del separador o del cierre; si un mensaje lo
-                        supera, se cierra la conexión (por defecto, 64)";
+                        llega a los nodos catch; 0, sin límite; por defecto, 256";
 
 struct Args {
     flows: String,
@@ -340,6 +340,17 @@ mod tests {
     }
 
     #[test]
+    fn tcp_limite_en_mib() {
+        assert_eq!(parse(&["f.json"]).unwrap().tcp.max_pending, 64 * 1024 * 1024);
+        assert_eq!(parse(&["--tcp-limite", "2", "f.json"]).unwrap().tcp.max_pending, 2 * 1024 * 1024);
+        for bad in ["0", "-1", "1.5", "2MiB", "18446744073709551615", ""] {
+            let err = parse(&["--tcp-limite", bad, "f.json"]).err().unwrap();
+            assert!(format!("{err:#}").contains("--tcp-limite"), "{bad}: {err:#}");
+        }
+        assert!(parse(&["f.json", "--tcp-limite"]).is_err());
+    }
+
+    #[test]
     fn memoria_function_en_mib() {
         let limit = |args: &[&str]| parse(args).unwrap().function.memory_limit;
         assert_eq!(limit(&["f.json"]), Some(function::DEFAULT_MEMORY_LIMIT));
@@ -350,17 +361,6 @@ mod tests {
             assert!(format!("{err:#}").contains("--memoria-function"), "{bad}: {err:#}");
         }
         assert!(parse(&["f.json", "--memoria-function"]).is_err());
-    }
-
-    #[test]
-    fn tcp_limite_en_mib() {
-        assert_eq!(parse(&["f.json"]).unwrap().tcp.max_pending, 64 * 1024 * 1024);
-        assert_eq!(parse(&["--tcp-limite", "2", "f.json"]).unwrap().tcp.max_pending, 2 * 1024 * 1024);
-        for bad in ["0", "-1", "1.5", "2MiB", "18446744073709551615", ""] {
-            let err = parse(&["--tcp-limite", bad, "f.json"]).err().unwrap();
-            assert!(format!("{err:#}").contains("--tcp-limite"), "{bad}: {err:#}");
-        }
-        assert!(parse(&["f.json", "--tcp-limite"]).is_err());
     }
 
     #[test]
