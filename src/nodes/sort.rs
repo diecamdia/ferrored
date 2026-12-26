@@ -168,20 +168,24 @@ fn js_string(value: &Variant) -> String {
     }
 }
 
-/// Ordena por mezcla, sin mover los elementos con la misma clave. No sirve
-/// `slice::sort_by`: comparar como JavaScript no da siempre un orden total
-/// («b» no es ni mayor ni menor que 1, por ejemplo) y entonces puede
-/// provocar un `panic`.
-fn sorted<T>(items: Vec<(Key, T)>, descending: bool) -> Vec<T> {
-    let after = |a: &Key, b: &Key| {
-        a.compare(b)
+/// Ordena por mezcla, sin mover los elementos con la misma clave; la usan
+/// `sort` y el modo «reduce» de `join`. No sirve `slice::sort_by`: comparar
+/// como JavaScript no da siempre un orden total («b» no es ni mayor ni menor
+/// que 1, por ejemplo) y entonces puede provocar un `panic`.
+pub(super) fn sorted<K, T>(
+    items: Vec<(K, T)>,
+    descending: bool,
+    compare: impl Fn(&K, &K) -> Ordering,
+) -> Vec<T> {
+    let after = |a: &K, b: &K| {
+        compare(a, b)
             == if descending {
                 Ordering::Less
             } else {
                 Ordering::Greater
             }
     };
-    let mut runs: Vec<Vec<(Key, T)>> = items.into_iter().map(|item| vec![item]).collect();
+    let mut runs: Vec<Vec<(K, T)>> = items.into_iter().map(|item| vec![item]).collect();
     while runs.len() > 1 {
         let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
         let mut pairs = runs.into_iter();
@@ -233,7 +237,7 @@ impl Sort {
                 Ok((key, item.clone()))
             })
             .collect::<Result<Vec<_>>>()?;
-        msg.set(path, sorted(items, self.descending))?;
+        msg.set(path, sorted(items, self.descending, Key::compare))?;
         Ok(Some(msg))
     }
 
@@ -278,7 +282,7 @@ impl Sort {
                 Ok((key, msg))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut msgs = sorted(items, self.descending);
+        let mut msgs = sorted(items, self.descending, Key::compare);
         for (i, msg) in msgs.iter_mut().enumerate() {
             msg.set("parts.index", i)?;
         }
@@ -314,7 +318,7 @@ mod tests {
             .iter()
             .map(|item| (Key::new(Some(item), as_num), item.clone()))
             .collect();
-        Variant::Array(sorted(keyed, false))
+        Variant::Array(sorted(keyed, false, Key::compare))
     }
 
     #[test]
