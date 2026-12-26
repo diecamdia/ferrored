@@ -1324,8 +1324,22 @@ y abrir <http://localhost:1880>. Usa la misma API de administración que el
 (`--admin`, `--admin-host`, `--admin-usuarios`, `--http`) y las mismas
 advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 
-Todavía está en construcción: la página solo enseña qué nodos tienen ya
-descripción.
+Todavía está en construcción: se puede dibujar, cablear y desplegar, pero no
+hay formularios para configurar los nodos.
+
+- **Añadir nodos**: arrástralos de la paleta, o haz doble clic en el lienzo y
+  escribe su nombre. Soltar uno sobre un cable lo intercala, y tirar de un
+  puerto hasta un hueco ofrece los nodos que se pueden conectar ahí.
+- **Teclado**: Ctrl+Z y Ctrl+Mayús+Z deshacen y rehacen, Ctrl+C, Ctrl+X y
+  Ctrl+V copian, cortan y pegan (el mismo JSON que exporta e importa Node-RED),
+  Supr borra, Ctrl+A lo elige todo y las flechas mueven lo elegido.
+- **Moverse**: la rueda desplaza, con Ctrl acerca y aleja, y con el botón
+  central o derecho se arrastra el lienzo.
+- **Desplegar**: si ferrored rechaza el flujo, el nodo culpable queda en rojo y
+  sigue en marcha lo anterior. Lo que falta por desplegar se guarda en el
+  navegador, sin contraseñas, y se recupera al volver a abrirlo.
+- **Lo que no conoce lo conserva**: subflujos, grupos y nodos de terceros
+  vuelven al fichero tal como estaban.
 
 La página (`disenador/`) son módulos de JavaScript sin compilación ni
 dependencias, incrustados en el binario. Al compilar sin `--release` se leen
@@ -1333,6 +1347,14 @@ del código fuente en cada petición: basta con recargar la página para ver un
 cambio. Los nodos se describen con un JSON junto a su código
 (`src/nodes/json.json`, por ejemplo); el formato está en
 `src/nodes/descriptions.rs`.
+
+Las pruebas de la página van aparte de `cargo test`:
+
+```sh
+node --test disenador/pruebas/modelo.test.mjs      # el modelo, sin navegador
+npm install --no-save playwright && npx playwright install chromium
+cargo build --features disenador && node --test disenador/pruebas/*.test.mjs
+```
 
 Añade dos cosas a la API: `GET /disenador/nodos`, con las descripciones de los
 nodos de ese binario, y el campo `node` (el id del nodo culpable) en la

@@ -52,6 +52,27 @@ jobs:
       - name: tests
         run: cargo test --locked ${{ matrix.features }}
 
+  # La página del diseñador, en un Chromium de verdad.
+  disenador:
+    name: diseñador en el navegador
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: disenador
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: build
+        run: cargo build --locked --features disenador
+      # Solo para las pruebas: ni ferrored ni la página usan npm.
+      - name: navegador
+        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: pruebas
+        run: node --test disenador/pruebas/*.test.mjs
+
   # Los tests de tests/mssql.rs van con #[ignore] porque necesitan un SQL
   # Server de verdad; aquí se levanta uno como contenedor de servicio.
   mssql:

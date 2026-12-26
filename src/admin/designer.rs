@@ -35,7 +35,17 @@ macro_rules! assets {
 }
 
 /// Los ficheros de la página, por su ruta dentro de `/disenador/`.
-const ASSETS: &[(&str, &[u8])] = assets!["index.html", "estilo.css", "js/main.js"];
+const ASSETS: &[(&str, &[u8])] = assets![
+    "index.html",
+    "estilo.css",
+    "js/api.js",
+    "js/canvas.js",
+    "js/catalog.js",
+    "js/dom.js",
+    "js/main.js",
+    "js/model.js",
+    "js/palette.js",
+];
 
 /// De `/` al diseñador.
 pub fn redirect() -> HttpResponse {
