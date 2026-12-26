@@ -1,0 +1,188 @@
+[
+    {
+        "id": "f1a0c0de00000040",
+        "type": "tab",
+        "label": "node.linkcall",
+        "disabled": false,
+        "info": "Un function que llama a flujos de la pestaña «biblioteca» con node.linkcall y espera su respuesta. En Node-RED hace falta la versión 5."
+    },
+    {
+        "id": "f1a0c0de00000041",
+        "type": "tab",
+        "label": "biblioteca",
+        "disabled": false,
+        "info": "Cada flujo empieza en un link in y acaba en un link out en modo «return»."
+    },
+    {
+        "id": "e2b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000040",
+        "name": "tres lecturas",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "[20, 25, 30]",
+        "payloadType": "json",
+        "x": 150,
+        "y": 60,
+        "wires": [
+            [
+                "e2b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "e2b2c3d400000004",
+        "type": "function",
+        "z": "f1a0c0de00000040",
+        "name": "pasar a °F y resumir",
+        "func": "// Una llamada por lectura, todas a la vez.\nconst respuestas = await Promise.all(\n    msg.payload.map((grados) => node.linkcall(\"a fahrenheit\", { payload: grados }))\n);\nmsg.payload = respuestas.map((respuesta) => respuesta.payload);\n\n// Este flujo no contesta: pasado un segundo, la llamada falla.\ntry {\n    await node.linkcall(\"no contesta\", msg, { timeout: 1000 });\n} catch (error) {\n    node.warn(\"sin respuesta: \" + error.message);\n}\n\n// Sin capturar, el error llega al nodo catch. Este link in no existe.\nif (msg.payload.length === 0) {\n    await node.linkcall(\"a kelvin\", msg);\n}\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 380,
+        "y": 90,
+        "wires": [
+            [
+                "e2b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "e2b2c3d400000002",
+        "type": "inject",
+        "z": "f1a0c0de00000040",
+        "name": "ninguna",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "2",
+        "topic": "",
+        "payload": "[]",
+        "payloadType": "json",
+        "x": 150,
+        "y": 120,
+        "wires": [
+            [
+                "e2b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "e2b2c3d400000005",
+        "type": "debug",
+        "z": "f1a0c0de00000040",
+        "name": "resultado",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 600,
+        "y": 90,
+        "wires": []
+    },
+    {
+        "id": "e2b2c3d400000006",
+        "type": "catch",
+        "z": "f1a0c0de00000040",
+        "name": "",
+        "scope": null,
+        "uncaught": false,
+        "x": 150,
+        "y": 200,
+        "wires": [
+            [
+                "e2b2c3d400000007"
+            ]
+        ]
+    },
+    {
+        "id": "e2b2c3d400000007",
+        "type": "debug",
+        "z": "f1a0c0de00000040",
+        "name": "errores",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "error.message",
+        "targetType": "msg",
+        "x": 380,
+        "y": 200,
+        "wires": []
+    },
+    {
+        "id": "e2b2c3d400000010",
+        "type": "link in",
+        "z": "f1a0c0de00000041",
+        "name": "a fahrenheit",
+        "links": [],
+        "x": 95,
+        "y": 60,
+        "wires": [
+            [
+                "e2b2c3d400000011"
+            ]
+        ]
+    },
+    {
+        "id": "e2b2c3d400000011",
+        "type": "function",
+        "z": "f1a0c0de00000041",
+        "name": "°C → °F",
+        "func": "msg.payload = msg.payload * 9 / 5 + 32;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 260,
+        "y": 60,
+        "wires": [
+            [
+                "e2b2c3d400000012"
+            ]
+        ]
+    },
+    {
+        "id": "e2b2c3d400000012",
+        "type": "link out",
+        "z": "f1a0c0de00000041",
+        "name": "devolver",
+        "mode": "return",
+        "links": [],
+        "x": 435,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "e2b2c3d400000013",
+        "type": "link in",
+        "z": "f1a0c0de00000041",
+        "name": "no contesta",
+        "links": [],
+        "x": 95,
+        "y": 120,
+        "wires": [
+            []
+        ]
+    }
+]

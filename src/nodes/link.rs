@@ -10,6 +10,9 @@
 //! envía el `link out`: la deja en la cola del `link call`, que la entrega
 //! desde su propia tarea. Si la enviara él, dos llamadas seguidas al mismo
 //! flujo podrían bloquearse entre sí con las entradas llenas.
+//!
+//! El `function` también llama, con `node.linkcall`: usa los mismos destinos y
+//! la misma pila (ver `function/linkcall.rs`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,14 +44,25 @@ const MAX_TIMEOUT: f64 = 2_147_483.647;
 /// mensajes, para que un destino lento frene también a quien le envía.
 const MAX_READY: usize = 256;
 
-/// Los `link call` en marcha, por id: así los encuentra un `link out`.
-type Callers = Mutex<HashMap<String, Arc<Caller>>>;
+/// Un nodo que llama a un `link in` y al que un `link out` devuelve el mensaje.
+pub(super) trait Returns: Send + Sync {
+    /// Recibe la respuesta a la llamada `event`. No puede esperar: quien
+    /// responde es la tarea del `link out`.
+    fn respond(&self, event: &str, msg: Msg);
 
-fn callers(ctx: &NodeContext) -> Arc<Callers> {
+    /// Cuántas llamadas esperan respuesta.
+    #[cfg(test)]
+    fn pending(&self) -> usize;
+}
+
+/// Los nodos que hacen llamadas, por id: así los encuentra un `link out`.
+type Callers = Mutex<HashMap<String, Arc<dyn Returns>>>;
+
+pub(super) fn callers(ctx: &NodeContext) -> Arc<Callers> {
     ctx.shared("link call", Callers::default)
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -101,9 +115,24 @@ impl Node for LinkOut {
     }
 }
 
-/// Saca de la pila del mensaje la última llamada: el `link call` que la hizo,
-/// si sigue en marcha, y el id que le puso.
-fn pop_caller(msg: &mut Msg, ctx: &NodeContext) -> Option<(Arc<Caller>, String)> {
+/// Apunta en la pila del mensaje una llamada nueva: el nodo que la hace y el id
+/// que le pone.
+pub(super) fn push_caller(msg: &mut Msg, node: &str, event: &str) -> Result<()> {
+    let source = variant!({"id": event, "node": node});
+    let stack = match msg.remove("_linkSource") {
+        Some(Variant::Array(mut stack)) => {
+            stack.push(source);
+            stack
+        }
+        None | Some(Variant::Null) => vec![source],
+        Some(other) => bail!("msg._linkSource debe ser un array, no {other}"),
+    };
+    msg.set("_linkSource", Variant::Array(stack))
+}
+
+/// Saca de la pila del mensaje la última llamada: el nodo que la hizo, si
+/// sigue en marcha, y el id que le puso.
+fn pop_caller(msg: &mut Msg, ctx: &NodeContext) -> Option<(Arc<dyn Returns>, String)> {
     let mut stack = match msg.remove("_linkSource")? {
         Variant::Array(stack) => stack,
         other => {
@@ -138,15 +167,66 @@ struct Target {
     id: String,
     /// Su nombre o, si no tiene, su id.
     name: String,
-    /// Está en la misma pestaña que el `link call`.
+    /// Está en la misma pestaña que quien llama.
     near: bool,
+}
+
+/// Los `link in` a los que puede llamar un nodo.
+pub(super) struct Targets(Vec<Target>);
+
+impl Targets {
+    /// Todos los del flujo, vistos desde el nodo `cfg`.
+    pub(super) fn of(cfg: &NodeConfig) -> Self {
+        let targets = cfg
+            .flow_nodes()
+            .filter(|node| node.kind == "link in")
+            .map(|node| Target {
+                id: node.id.clone(),
+                name: if node.name.is_empty() {
+                    node.id.clone()
+                } else {
+                    node.name.clone()
+                },
+                near: node.z == cfg.z,
+            })
+            .collect();
+        Targets(targets)
+    }
+
+    /// Quita los deshabilitados: no cuentan, ni para dudar entre dos nombres.
+    pub(super) fn retain_running(&mut self, ctx: &NodeContext) {
+        self.0.retain(|target| ctx.is_running(&target.id));
+    }
+
+    /// Busca un destino como Node-RED: por id y, si se pide, por nombre,
+    /// primero en la pestaña de quien llama y luego en todas. Solo vale si no
+    /// hay duda.
+    pub(super) fn find(&self, wanted: &str, by_name: bool) -> Result<&str> {
+        if let Some(target) = self.0.iter().find(|t| t.id == wanted) {
+            return Ok(&target.id);
+        }
+        if by_name && !wanted.is_empty() {
+            let named = || self.0.iter().filter(|t| t.name == wanted);
+            let mut near = named().filter(|t| t.near);
+            if let (Some(target), None) = (near.next(), near.next()) {
+                return Ok(&target.id);
+            }
+            let mut all = named();
+            match (all.next(), all.next()) {
+                (Some(target), None) => return Ok(&target.id),
+                (Some(_), Some(_)) => bail!("hay varios nodos link in con el nombre «{wanted}»"),
+                _ => {}
+            }
+        }
+        bail!("no se encuentra el nodo link in «{wanted}»")
+    }
 }
 
 struct LinkCall {
     /// El id del `link in` elegido; `None` si se lee de `msg.target`.
     fixed: Option<String>,
     timeout: Duration,
-    targets: Vec<Target>,
+    targets: Targets,
     calls: u64,
     caller: Option<Arc<Caller>>,
 }
@@ -162,23 +242,10 @@ pub fn build_call(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         }
         Some(other) => bail!("tipo de enlace no soportado: «{other}»"),
     };
-    let targets = cfg
-        .flow_nodes()
-        .filter(|node| node.kind == "link in")
-        .map(|node| Target {
-            id: node.id.clone(),
-            name: if node.name.is_empty() {
-                node.id.clone()
-            } else {
-                node.name.clone()
-            },
-            near: node.z == cfg.z,
-        })
-        .collect();
     Ok(Box::new(LinkCall {
         fixed,
         timeout: parse_timeout(&c.timeout)?,
-        targets,
+        targets: Targets::of(cfg),
         calls: 0,
         caller: None,
     }))
@@ -201,33 +268,16 @@ fn parse_timeout(raw: &Json) -> Result<Duration> {
 }
 
 impl LinkCall {
-    /// Busca el destino como Node-RED: por id y, si es dinámico, por nombre,
-    /// primero en su pestaña y luego en todas. Solo vale si no hay duda.
+    /// El destino de un mensaje: el elegido o, si es dinámico, el que diga.
     fn find(&self, msg: &Msg) -> Result<&str> {
-        let wanted = match &self.fixed {
-            Some(id) => id.clone(),
-            None => match msg.get("target") {
-                Some(target @ (Variant::String(_) | Variant::Number(_))) => to_js_string(target),
-                _ => String::new(),
-            },
+        if let Some(id) = &self.fixed {
+            return self.targets.find(id, false);
+        }
+        let wanted = match msg.get("target") {
+            Some(target @ (Variant::String(_) | Variant::Number(_))) => to_js_string(target),
+            _ => String::new(),
         };
-        if let Some(target) = self.targets.iter().find(|t| t.id == wanted) {
-            return Ok(&target.id);
-        }
-        if self.fixed.is_none() && !wanted.is_empty() {
-            let named = || self.targets.iter().filter(|t| t.name == wanted);
-            let mut near = named().filter(|t| t.near);
-            if let (Some(target), None) = (near.next(), near.next()) {
-                return Ok(&target.id);
-            }
-            let mut all = named();
-            match (all.next(), all.next()) {
-                (Some(target), None) => return Ok(&target.id),
-                (Some(_), Some(_)) => bail!("hay varios nodos link in con el nombre «{wanted}»"),
-                _ => {}
-            }
-        }
-        bail!("no se encuentra el nodo link in «{wanted}»")
+        self.targets.find(&wanted, true)
     }
 }
 
@@ -259,7 +309,7 @@ struct Caller {
     delivered: Notify,
 }
 
-impl Caller {
+impl Returns for Caller {
     /// Encola la respuesta. Como en Node-RED, una que llega tarde o repetida
     /// sale igualmente, pero ya no completa nada.
     fn respond(&self, event: &str, msg: Msg) {
@@ -269,6 +319,13 @@ impl Caller {
         let _ = self.responses.send(Response { msg, completes });
     }
 
+    #[cfg(test)]
+    fn pending(&self) -> usize {
+        lock(&self.pending).len()
+    }
+}
+
+impl Caller {
     /// Quita una llamada de las pendientes, si lo estaba.
     fn forget(&self, event: &str) -> Option<Pending> {
         let number = event.get(event.len().checked_sub(16)?..)?;
@@ -332,8 +389,7 @@ impl Caller {
 #[async_trait]
 impl Node for LinkCall {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        // Los deshabilitados no cuentan, ni para dudar entre dos nombres.
-        self.targets.retain(|target| ctx.is_running(&target.id));
+        self.targets.retain_running(ctx);
 
         let (responses, queue) = mpsc::unbounded_channel();
         let caller = Arc::new(Caller {
@@ -366,16 +422,7 @@ impl Node for LinkCall {
 
         let original = msg.clone();
         let event = format!("{:012x}{:016x}", fastrand::u64(..1 << 48), self.calls);
-        let source = variant!({"id": event, "node": ctx.id()});
-        let stack = match msg.remove("_linkSource") {
-            Some(Variant::Array(mut stack)) => {
-                stack.push(source);
-                stack
-            }
-            None | Some(Variant::Null) => vec![source],
-            Some(other) => bail!("msg._linkSource debe ser un array, no {other}"),
-        };
-        msg.set("_linkSource", Variant::Array(stack))?;
+        push_caller(&mut msg, ctx.id(), &event)?;
 
         // Antes de enviar: la respuesta puede llegar mientras tanto.
         let deadline = Instant::now() + self.timeout;

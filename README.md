@@ -27,6 +27,7 @@ cargo run -- examples/lotes.json     # batch: mensajes agrupados por número (co
 cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
 cargo run -- examples/enlaces.json   # link in, link out y link call: llamar a flujos de otra pestaña
+cargo run -- examples/linkcall.json   # node.linkcall: llamar a otros flujos desde un function
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
@@ -87,7 +88,7 @@ la vez, varios hilos.
 | `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
 | `xml`      | de texto XML a objeto y al revés, con la misma forma que en Node-RED (`xml2js`): atributos en `$` y texto en `_` (o las claves de `attr` y `chr`), elementos repetidos en arrays; cualquier propiedad; `msg.options` con las opciones de `xml2js`: ver [más abajo](#el-nodo-xml) | espacios de nombres (`xmlns`), `doctype`, `strict: false`, funciones en `msg.options` |
-| `function` | JavaScript con QuickJS: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
+| `function` | JavaScript con QuickJS, `node.linkcall`: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
 | `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
 | `csv`      | de texto CSV a objetos (uno por mensaje o todos en un array) y de objetos o arrays a CSV; columnas de la plantilla, de la cabecera o de `msg.columns`; separador, final de línea, `skip`, números, textos vacíos y nulos, cabecera de salida (nunca, siempre o una vez hasta `msg.reset`), secuencias con `msg.parts`; los dos intérpretes de Node-RED, `rfc` y el antiguo: ver [más abajo](#el-nodo-csv) | |
 | `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
@@ -98,7 +99,7 @@ la vez, varios hilos.
 | `junction` | completo                                                                   |                                             |
 | `link in`  | enlaces desde cualquier pestaña, y destino de un `link call`               | dentro de un subflujo                       |
 | `link out` | a todos los `link in` enlazados, o devolver a quien llamó (`return`)       | dentro de un subflujo                       |
-| `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | `link in` dentro de un subflujo; `node.linkcall` desde `function` |
+| `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | `link in` dentro de un subflujo |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `exec`     | con la feature `exec` (no va por defecto: da acceso al sistema): modos `exec` (con shell) y `spawn` (sin él, la salida según llega); stdout, stderr y código de retorno por sus tres salidas; `addpay`, `append`, `timer`, `oldrc`, `msg.kill` y `msg.pid`: ver [más abajo](#el-nodo-exec) | `execMaxBufferSize` (el tope son 10 MB); Windows |
@@ -146,6 +147,7 @@ Disponible dentro de la función:
 | `node.log/warn/debug/trace`, `console.*` | van al log del runtime (stderr) |
 | `node.error(error, msg)` | con `msg`, lo reciben los nodos `catch`; sin él, va al log |
 | `node.status(...)` | lo reciben los nodos `status` |
+| `await node.linkcall(destino, msg, opciones)` | llama a un `link in` y espera la respuesta: ver [más abajo](#llamar-a-otros-flujos) |
 | `node.id`, `node.name`, `node.outputCount` | |
 | `context`, `flow`, `global` | `get(clave)`, `set(clave, valor)`, `keys()`, como en Node-RED: con almacén (`get(clave, "file")`), varias claves a la vez (`get(["a", "b"])`) o callback (`get(clave, (err, valor) => …)`); la clave admite rutas (`a.b[0]`) |
 | `env.get(nombre)` | variables de entorno del proceso |
@@ -179,6 +181,53 @@ Diferencias con Node-RED que conviene conocer:
 - Sin tiempo máximo configurado, un bucle infinito síncrono bloquea ese nodo
   para siempre (y uno de los hilos del runtime).
 
+### Llamar a otros flujos
+
+`node.linkcall(destino, msg, opciones)` hace desde el código lo que el nodo
+[`link call`](#los-nodos-link), como en Node-RED 5 (en la 4 no existe):
+
+```js
+try {
+    const respuesta = await node.linkcall("a fahrenheit", { payload: 20 }, { timeout: 2000 });
+    msg.payload = respuesta.payload;
+} catch (error) {
+    node.warn(error.message);   // «timeout», por ejemplo
+}
+return msg;
+```
+
+- **Destino**: un texto con el id o el nombre de un `link in`, que se busca como
+  en un `link call` dinámico. Los deshabilitados no cuentan.
+- **Opciones**: `timeout`, en milisegundos (5000 si falta o es 0), y `clone`.
+- **Respuesta**: una promesa con el mensaje que devuelva un `link out` en modo
+  «return». Se pueden hacer varias llamadas a la vez (`Promise.all`), llamar
+  desde un temporizador y anidar llamadas, también mezcladas con `link call`.
+- **Errores**: un destino que no vale o no existe, un mensaje que no es un
+  objeto y el tiempo agotado (`timeout`) rechazan la promesa. Si la función no
+  lo captura, falla y el error llega a `catch`.
+- Una respuesta tardía, o la segunda de la misma llamada, se ignora.
+- Solo existe en el código que recibe mensajes, no en «Al iniciar» ni «Al
+  parar», igual que en Node-RED.
+
+Diferencias con Node-RED:
+
+- **El nodo no atiende otro mensaje mientras espera**; en Node-RED se mezclan.
+  Un flujo llamado que vuelva a pasar por el mismo `function` no recibe
+  respuesta hasta que se agota el tiempo.
+- **`clone: false` no cambia nada**: el mensaje siempre se copia, y el de quien
+  llama queda como estaba. En Node-RED ese mismo objeto es el que recorre el
+  flujo llamado, que lo modifica; aquí los cambios se leen en la respuesta.
+- **Sin `await`, `return` ni `.catch`**, el error de una llamada no se ve en
+  ningún sitio y el flujo sigue; en Node.js, una promesa rechazada que nadie
+  captura termina el proceso. Si la devuelve la función de un temporizador, va
+  al log, como los demás errores de temporizadores.
+- El tiempo máximo cuenta también lo que el mensaje tarda en entrar en el
+  destino, si tiene la cola llena.
+- Un array como mensaje es un error.
+- Al parar, las llamadas pendientes se rechazan, para que «Al parar» no se
+  quede esperándolas. Si el motor se rehace por
+  [falta de memoria](#límite-de-memoria), se olvidan.
+
 ### Límite de memoria
 
 El motor de cada nodo `function` puede ocupar 256 MiB como mucho, para que un
@@ -197,11 +246,11 @@ Al superarlo:
   temporizador, sin mensaje en curso, el error va al log.
 - Si después de recoger la basura el motor sigue ocupando más de la cuarta
   parte del límite (porque la función guarda datos en variables globales de
-  JavaScript, por ejemplo), se rehace: **se pierden esas variables y los
-  temporizadores vivos**, con un aviso en el log, y se vuelve a ejecutar la
-  pestaña «Al iniciar», que es donde conviene crear los temporizadores fijos.
-  «Al parar» no se ejecuta en ese momento. El contexto (`context`, `flow`,
-  `global`) se conserva siempre.
+  JavaScript, por ejemplo), se rehace: **se pierden esas variables, los
+  temporizadores vivos y las llamadas pendientes de `node.linkcall`**, con un
+  aviso en el log, y se vuelve a ejecutar la pestaña «Al iniciar», que es donde
+  conviene crear los temporizadores fijos. «Al parar» no se ejecuta en ese
+  momento. El contexto (`context`, `flow`, `global`) se conserva siempre.
 - Si no hace falta rehacerlo, los temporizadores siguen vivos.
 
 Cuenta lo que vive dentro del motor, incluida la copia del mensaje que se está

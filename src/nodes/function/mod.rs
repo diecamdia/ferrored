@@ -9,6 +9,8 @@
 //! La memoria de cada motor tiene un límite (ver `memory`). Pasarlo es un error
 //! del mensaje en curso, como cualquier otro; si después el motor se queda casi
 //! lleno, se tira y se hace uno nuevo (ver `Function::recover`).
+//!
+//! Las llamadas a otros flujos (`node.linkcall`) están en `linkcall`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,8 +22,9 @@ use async_trait::async_trait;
 use rquickjs::context::EvalOptions;
 use rquickjs::function::Async;
 use rquickjs::{
-    AsyncContext, AsyncRuntime, qjs, CatchResultExt, CaughtError, Ctx, Exception,
+    AsyncContext, AsyncRuntime, qjs, CatchResultExt, CaughtError, Ctx, Exception, IntoJs,
     Function as JsFunction, Object as JsObject, TypedArray, Value as JsValue,
+    promise::Promised,
 };
 use serde::Deserialize;
 use tokio::sync::{Notify, oneshot};
@@ -35,8 +38,10 @@ use crate::runtime::{Node, NodeContext, Registry};
 use crate::variant::Variant;
 
 mod convert;
+mod linkcall;
 mod memory;
 use convert::{from_js, object_from_js, object_to_js, to_js};
+use linkcall::Linker;
 use memory::{Memory, Metered};
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -99,6 +104,8 @@ struct Function {
     memory_limit: Option<usize>,
     /// Lo que va saliendo del motor; sigue siendo el mismo si se rehace.
     outbox: Arc<Outbox>,
+    /// Las llamadas de `node.linkcall`; tampoco cambia si el motor se rehace.
+    linker: Arc<Linker>,
     /// El motor en marcha; existe tras `start`.
     running: Option<Running>,
 }
@@ -204,6 +211,7 @@ fn build(cfg: &NodeConfig, settings: &FunctionSettings) -> Result<Box<dyn Node>>
         timeout,
         memory_limit: settings.memory_limit,
         outbox: Arc::default(),
+        linker: Arc::new(Linker::new(cfg)),
         running: None,
     }))
 }
@@ -309,9 +317,24 @@ struct Setup {
     on_stop: Option<String>,
     out: Arc<Outbox>,
     memory: Arc<Memory>,
+    linker: Arc<Linker>,
+    /// Para que `linker` llegue a los demás nodos.
+    ctx: NodeContext,
     node: Context,
     flow: Context,
     global: Context,
+}
+
+/// Cómo acaba una llamada: resuelve la promesa con el mensaje o la rechaza.
+struct Answer(Result<Msg>);
+
+impl<'js> IntoJs<'js> for Answer {
+    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<JsValue<'js>> {
+        match self.0 {
+            Ok(msg) => Ok(object_to_js(ctx, msg.as_object())?.into_value()),
+            Err(e) => Err(Exception::throw_message(ctx, &format!("{e:#}"))),
+        }
+    }
 }
 
 /// Si el motor ocupa más de lo permitido, sin contar la basura.
@@ -331,7 +354,7 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     let host = JsObject::new(ctx.clone())?;
 
     let out = setup.out.clone();
-    let memory = setup.memory;
+    let memory = setup.memory.clone();
     host.set(
         "send",
         JsFunction::new(ctx.clone(), move |ctx: Ctx<'js>, ports: Vec<usize>, messages: JsValue<'js>| {
@@ -383,6 +406,20 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
             let status = from_js(&ctx, status)?.unwrap_or_default();
             out.push(Out::Status(status));
             rquickjs::Result::Ok(())
+        })?,
+    )?;
+
+    let (linker, node, memory) = (setup.linker, setup.ctx, setup.memory);
+    host.set(
+        "linkcall",
+        JsFunction::new(ctx.clone(), move |ctx: Ctx<'js>, target: String, message: JsValue<'js>, ms: f64| {
+            // La copia se hace ya: lo que la función cambie después no cuenta.
+            let msg = Msg::from_object(object_from_js(&ctx, message)?);
+            if over_limit(&ctx, &memory) {
+                return Err(Exception::throw_message(&ctx, &memory.error()));
+            }
+            let call = linker.clone().call(node.clone(), target, msg, linkcall::time_limit(ms));
+            Ok(Promised(async move { Answer(call.await) }))
         })?,
     )?;
 
@@ -645,6 +682,8 @@ impl Function {
             on_stop: self.on_stop.clone(),
             out: self.outbox.clone(),
             memory: Memory::new(),
+            linker: self.linker.clone(),
+            ctx: ctx.clone(),
             node: ctx.node_context(),
             flow: ctx.flow_context(),
             global: ctx.global_context(),
@@ -746,8 +785,12 @@ impl Node for Function {
 
     async fn stop(&mut self, ctx: &NodeContext) -> Result<()> {
         let (Some(running), Some(_)) = (&self.running, &self.on_stop) else {
+            // El motor se va con el nodo, y con él las llamadas pendientes.
             return Ok(());
         };
+        // Los demás nodos también paran: esperar su respuesta no tiene sentido,
+        // y el código de parada podría estar esperándola.
+        self.linker.close();
         running
             .call("stop", None, ctx)
             .await
