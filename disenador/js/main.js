@@ -21,6 +21,8 @@ let form;
 let debug;
 /** Mientras desplegamos, para no avisar de nuestro despliegue como ajeno. */
 let deploying = false;
+/** Si los flujos no han podido arrancar, `{ message, node }`. */
+let stopped = null;
 
 // ---------------------------------------------------------------- Acceso
 
@@ -99,6 +101,28 @@ async function load({ draft = readDraft() } = {}) {
   }
   if (!nodes && !flows.some((node) => node.type === 'tab') && !model.readOnly) nodes = [...flows, newTab(1)];
   model.load(flows, rev, nodes);
+  await checkState();
+}
+
+/** Pregunta si los flujos están en marcha y, si no, enseña por qué. */
+async function checkState() {
+  const { state, message, node } = await authorized(() => request('GET', 'flows/state'));
+  setStopped(state === 'stop' ? { message, node } : null);
+}
+
+function setStopped(failure) {
+  stopped = failure;
+  const box = $('#parado');
+  box.hidden = !failure;
+  canvas.fail(failure?.node ?? null);
+  if (failure) {
+    const drawn = typeof model.get(failure.node)?.x === 'number';
+    box.replaceChildren(...[
+      h('span', {}, h('strong', {}, 'Los flujos están parados: '), failure.message, model.readOnly ? '' : '. Corrígelo y despliega.'),
+      drawn && h('button', { type: 'button', onclick: () => { canvas.reveal(failure.node); refresh(); } }, 'Ver el nodo'),
+    ].filter(Boolean));
+  }
+  refresh();
 }
 
 // ---------------------------------------------------------------- Desplegar
@@ -111,12 +135,15 @@ async function deploy(overwrite = false) {
   try {
     if (overwrite) model.rev = (await authorized(() => request('GET', 'flows'))).rev;
     const { rev } = await authorized(() => request('POST', 'flows', { flows: nodes, rev: model.rev }, { 'Node-RED-Deployment-Type': 'full' }));
-    canvas.fail(null);
     model.markDeployed(nodes, rev);
+    setStopped(null);
     toast('Desplegado.');
   } catch (error) {
     if (error.status === 409) conflict();
     else {
+      // Con los flujos parados no hay nada anterior en marcha: el motivo pasa a ser este.
+      if (stopped && error.status === 400) setStopped({ message: error.message, node: error.node });
+      else await checkState().catch(() => {});
       if (error.node) { canvas.fail(error.node); canvas.reveal(error.node); }
       toast(`No se ha desplegado: ${error.message}`, { error: true });
     }
@@ -137,8 +164,9 @@ async function conflict() {
 /** Otro editor ha desplegado: sin cambios nuestros, se recarga solo. */
 function onDeploy(revision) {
   if (deploying || !revision || revision === model.rev) return;
-  if (model.changes()) toast('Otra persona ha desplegado cambios.', { actions: [['Ver opciones', conflict]] });
-  else load({ draft: null });
+  if (!model.changes()) { load({ draft: null }); return; }
+  toast('Otra persona ha desplegado cambios.', { actions: [['Ver opciones', conflict]] });
+  checkState().catch(() => {});
 }
 
 // ---------------------------------------------------------------- Pestañas
@@ -275,8 +303,8 @@ function refresh() {
   canvas.render();
   form?.refresh();
   const count = model.changes();
-  $('#cambios').textContent = model.readOnly ? 'Solo lectura' : count === 1 ? '1 cambio sin desplegar' : count ? `${count} cambios sin desplegar` : 'Todo desplegado';
-  $('#desplegar').disabled = !count || deploying;
+  $('#cambios').textContent = model.readOnly ? 'Solo lectura' : count === 1 ? '1 cambio sin desplegar' : count ? `${count} cambios sin desplegar` : stopped ? 'Parado' : 'Todo desplegado';
+  $('#desplegar').disabled = (!count && !stopped) || deploying;
   $('#deshacer').disabled = !model.undoStack.length;
   $('#rehacer').disabled = !model.redoStack.length;
 }

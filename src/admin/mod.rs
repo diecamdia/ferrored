@@ -32,7 +32,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, bail};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -120,6 +120,24 @@ struct State {
     /// Los flujos desplegados, con sus credenciales.
     flows: Vec<Value>,
     rev: String,
+    /// Por qué están parados los flujos, si no han podido arrancar.
+    failure: Option<Failure>,
+}
+
+/// Lo que impide arrancar unos flujos.
+struct Failure {
+    message: String,
+    /// El nodo culpable, si se sabe cuál es.
+    node: Option<String>,
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        Failure {
+            message: format!("{e:#}"),
+            node: e.downcast_ref::<NodeFailure>().map(|f| f.id.clone()),
+        }
+    }
 }
 
 /// Lo que hace falta saber del despliegue al llegar cada evento.
@@ -168,14 +186,27 @@ impl Admin {
     }
 
     /// Despliega los flujos del fichero; si no existe, empieza sin flujos.
+    ///
+    /// Si un nodo está mal configurado no es un error: los flujos quedan
+    /// cargados y parados, como en Node-RED, para poder arreglarlos desde el
+    /// editor. Sí lo es que el fichero no se pueda leer o interpretar.
     pub async fn start(&self) -> Result<()> {
-        let flows = flows::load(&self.inner.flows_file)?;
-        self.inner
-            .deploy(flows, false)
-            .await
-            .map(|_| ())
-            .map_err(|e| anyhow!(e.message))
-            .with_context(|| format!("no se pudo desplegar {}", self.inner.flows_file.display()))
+        let path = &self.inner.flows_file;
+        let flows = flows::load(path)?;
+        let flow = Flow::from_json(&Value::Array(flows.clone()).to_string())
+            .with_context(|| format!("no se pudo interpretar {}", path.display()))?;
+        let mut state = self.inner.state.lock().await;
+        self.inner.remember(&flows);
+        let started = self.inner.start_runtime(&flow).map_err(Failure::from);
+        if let Err(failure) = &started {
+            error!(
+                "no se pudo desplegar {}: {}; los flujos quedan parados hasta que se arregle y se vuelva a desplegar",
+                path.display(),
+                failure.message
+            );
+        }
+        self.inner.adopt(&mut state, flows, started);
+        Ok(())
     }
 
     /// Nodos en marcha ahora.
@@ -269,35 +300,22 @@ impl Inner {
         let runtime = match self.start_runtime(&flow) {
             Ok(runtime) => runtime,
             Err(e) => {
-                let message = format!("{e:#}");
+                let Failure { message, node } = Failure::from(e);
                 error!("despliegue rechazado: {message}");
                 // Vuelve lo que había.
                 self.remember(&state.flows);
                 let old = Flow::from_json(&Value::Array(state.flows.clone()).to_string());
-                state.runtime = old.and_then(|old| self.start_runtime(&old)).ok();
-                self.hub.publish_retained(
-                    "notification/runtime-state",
-                    json!({"state": "start", "deploy": true}),
-                );
+                let restored = old.and_then(|old| self.start_runtime(&old));
+                self.set_running(&mut state, restored.map_err(Failure::from));
                 return Err(DeployError {
                     status: StatusCode::BAD_REQUEST,
                     code: "invalid_flows",
                     message,
-                    node: e.downcast_ref::<NodeFailure>().map(|f| f.id.clone()),
+                    node,
                 });
             }
         };
-        info!("desplegados {} nodos", runtime.node_count());
-        state.runtime = Some(runtime);
-        state.rev = flows::revision(&new);
-        state.flows = new;
-        let rev = state.rev.clone();
-        self.hub.publish_retained(
-            "notification/runtime-state",
-            json!({"state": "start", "deploy": true}),
-        );
-        self.hub
-            .publish_retained("notification/runtime-deploy", json!({"revision": rev}));
+        let rev = self.adopt(&mut state, new, Ok(runtime));
 
         if save {
             let path = self.flows_file.clone();
@@ -319,6 +337,48 @@ impl Inner {
             }
         }
         Ok(rev)
+    }
+
+    /// Deja `flows` como lo desplegado, en marcha o parado, y avisa a los
+    /// editores. Devuelve su revisión.
+    fn adopt(&self, state: &mut State, flows: Vec<Value>, started: Result<Runtime, Failure>) -> String {
+        state.rev = flows::revision(&flows);
+        state.flows = flows;
+        self.set_running(state, started);
+        self.hub
+            .publish_retained("notification/runtime-deploy", json!({"revision": state.rev}));
+        state.rev.clone()
+    }
+
+    /// Apunta si los flujos están en marcha o por qué no, y lo publica.
+    fn set_running(&self, state: &mut State, started: Result<Runtime, Failure>) {
+        let name = if started.is_ok() { "start" } else { "stop" };
+        match started {
+            Ok(runtime) => {
+                info!("desplegados {} nodos", runtime.node_count());
+                state.runtime = Some(runtime);
+                state.failure = None;
+            }
+            Err(failure) => {
+                state.runtime = None;
+                state.failure = Some(failure);
+            }
+        }
+        self.hub.publish_retained(
+            "notification/runtime-state",
+            json!({"state": name, "deploy": true}),
+        );
+    }
+
+    /// `GET /flows/state`: si los flujos están en marcha. Si están parados,
+    /// añade a lo que da Node-RED el motivo y el nodo culpable.
+    async fn flows_state(&self) -> Value {
+        match &self.state.lock().await.failure {
+            None => json!({"state": "start"}),
+            Some(failure) => {
+                json!({"state": "stop", "message": failure.message, "node": failure.node})
+            }
+        }
     }
 
     fn start_runtime(self: &Arc<Self>, flow: &Flow) -> Result<Runtime> {
@@ -431,7 +491,7 @@ impl Inner {
             ["comms"] if get => self.comms(req),
             ["flows"] if get => self.get_flows(&req).await,
             ["flows"] if post => self.post_flows(req).await,
-            ["flows", "state"] if get => json_response(StatusCode::OK, json!({"state": "start"})),
+            ["flows", "state"] if get => json_response(StatusCode::OK, self.flows_state().await),
             ["settings"] if get => json_response(StatusCode::OK, self.settings(session)),
             ["settings", "user"] if get => json_response(
                 StatusCode::OK,

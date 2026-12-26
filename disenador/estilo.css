@@ -149,6 +149,8 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .valor { overflow-wrap: anywhere; white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
 
 #aviso { position: fixed; left: 50%; bottom: 24px; translate: -50% 0; max-width: min(640px, 92vw); display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--linea); border-left: 4px solid var(--acento); border-radius: 6px; background: var(--fondo); box-shadow: 0 6px 24px #0003; z-index: 20; }
+#parado { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--linea); border-left: 4px solid var(--peligro); background: var(--fondo); z-index: 1; }
+#parado span { flex: 1; overflow-wrap: anywhere; }
 #aviso.error { border-left-color: var(--peligro); }
 #aviso span { overflow-wrap: anywhere; }
 #aviso button { flex: none; }

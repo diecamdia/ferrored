@@ -259,6 +259,30 @@ test('un despliegue rechazado señala el nodo y no toca lo que hay en marcha', a
   assert.equal(saved().find((node) => node.id === 'a').property, undefined);
 });
 
+test('un fichero con un nodo mal configurado se abre parado y se arregla', async () => {
+  const { page, saved, problems, shot } = await open([TAB, at('a', 'json', 200, 100, { property: 'a..b' }), at('b', 'json', 200, 200, { property: 'c..d' })]);
+  const stopped = page.locator('#parado');
+  await stopped.getByText('Los flujos están parados').waitFor();
+  await nodeOf(page, 'a').and(page.locator('.fallo')).waitFor();
+  await shot('parado');
+  // Se puede reintentar sin cambiar nada: lo que falla puede estar fuera del flujo.
+  assert.ok(await page.locator('#desplegar').isEnabled());
+
+  await stopped.getByRole('button', { name: 'Ver el nodo' }).click();
+  await field(page, 'Propiedad').fill('payload');
+  await page.click('#desplegar');
+  // Arreglado el primero, señala el segundo.
+  await nodeOf(page, 'b').and(page.locator('.fallo')).waitFor();
+  await stopped.getByText('«b»').waitFor();
+  await field(page, 'Propiedad').fill('payload');
+  assert.equal(saved()[1].property, 'a..b');
+  await deploy(page);
+  await stopped.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.fallo').count(), 0);
+  assert.deepEqual(saved().slice(1).map((node) => node.property), ['payload', 'payload']);
+  assert.deepEqual(problems.filter((problem) => !problem.includes('400')), []);
+});
+
 test('el borrador sobrevive a recargar la página y se puede descartar', async () => {
   const { page } = await open([TAB, at('a', 'json', 200, 100)]);
   await nodeOf(page, 'a').click();

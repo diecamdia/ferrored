@@ -175,6 +175,64 @@ async fn get_flows_in_both_api_versions() {
     server.admin.shutdown().await;
 }
 
+/// Un fichero con un nodo inválido no impide arrancar: queda parado y se
+/// arregla desplegando.
+#[tokio::test]
+async fn an_invalid_node_leaves_the_flows_stopped_until_it_is_fixed() {
+    let mut flows = inject_to_sink();
+    flows.as_array_mut().unwrap().push(json!(
+        {"id": "j1", "type": "json", "z": "t1", "name": "malo", "property": "a..b", "wires": [[]]}
+    ));
+    let mut server = start("stopped", flows.clone(), None).await;
+
+    let state = server.get_json("/flows/state").await;
+    assert_eq!(state["state"], "stop");
+    assert_eq!(state["node"], "j1");
+    assert!(state["message"].as_str().unwrap().contains("malo"), "{state}");
+    assert_eq!(server.get_json("/flows").await["flows"], flows);
+    assert_eq!(server.admin.node_count().await, 0);
+
+    // Un despliegue que tampoco vale no cambia nada.
+    let deploy = |flows: Value| {
+        server
+            .client
+            .post(server.url("/flows"))
+            .header("content-type", "application/json")
+            .body(flows.to_string())
+            .send()
+    };
+    assert_eq!(deploy(flows.clone()).await.unwrap().status(), 400);
+    assert_eq!(server.get_json("/flows/state").await["state"], "stop");
+
+    flows[4]["property"] = json!("payload");
+    assert!(deploy(flows).await.unwrap().status().is_success());
+    assert_eq!(server.get_json("/flows/state").await, json!({"state": "start"}));
+    let inject = server.client.post(server.url("/inject/i1")).send().await.unwrap();
+    assert_eq!(inject.status(), 200);
+    assert_eq!(next(&mut server.arrivals).await.0, "s1");
+    server.admin.shutdown().await;
+}
+
+/// Un fichero que no se entiende sí impide arrancar, y no se toca.
+#[tokio::test]
+async fn an_unreadable_file_is_still_an_error() {
+    let flows_file = temp_dir("unreadable").join("flows.json");
+    std::fs::write(&flows_file, "[{\"id\":").unwrap();
+    let admin = Admin::new(AdminOptions {
+        flows_file: flows_file.clone(),
+        editor: None,
+        designer: false,
+        registry: ferrored::Registry::with_builtins(),
+        stores: ContextStores::default(),
+        mount: None,
+        allowed_hosts: Vec::new(),
+        auth: None,
+    })
+    .unwrap();
+    assert!(admin.start().await.is_err());
+    assert_eq!(std::fs::read_to_string(&flows_file).unwrap(), "[{\"id\":");
+}
+
 #[tokio::test]
 async fn deploy_replaces_the_running_flows_and_saves_them() {
     let mut server = start("deploy", json!([]), None).await;
