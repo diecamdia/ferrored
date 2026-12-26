@@ -94,7 +94,7 @@ la vez, varios hilos.
 | `rhai`     | experimental: como `function`, pero en Rhai; ver [más abajo](#el-nodo-rhai-experimental) | no existe en Node-RED              |
 | `catch`    | toda la pestaña, nodos elegidos, mismo grupo, «solo no capturados»         |                                             |
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
-| `complete` | nodos elegidos                                                             | ver [más abajo](#errores-estado-y-parada)   |
+| `complete` | nodos elegidos, `msg.complete.source`                                      | ver [más abajo](#errores-estado-y-parada)   |
 | `junction` | completo                                                                   |                                             |
 | `link in`  | enlaces desde cualquier pestaña, y destino de un `link call`               | dentro de un subflujo                       |
 | `link out` | a todos los `link in` enlazados, o devolver a quien llamó (`return`)       | dentro de un subflujo                       |
@@ -869,9 +869,11 @@ cargo test --features mssql --test mssql -- --ignored
   nodos `status`; con el [editor](#el-editor-de-node-red), también debajo de cada nodo. De los nodos incluidos, lo publican `function`, `rhai`,
   los de TCP y MQTT, `OpcUa-Client`, `MSSQL`, `trigger` y `exec`.
 - **Completado.** Un `complete` recibe el mensaje tal como entró en el nodo
-  al que escucha, cuando este termina de procesarlo sin error. En `delay` eso
-  ocurre al encolar el mensaje, no al soltarlo. En `link call`, al llegar la
-  respuesta, que es lo que recibe.
+  al que escucha, cuando este termina de procesarlo sin error, con
+  `msg.complete = {source: {id, type, name}}`: qué nodo lo ha terminado. Si el
+  mensaje traía otro `msg.complete`, esa copia lo pierde; el que sigue por los
+  cables no cambia. En `delay` termina al encolar el mensaje, no al soltarlo. En
+  `link call`, al llegar la respuesta, que es lo que recibe.
 - **Parada.** Con Ctrl-C los nodos dejan de recibir mensajes, cada uno ejecuta
   su parada y después se cortan temporizadores y tareas pendientes. Los
   mensajes que estuvieran en camino se pierden.

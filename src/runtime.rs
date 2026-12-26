@@ -281,12 +281,22 @@ impl NodeContext {
     }
 
     /// Da por terminado un mensaje: lo reciben los `complete` que escuchan a
-    /// este nodo. Lo hace el runtime cuando acaba `on_msg`, salvo en los nodos
-    /// que terminan más tarde (ver [`Node::completes_later`]).
-    pub async fn complete(&self, msg: Msg) {
-        for target in &self.inner.listeners.complete {
+    /// este nodo, con `msg.complete.source` diciendo cuál es. Lo hace el
+    /// runtime cuando acaba `on_msg`, salvo en los nodos que terminan más tarde
+    /// (ver [`Node::completes_later`]).
+    pub async fn complete(&self, mut msg: Msg) {
+        let Some((last, rest)) = self.inner.listeners.complete.split_last() else {
+            return;
+        };
+        // Un `msg.complete` anterior, como el que cierra un `join`, se pierde.
+        let _ = msg.set(
+            "complete",
+            variant!({"source": {"id": self.id(), "type": self.inner.kind, "name": self.name()}}),
+        );
+        for target in rest {
             let _ = target.send(msg.clone()).await;
         }
+        let _ = last.send(msg).await;
     }
 
     /// Un recurso compartido por todos los nodos del despliegue: el primero
