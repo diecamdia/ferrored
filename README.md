@@ -1205,7 +1205,10 @@ cargo run --features http -- --editor ~/node-red mis-flujos.json
 ```
 
 y abrir <http://localhost:1880>. El fichero de flujos se lee al arrancar (si
-no existe, se empieza en blanco) y se reescribe en cada despliegue. Los nodos
+no existe, se empieza en blanco) y se reescribe en cada despliegue. Si un nodo
+está mal configurado, ferrored arranca con los flujos parados y dice en el log
+cuál es; se corrige en el editor y se despliega. Sin la API de administración,
+en cambio, termina con ese error. Los nodos
 de terceros instalados en esa misma carpeta (`npm install
 node-red-contrib-opcua`, por ejemplo) aparecen también en la paleta.
 
@@ -1343,6 +1346,9 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 - **Probar**: el botón de `inject` envía su mensaje, y el de `debug` lo activa o
   lo calla. Los mensajes y los errores salen abajo, con el nodo que los envía, y
   el estado de cada nodo, debajo de su dibujo.
+- **Arreglar un fichero que no arranca**: si un nodo de `flows.json` está mal
+  configurado, el diseñador se abre igual, con los flujos parados, y dice qué
+  nodo es. Al corregirlo y desplegar, arrancan.
 - **Lo que no conoce lo conserva**: subflujos, grupos y nodos de terceros
   vuelven al fichero tal como estaban.
 
@@ -1363,7 +1369,8 @@ cargo build --features disenador && node --test disenador/pruebas/*.test.mjs
 
 Añade dos cosas a la API: `GET /disenador/nodos`, con las descripciones de los
 nodos de ese binario, y el campo `node` (el id del nodo culpable) en la
-respuesta a un despliegue rechazado.
+respuesta a un despliegue rechazado. `GET /flows/state` dice `stop` cuando los
+flujos no han podido arrancar, con el motivo (`message`) y el nodo (`node`).
 
 ## Cómo está hecho
 
