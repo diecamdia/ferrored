@@ -1324,12 +1324,16 @@ y abrir <http://localhost:1880>. Usa la misma API de administración que el
 (`--admin`, `--admin-host`, `--admin-usuarios`, `--http`) y las mismas
 advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 
-Todavía está en construcción: se puede dibujar, cablear y desplegar, pero no
-hay formularios para configurar los nodos.
+Está en construcción: todavía no enseña los mensajes de los nodos
+`debug` ni el estado de los demás.
 
 - **Añadir nodos**: arrástralos de la paleta, o haz doble clic en el lienzo y
   escribe su nombre. Soltar uno sobre un cable lo intercala, y tirar de un
   puerto hasta un hueco ofrece los nodos que se pueden conectar ahí.
+- **Configurar**: al elegir un nodo se abre su formulario, y lo que se escribe
+  se guarda en el acto. Tienen formulario `inject`, `debug`, `function`,
+  `change`, `switch`, `delay`, `template`, `json`, `catch` y `status`; los demás
+  se editan como JSON.
 - **Teclado**: Ctrl+Z y Ctrl+Mayús+Z deshacen y rehacen, Ctrl+C, Ctrl+X y
   Ctrl+V copian, cortan y pegan (el mismo JSON que exporta e importa Node-RED),
   Supr borra, Ctrl+A lo elige todo y las flechas mueven lo elegido.
