@@ -117,6 +117,9 @@ llegar con la CI en verde.
   `src/variant.rs`, `src/msg.rs`, `src/context.rs`…) que cambie la API pública
   o el comportamiento de los nodos existentes se explica en el PR y viene en un
   PR aparte del nodo que lo necesita, si es posible.
+- **R3.8** Si el nodo tiene descripción para el diseñador (un JSON junto a su
+  código, como `src/nodes/json.json`), un campo nuevo se añade también ahí. El
+  formato está en `src/nodes/descriptions.rs`.
 
 ### R4. Tests
 
@@ -237,6 +240,7 @@ que la marques tú primero; lo que no aplique se marca y se indica «no aplica»
 - [ ] R3.3–R3.4 Nodos de configuración con `cfg.config_node(id)`; recursos compartidos con `ctx.shared`.
 - [ ] R3.5–R3.6 Tareas con `ctx.spawn`, `stop` si hace falta, errores y estado con `ctx.error`/`ctx.status`.
 - [ ] R3.7 Cambios en el runtime explicados (y, si se puede, en un PR aparte).
+- [ ] R3.8 Los campos nuevos están también en la descripción del nodo para el diseñador, si la tiene.
 
 **Tests**
 - [ ] R4.1–R4.2 `tests/<nodo>.rs` con configuración, comportamiento, configuración inválida, `catch` y bytes.

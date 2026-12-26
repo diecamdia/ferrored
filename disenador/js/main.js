@@ -1,11 +1,12 @@
-// Arranque del diseñador: junta el modelo, el lienzo y la paleta, y se ocupa de
-// lo que es de todos (desplegar, el borrador, las pestañas, el teclado y el
-// portapapeles).
+// Arranque del diseñador: junta el modelo, el lienzo, la paleta y el
+// formulario, y se ocupa de lo que es de todos (desplegar, el borrador, las
+// pestañas, el teclado y el portapapeles).
 
 import { ApiError, listen, login, logout, request, token } from './api.js';
 import { Canvas, GRID } from './canvas.js';
 import { Catalog } from './catalog.js';
 import { ask, h, toast } from './dom.js';
+import { Form } from './form.js';
 import { Model, newId } from './model.js';
 import { Palette, quickAdd } from './palette.js';
 
@@ -15,6 +16,7 @@ const $ = (selector) => document.querySelector(selector);
 const model = new Model();
 let catalog;
 let canvas;
+let form;
 /** Mientras desplegamos, para no avisar de nuestro despliegue como ajeno. */
 let deploying = false;
 
@@ -240,6 +242,7 @@ function onPaste(event) {
 function refresh() {
   renderTabs();
   canvas.render();
+  form?.refresh();
   const count = model.changes();
   $('#cambios').textContent = model.readOnly ? 'Solo lectura' : count === 1 ? '1 cambio sin desplegar' : count ? `${count} cambios sin desplegar` : 'Todo desplegado';
   $('#desplegar').disabled = !count || deploying;
@@ -263,12 +266,13 @@ async function main() {
   model.readOnly = Boolean(user) && ![user.permissions].flat().includes('*');
 
   canvas = new Canvas($('#lienzo'), model, catalog, {
-    select: () => {},
+    select: () => form?.refresh(),
     add: (event, wire) => {
       const { x, y } = canvas.point(event);
       quickAdd(event, catalog, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0), (type) => addNode(type, x, y, wire));
     },
   });
+  form = new Form($('#formulario'), model, catalog, canvas, { removeTab: (tab) => model.remove([tab.id]) });
   new Palette($('#paleta'), catalog, canvas, {
     add: addInCenter,
     drop: (type, event) => {

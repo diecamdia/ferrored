@@ -96,6 +96,8 @@ async function deploy(page) {
   await page.locator('#cambios', { hasText: 'Todo desplegado' }).waitFor();
 }
 
+const field = (page, label) => page.locator('#formulario').getByLabel(label, { exact: true });
+
 const TAB = { id: 't1', type: 'tab', label: 'Uno', disabled: false, info: '' };
 const at = (id, type, x, y, extra = {}) => ({ id, type, z: 't1', name: id, x, y, wires: [[]], ...extra });
 
@@ -103,9 +105,11 @@ test('dibujar un flujo desde cero, y desplegarlo', async () => {
   const { page, saved, problems, shot } = await open();
   await fromPalette(page, 'inject', 300, 200);
   await fromPalette(page, 'function', 500, 200);
+  await field(page, 'Nombre').fill('doble');
+  await field(page, 'Con cada mensaje').fill('msg.payload = { valor: 21 * 2 };\nreturn msg;');
   await fromPalette(page, 'debug', 720, 200);
-  await wire(page, 'inject', 'function');
-  await wire(page, 'function', 'debug');
+  await wire(page, 'inject', 'doble');
+  await wire(page, 'doble', 'debug');
   await deploy(page);
 
   const flows = saved();
@@ -122,12 +126,76 @@ test('abrir y volver a desplegar no cambia lo que no se toca', async () => {
   const flows = JSON.parse(readFileSync(join(ROOT, 'examples/mqtt.json'), 'utf8')).map((node) => ({ ...node, raro: { a: [1] } }));
   const { page, saved } = await open(flows);
   await page.locator('.nodo').first().click();
-  await page.keyboard.press('ArrowRight');
+  await field(page, 'Nombre').fill('cambiado');
   await deploy(page);
   const after = saved();
   const changed = after.filter((node, i) => JSON.stringify(node) !== JSON.stringify(flows[i]));
   assert.equal(after.length, flows.length);
-  assert.equal(changed.length, 1);
+  assert.deepEqual(changed.map((node) => node.name), ['cambiado']);
+});
+
+test('las reglas de un switch dan una salida cada una y llevan su cable', async () => {
+  const { page, saved, shot } = await open([TAB,
+    at('sw', 'switch', 240, 100, { property: 'payload', propertyType: 'msg', rules: [{ t: 'eq', v: '1', vt: 'num' }], checkall: 'true', outputs: 1, wires: [['a']] }),
+    at('a', 'debug', 500, 60, { wires: [] }), at('b', 'debug', 500, 160, { wires: [] })]);
+  await nodeOf(page, 'sw').click();
+  const rules = page.locator('.filas > li');
+  await rules.nth(0).getByLabel('Valor', { exact: true }).fill('2');
+  await page.click('.anadir');
+  await rules.nth(1).getByLabel('Condición').selectOption('btwn');
+  await rules.nth(1).getByLabel('Valor', { exact: true }).fill('5');
+  await rules.nth(1).getByLabel('Valor: tipo').selectOption('num');
+  await rules.nth(1).getByLabel('Y', { exact: true }).fill('9');
+  await wire(page, 'sw', 'b', 1);
+  await nodeOf(page, 'sw').click();
+  await shot('switch');
+  await rules.nth(1).getByLabel('Subir').click();
+  await deploy(page);
+  const node = saved().find(({ id }) => id === 'sw');
+  assert.deepEqual(node.wires, [['b'], ['a']]);
+  assert.equal(node.outputs, 2);
+  assert.deepEqual(node.rules, [{ t: 'btwn', v: '5', vt: 'num', v2: '9', v2t: 'str' }, { t: 'eq', v: '2', vt: 'num' }]);
+});
+
+test('el formulario de inject guarda lo mismo que Node-RED', async () => {
+  const { page, saved, shot } = await open([TAB, at('b', 'debug', 600, 100, { wires: [] })]);
+  await fromPalette(page, 'inject', 400, 200);
+  const rows = page.locator('.filas > li');
+  await rows.nth(0).getByLabel('Valor: tipo').selectOption('json');
+  await rows.nth(0).getByLabel('Valor', { exact: true }).fill('{"a":1}');
+  await rows.nth(1).getByLabel('Valor', { exact: true }).fill('tema');
+  await page.click('.anadir');
+  await rows.nth(2).getByLabel('Nombre de la propiedad').fill('n');
+  await rows.nth(2).getByLabel('Valor: tipo').selectOption('num');
+  await rows.nth(2).getByLabel('Valor', { exact: true }).fill('7');
+  await page.getByLabel('Repetir').selectOption('every');
+  await page.getByLabel('Unidad').selectOption('60');
+  await page.getByLabel('Cada', { exact: true }).fill('3');
+  await page.getByLabel('Enviar también al arrancar').check();
+  await shot('inject');
+  await deploy(page);
+  const { id, z, x, y, wires, ...node } = saved().find(({ type }) => type === 'inject');
+  assert.deepEqual(node, {
+    type: 'inject', name: '', props: [{ p: 'payload' }, { p: 'topic', vt: 'str' }, { p: 'n', v: '7', vt: 'num' }],
+    repeat: '180', crontab: '', once: true, onceDelay: 0.1, topic: 'tema', payload: '{"a":1}', payloadType: 'json',
+  });
+});
+
+test('editar como JSON y elegir los nodos de un catch', async () => {
+  const { page, saved } = await open([TAB, at('a', 'json', 200, 100), at('m', 'rbe', 200, 200, { func: 'rbe', property: 'payload', septopics: true }), at('c', 'catch', 200, 300, { scope: null })]);
+  await nodeOf(page, 'c').click();
+  await page.getByLabel('Errores de').selectOption('nodes');
+  await page.getByLabel('a (json)').check();
+  await nodeOf(page, 'm').click();
+  const config = page.getByLabel('Configuración', { exact: true }).last();
+  await config.fill('{"func": ');
+  await page.getByText('No es JSON válido').waitFor();
+  await config.fill('{"func": "rbe", "property": "a.b", "raro": 1}');
+  await page.getByLabel('Desactivado').check();
+  await deploy(page);
+  assert.deepEqual(saved().find(({ id }) => id === 'c').scope, ['a']);
+  const node = saved().find(({ id }) => id === 'm');
+  assert.deepEqual([node.property, node.raro, node.d, node.septopics, node.x], ['a.b', 1, true, undefined, 200]);
 });
 
 test('mover, deshacer, copiar, pegar y borrar con el teclado', async () => {
@@ -174,30 +242,27 @@ test('soltar un nodo sobre un cable lo intercala, y tirar al vacío ofrece uno n
 });
 
 test('un despliegue rechazado señala el nodo y no toca lo que hay en marcha', async () => {
-  const { page, saved, shot } = await open([TAB, at('a', 'json', 200, 100, { property: 'payload' }), { id: 't2', type: 'tab', label: 'Dos' }]);
-  await nodeOf(page, 'a').waitFor();
-  // Un nodo pegado con una propiedad que ferrored no admite.
-  const bad = [at('malo', 'json', 200, 200, { property: 'a..b' })];
-  await page.evaluate((text) => navigator.clipboard.writeText(text), JSON.stringify(bad));
-  await page.keyboard.press('Control+v');
+  const { page, saved, shot } = await open([TAB, at('a', 'json', 200, 100), { id: 't2', type: 'tab', label: 'Dos' }]);
+  await nodeOf(page, 'a').click();
+  await page.locator('#formulario').getByLabel('Propiedad').fill('a..b');
   await page.getByRole('tab', { name: 'Dos' }).click();
   await page.click('#desplegar');
   await page.locator('#aviso.error').waitFor();
   await page.locator('.nodo.fallo').waitFor();
-  await nodeOf(page, 'malo').waitFor();
+  assert.equal(await field(page, 'Nombre').inputValue(), 'a');
   await shot('error');
-  assert.equal(saved().length, 3);
+  assert.equal(saved().find((node) => node.id === 'a').property, undefined);
 });
 
 test('el borrador sobrevive a recargar la página y se puede descartar', async () => {
   const { page } = await open([TAB, at('a', 'json', 200, 100)]);
   await nodeOf(page, 'a').click();
-  await page.keyboard.press('ArrowDown');
-  await page.waitForFunction(() => localStorage.getItem('ferrored-borrador'));
+  await field(page, 'Nombre').fill('nuevo');
+  await page.waitForFunction(() => localStorage.getItem('ferrored-borrador')?.includes('nuevo'));
   await page.reload();
-  await page.locator('#cambios', { hasText: '1 cambio' }).waitFor();
+  await nodeOf(page, 'nuevo').waitFor();
   await page.getByRole('button', { name: 'Descartarlo' }).click();
-  await page.locator('#cambios', { hasText: 'Todo desplegado' }).waitFor();
+  await nodeOf(page, 'a').waitFor();
 });
 
 test('si otro despliega antes, se elige entre recargar y sobrescribir', async () => {
@@ -205,17 +270,16 @@ test('si otro despliega antes, se elige entre recargar y sobrescribir', async ()
   const other = await context.newPage();
   await other.goto(url);
   await nodeOf(page, 'a').click();
-  await page.keyboard.press('ArrowDown');
-  await nodeOf(other, 'a').click();
-  await other.keyboard.press('ArrowRight');
+  await field(page, 'Nombre').fill('mío');
+  await nodeOf(other, 'mío').or(nodeOf(other, 'a')).first().click();
+  await field(other, 'Nombre').fill('suyo');
   await deploy(other);
   await page.click('#desplegar');
   await page.getByRole('button', { name: 'Sobrescribir' }).click();
   await page.locator('#cambios', { hasText: 'Todo desplegado' }).waitFor();
-  const { x, y } = saved().find((node) => node.id === 'a');
-  assert.deepEqual([x, y], [200, 120]);
+  assert.equal(saved().find((node) => node.id === 'a').name, 'mío');
   // La otra página, sin cambios, se pone al día sola.
-  await other.locator('.nodo[transform="translate(200 120)"]').waitFor();
+  await nodeOf(other, 'mío').waitFor();
 });
 
 test('con usuarios pide la contraseña y quien solo lee no puede cambiar nada', async () => {
@@ -229,6 +293,7 @@ test('con usuarios pide la contraseña y quien solo lee no puede cambiar nada', 
   await page.keyboard.press('Enter');
   await nodeOf(page, 'a').click();
   assert.ok(await page.locator('#desplegar').isHidden());
+  assert.ok(await field(page, 'Nombre').isDisabled());
   await page.keyboard.press('Delete');
   assert.equal(await page.locator('.nodo').count(), 1);
   await page.click('#salir');

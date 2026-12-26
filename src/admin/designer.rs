@@ -42,6 +42,7 @@ const ASSETS: &[(&str, &[u8])] = assets![
     "js/canvas.js",
     "js/catalog.js",
     "js/dom.js",
+    "js/form.js",
     "js/main.js",
     "js/model.js",
     "js/palette.js",

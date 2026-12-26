@@ -39,6 +39,7 @@ Marca cada casilla; si algo no aplica, márcala y escribe «no aplica».
 - [ ] R3.3–R3.4 Nodos de configuración con `cfg.config_node(id)`; recursos compartidos con `ctx.shared`.
 - [ ] R3.5–R3.6 Tareas con `ctx.spawn`, `stop` si hace falta, errores y estado con `ctx.error`/`ctx.status`.
 - [ ] R3.7 Cambios en el runtime explicados (y, si se puede, en un PR aparte).
+- [ ] R3.8 Los campos nuevos están también en la descripción del nodo para el diseñador, si la tiene.
 
 **Tests**
 - [ ] R4.1–R4.2 `tests/<nodo>.rs` con configuración, comportamiento, configuración inválida, `catch` y bytes.
