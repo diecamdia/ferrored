@@ -4,9 +4,10 @@ Un runtime al estilo [Node-RED](https://nodered.org) escrito en Rust. Proyecto
 experimental: lee un `flows.json` exportado desde el editor de Node-RED y lo
 ejecuta, sin Node.js.
 
-No tiene editor propio: los flujos se dibujan en Node-RED y se exportan (menú
-→ Exportar → JSON) o, con la feature `http`, se usa el [editor de Node-RED
-conectado a ferrored](#el-editor-de-node-red) y se despliegan desde él.
+Los flujos se dibujan en Node-RED y se exportan (menú → Exportar → JSON), en el
+[diseñador de ferrored](#el-diseñador-de-ferrored) (feature `disenador`, sin
+Node-RED) o en el [editor de Node-RED conectado a
+ferrored](#el-editor-de-node-red) (feature `http`).
 
 ## Uso
 
@@ -1324,9 +1325,6 @@ y abrir <http://localhost:1880>. Usa la misma API de administración que el
 (`--admin`, `--admin-host`, `--admin-usuarios`, `--http`) y las mismas
 advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 
-Está en construcción: todavía no enseña los mensajes de los nodos
-`debug` ni el estado de los demás.
-
 - **Añadir nodos**: arrástralos de la paleta, o haz doble clic en el lienzo y
   escribe su nombre. Soltar uno sobre un cable lo intercala, y tirar de un
   puerto hasta un hueco ofrece los nodos que se pueden conectar ahí.
@@ -1342,6 +1340,9 @@ Está en construcción: todavía no enseña los mensajes de los nodos
 - **Desplegar**: si ferrored rechaza el flujo, el nodo culpable queda en rojo y
   sigue en marcha lo anterior. Lo que falta por desplegar se guarda en el
   navegador, sin contraseñas, y se recupera al volver a abrirlo.
+- **Probar**: el botón de `inject` envía su mensaje, y el de `debug` lo activa o
+  lo calla. Los mensajes y los errores salen abajo, con el nodo que los envía, y
+  el estado de cada nodo, debajo de su dibujo.
 - **Lo que no conoce lo conserva**: subflujos, grupos y nodos de terceros
   vuelven al fichero tal como estaban.
 
