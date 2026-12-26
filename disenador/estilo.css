@@ -85,6 +85,19 @@ main { grid-area: lienzo; position: relative; min-width: 0; }
 .seleccion { fill: var(--acento); fill-opacity: .1; stroke: var(--acento); pointer-events: none; }
 .grupo rect { fill: var(--suave); fill-opacity: .06; stroke: var(--linea); }
 .grupo { pointer-events: none; }
+.boton { cursor: pointer; }
+.boton rect { fill: var(--fondo); stroke: var(--cable); }
+.boton:hover rect { stroke: var(--acento); }
+.boton path, .boton circle { fill: var(--texto); }
+.boton.inactivo circle { fill: none; stroke: var(--suave); }
+.estado { pointer-events: none; }
+.nodo .estado text { font-size: 11px; fill: var(--suave); }
+.estado rect { fill: #8b8d91; stroke: #8b8d91; stroke-width: 2; }
+.estado .rojo { fill: #d23f31; stroke: #d23f31; }
+.estado .verde { fill: #3c9a4e; stroke: #3c9a4e; }
+.estado .amarillo { fill: #d9a514; stroke: #d9a514; }
+.estado .azul { fill: #3f7fd6; stroke: #3f7fd6; }
+.estado .anillo { fill: none; }
 
 #formulario:empty { display: none; }
 #formulario { grid-area: formulario; width: 320px; overflow-y: auto; padding: 14px; border-left: 1px solid var(--linea); background: var(--panel); }
@@ -119,6 +132,22 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .borrar { color: var(--peligro); }
 #formulario > fieldset > .borrar { margin-top: 12px; }
 
+#depuracion { grid-area: depuracion; border-top: 1px solid var(--linea); }
+#depuracion:empty { display: none; }
+#depuracion header { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--linea); }
+#depuracion header h2 { flex: 1; }
+#depuracion header select { width: auto; }
+.mensajes { height: 22vh; min-height: 70px; margin: 0; padding: 4px 12px; overflow-y: auto; list-style: none; }
+.mensajes > li:not(.nada) { display: grid; grid-template-columns: 64px 130px 130px minmax(0, 1fr); gap: 10px; padding: 2px 0; align-items: start; }
+.mensajes time, .mensajes .propiedad { color: var(--suave); overflow: hidden; text-overflow: ellipsis; }
+.mensajes button { padding: 0; border: 0; background: none; text-align: left; color: var(--acento); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mensajes .error .propiedad, .mensajes .error .valor { color: var(--peligro); }
+.mensajes ul { margin: 0; padding-left: 16px; list-style: none; }
+.mensajes .clave { color: var(--suave); margin-right: 8px; }
+.mensajes .clave::after { content: ":"; }
+.mensajes details { display: inline-block; vertical-align: top; max-width: 100%; }
+.valor { overflow-wrap: anywhere; white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+
 #aviso { position: fixed; left: 50%; bottom: 24px; translate: -50% 0; max-width: min(640px, 92vw); display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--linea); border-left: 4px solid var(--acento); border-radius: 6px; background: var(--fondo); box-shadow: 0 6px 24px #0003; z-index: 20; }
 #aviso.error { border-left-color: var(--peligro); }
 #aviso span { overflow-wrap: anywhere; }
@@ -138,5 +167,7 @@ dialog h2 { font-size: 15px; margin-bottom: 8px; }
   #barra { flex-wrap: wrap; }
   #barra #pestanas { order: 1; flex-basis: 100%; }
   #barra #cambios { margin-left: auto; }
+  .mensajes > li:not(.nada) { grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); }
+  .mensajes > li > div { grid-column: 1 / -1; }
   #formulario { width: auto; max-height: 30vh; border-left: 0; border-top: 1px solid var(--linea); }
 }

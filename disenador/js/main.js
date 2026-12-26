@@ -1,11 +1,12 @@
-// Arranque del diseñador: junta el modelo, el lienzo, la paleta y el
-// formulario, y se ocupa de lo que es de todos (desplegar, el borrador, las
-// pestañas, el teclado y el portapapeles).
+// Arranque del diseñador: junta el modelo, el lienzo, la paleta, el formulario
+// y la depuración, y se ocupa de lo que es de todos (desplegar, el borrador,
+// las pestañas, el teclado y el portapapeles).
 
 import { ApiError, listen, login, logout, request, token } from './api.js';
 import { Canvas, GRID } from './canvas.js';
 import { Catalog } from './catalog.js';
-import { ask, h, toast } from './dom.js';
+import { DebugPanel } from './debug.js';
+import { ask, h, s, toast } from './dom.js';
 import { Form } from './form.js';
 import { Model, newId } from './model.js';
 import { Palette, quickAdd } from './palette.js';
@@ -17,6 +18,7 @@ const model = new Model();
 let catalog;
 let canvas;
 let form;
+let debug;
 /** Mientras desplegamos, para no avisar de nuestro despliegue como ajeno. */
 let deploying = false;
 
@@ -156,6 +158,7 @@ function addTab() {
 function openTab(id) {
   canvas.open(id);
   refresh();
+  debug?.applyFilter();
 }
 
 function renderTabs() {
@@ -195,6 +198,34 @@ function addInCenter(type) {
 function deleteSelection() {
   const wire = canvas.wires.get(canvas.wire);
   if (canvas.selected.size || wire) model.remove(canvas.selected, wire ? [wire] : []);
+}
+
+async function press(node) {
+  try {
+    if (node.type === 'inject') await authorized(() => request('POST', `inject/${encodeURIComponent(node.id)}`));
+    else {
+      const active = node.active === false || node.active === 'false';
+      model.update(node.id, { active });
+      await authorized(() => request('POST', `debug/${encodeURIComponent(node.id)}/${active ? 'enable' : 'disable'}`));
+    }
+  } catch (error) {
+    // Un debug sin desplegar ya queda como se ha pedido para cuando se despliegue.
+    if (error.status === 404 && node.type === 'debug') return;
+    toast(error.status === 404 ? 'Ese nodo todavía no está desplegado.' : error.message, { error: true });
+  }
+}
+
+/** Los botones de `inject` (a la izquierda) y `debug` (a la derecha). */
+function decorate(element, node, { w }) {
+  if (model.readOnly || (node.type !== 'inject' && node.type !== 'debug')) return;
+  const inject = node.type === 'inject';
+  const active = node.active !== false && node.active !== 'false';
+  const button = s('g', {
+    class: `boton${inject || active ? '' : ' inactivo'}`, 'data-button': node.type, transform: `translate(${inject ? -w / 2 - 28 : w / 2 + 6} -11)`,
+    onclick: () => press(model.get(node.id)),
+  }, s('title', {}, inject ? 'Enviar ahora' : active ? 'Dejar de enseñar sus mensajes' : 'Enseñar sus mensajes'),
+  s('rect', { width: 22, height: 22, rx: 4 }), inject ? s('path', { d: 'M8 6l8 5-8 5z' }) : s('circle', { cx: 11, cy: 11, r: 4 }));
+  element.append(button);
 }
 
 // ---------------------------------------------------------------- Teclado y portapapeles
@@ -251,11 +282,13 @@ function refresh() {
 }
 
 function connect() {
-  listen(['notification/#'], {
+  listen(['debug', 'status/#', 'notification/#'], {
     onState: (connected) => { $('#conexion').hidden = connected; },
     onDenied: async () => { await askLogin(); connect(); },
     onEvent: (topic, data) => {
-      if (topic === 'notification/runtime-deploy') onDeploy(data.revision);
+      if (topic === 'debug') debug.add(data);
+      else if (topic.startsWith('status/')) canvas.setStatus(topic.slice(7), data);
+      else if (topic === 'notification/runtime-deploy') onDeploy(data.revision);
     },
   });
 }
@@ -267,12 +300,18 @@ async function main() {
 
   canvas = new Canvas($('#lienzo'), model, catalog, {
     select: () => form?.refresh(),
+    decorate,
     add: (event, wire) => {
       const { x, y } = canvas.point(event);
       quickAdd(event, catalog, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0), (type) => addNode(type, x, y, wire));
     },
   });
   form = new Form($('#formulario'), model, catalog, canvas, { removeTab: (tab) => model.remove([tab.id]) });
+  debug = new DebugPanel($('#depuracion'), {
+    reveal: (id) => { if (canvas.reveal(id)) refresh(); },
+    tab: () => canvas.tab,
+    label: (id) => (model.get(id) ? catalog.label(model.get(id), model) : null),
+  });
   new Palette($('#paleta'), catalog, canvas, {
     add: addInCenter,
     drop: (type, event) => {

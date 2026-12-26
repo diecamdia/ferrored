@@ -15,7 +15,8 @@ const snap = (value) => Math.round(value / GRID) * GRID;
 export class Canvas {
   /**
    * `actions` son las órdenes que el lienzo no resuelve solo: `select()` al
-   * cambiar la selección y `add(evento, cable)` para elegir un nodo nuevo.
+   * cambiar la selección, `add(evento, cable)` para elegir un nodo nuevo y
+   * `decorate(elemento, nodo, medidas)` para añadir algo al dibujo de un nodo.
    */
   constructor(svg, model, catalog, actions) {
     this.svg = svg;
@@ -26,6 +27,7 @@ export class Canvas {
     this.selected = new Set();
     this.wire = null;
     this.failed = null;
+    this.statuses = new Map();
     this.views = new Map();
     this.drawn = new Map();
     this.wires = new Map();
@@ -175,6 +177,7 @@ export class Canvas {
       s('rect', { class: 'cuerpo', x: -w / 2, y: -h / 2, width: w, height: h, rx: 5 }),
     );
     if (node.type !== 'junction') element.append(s('text', { class: 'etiqueta', y: 4 }, label));
+    this.actions.decorate?.(element, node, size);
     if (size.inputs) element.append(s('rect', { class: 'puerto entrada', x: -w / 2 - 5, y: -5, width: 10, height: 10, rx: 3 }));
     for (let port = 0; port < size.outputs; port++) {
       element.append(s('rect', {
@@ -201,6 +204,7 @@ export class Canvas {
       this.drawn.set(node.id, item);
       dirty.add(node.id);
       this.#place(item);
+      this.#drawStatus(item);
     }
 
     const wanted = new Set();
@@ -285,6 +289,24 @@ export class Canvas {
     this.select([...this.drawn.keys()]);
   }
 
+  /** El estado (`{fill, shape, text}`) que se ve bajo un nodo; vacío, ninguno. */
+  setStatus(id, status) {
+    if (status && Object.keys(status).length) this.statuses.set(id, status); else this.statuses.delete(id);
+    const item = this.drawn.get(id);
+    if (item) this.#drawStatus(item);
+  }
+
+  #drawStatus({ node, size, element }) {
+    element.querySelector('.estado')?.remove();
+    const status = this.statuses.get(node.id);
+    if (!status || (!status.text && !status.fill)) return;
+    const colour = { red: 'rojo', green: 'verde', yellow: 'amarillo', blue: 'azul', grey: 'gris', gray: 'gris' }[status.fill];
+    const text = String(status.text ?? '');
+    element.append(s('g', { class: 'estado', transform: `translate(${-size.w / 2 + 6} ${size.h / 2 + 11})` },
+      colour ? s('rect', { class: `${colour}${status.shape === 'ring' ? ' anillo' : ''}`, x: -3, y: -4, width: 8, height: 8, rx: 2 }) : null,
+      s('text', { x: colour ? 10 : -3, y: 4 }, text.length > 40 ? `${text.slice(0, 40)}…` : text)));
+  }
+
   // ---------------------------------------------------------------- Gestos
 
   /** Sigue el puntero hasta que se suelta. `end(evento, cancelado)`. */
@@ -308,6 +330,7 @@ export class Canvas {
       return;
     }
     if (event.button !== 0) return;
+    if (event.target.closest('[data-button]')) return;
     const id = event.target.closest('.nodo')?.dataset.id;
     const port = event.target.closest('.puerto');
     if (port && !this.model.readOnly) this.#connect(event, id, port);

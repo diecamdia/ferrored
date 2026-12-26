@@ -101,7 +101,7 @@ const field = (page, label) => page.locator('#formulario').getByLabel(label, { e
 const TAB = { id: 't1', type: 'tab', label: 'Uno', disabled: false, info: '' };
 const at = (id, type, x, y, extra = {}) => ({ id, type, z: 't1', name: id, x, y, wires: [[]], ...extra });
 
-test('dibujar un flujo desde cero, y desplegarlo', async () => {
+test('dibujar un flujo desde cero, desplegarlo y ver el mensaje', async () => {
   const { page, saved, problems, shot } = await open();
   await fromPalette(page, 'inject', 300, 200);
   await fromPalette(page, 'function', 500, 200);
@@ -118,6 +118,11 @@ test('dibujar un flujo desde cero, y desplegarlo', async () => {
   assert.deepEqual(byType('function').wires, [[byType('debug').id]]);
   assert.equal(byType('inject').z, byType('tab').id);
 
+  await nodeOf(page, 'inject').locator('.boton').click();
+  const row = page.locator('.mensajes > li').first();
+  await row.getByText('{valor: 42}').waitFor();
+  await row.locator('summary').click();
+  await row.locator('li', { hasText: 'valor' }).getByText('42', { exact: true }).waitFor();
   await shot('flujo');
   assert.deepEqual(problems, []);
 });
@@ -280,6 +285,17 @@ test('si otro despliega antes, se elige entre recargar y sobrescribir', async ()
   assert.equal(saved().find((node) => node.id === 'a').name, 'mío');
   // La otra página, sin cambios, se pone al día sola.
   await nodeOf(other, 'mío').waitFor();
+});
+
+test('el estado y los errores se ven en vivo', async () => {
+  const { page, problems } = await open([TAB,
+    at('i', 'inject', 140, 100, { props: [{ p: 'payload' }], payload: '<img src=x onerror=alert(1)>', payloadType: 'str', wires: [['f']] }),
+    at('f', 'function', 340, 100, { func: 'node.status({fill:"red",shape:"ring",text:msg.payload});\nthrow new Error("ay");', outputs: 1 })]);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes .error').getByText('ay').waitFor();
+  await nodeOf(page, 'f').locator('.estado', { hasText: '<img' }).waitFor();
+  assert.equal(await page.locator('img').count(), 0);
+  assert.deepEqual(problems, []);
 });
 
 test('con usuarios pide la contraseña y quien solo lee no puede cambiar nada', async () => {

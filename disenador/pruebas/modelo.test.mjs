@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { Model } from '../js/model.js';
+import { decode, summary } from '../js/debug.js';
 
 const node = (id, wires = [], extra = {}) => ({ id, type: 'function', z: 't', x: 100, y: 100, wires, ...extra });
 
@@ -116,4 +117,12 @@ test('en solo lectura no cambia nada', () => {
   it.remove(['a']);
   it.update('a', { name: 'x' });
   assert.equal(it.changes(), 0);
+});
+
+test('los valores de la depuración', () => {
+  assert.equal(decode({ msg: '31.2', format: 'number' }), 31.2);
+  assert.equal(decode({ msg: 'false', format: 'boolean' }), false);
+  assert.deepEqual(decode({ msg: '{"a":[1]}', format: 'Object' }), { a: [1] });
+  assert.equal(summary({ a: [1, 'x'], b: null }), '{a: [1, "x"], b: null}');
+  assert.equal(summary({ __enc__: true, type: 'Buffer', data: [1], length: 9 }), 'buffer[9]');
 });
