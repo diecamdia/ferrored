@@ -356,6 +356,7 @@ async fn listener_on_the_admin_api_port() {
     let admin = Admin::new(AdminOptions {
         flows_file,
         editor: None,
+        designer: false,
         registry,
         stores: ContextStores::default(),
         mount: Some(mount),

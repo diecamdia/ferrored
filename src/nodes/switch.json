@@ -1,0 +1,111 @@
+{
+  "type": "switch",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": {"list": "rules", "field": "outputs"},
+  "help": "Envía el mensaje por las salidas cuyas reglas se cumplen. Cada regla es una salida.",
+  "defaults": {
+    "name": "",
+    "property": "payload",
+    "propertyType": "msg",
+    "rules": [{"t": "eq", "v": "", "vt": "str"}],
+    "checkall": "true",
+    "repair": false,
+    "outputs": 1
+  },
+  "fields": [
+    {
+      "name": "property",
+      "label": "Propiedad",
+      "kind": "typed",
+      "typeName": "propertyType",
+      "types": ["msg", "flow", "global", "env"]
+    },
+    {
+      "name": "rules",
+      "label": "Reglas",
+      "kind": "list",
+      "item": {"t": "eq", "v": "", "vt": "str"},
+      "fields": [
+        {
+          "name": "t",
+          "label": "Condición",
+          "kind": "select",
+          "options": [
+            ["eq", "=="],
+            ["neq", "!="],
+            ["lt", "<"],
+            ["lte", "≤"],
+            ["gt", ">"],
+            ["gte", "≥"],
+            ["btwn", "está entre"],
+            ["cont", "contiene"],
+            ["regex", "cumple la expresión regular"],
+            ["true", "es verdadero"],
+            ["false", "es falso"],
+            ["null", "es nulo"],
+            ["nnull", "no es nulo"],
+            ["empty", "está vacío"],
+            ["nempty", "no está vacío"],
+            ["istype", "es de tipo"],
+            ["hask", "tiene la clave"],
+            ["else", "si no"]
+          ]
+        },
+        {
+          "name": "v",
+          "label": "Valor",
+          "kind": "typed",
+          "typeName": "vt",
+          "types": ["str", "num", "bool", "json", "msg", "flow", "global", "env"],
+          "when": {"t": ["eq", "neq", "lt", "lte", "gt", "gte", "btwn", "cont", "hask"]}
+        },
+        {
+          "name": "v2",
+          "label": "Y",
+          "kind": "typed",
+          "typeName": "v2t",
+          "types": ["str", "num", "bool", "json", "msg", "flow", "global", "env"],
+          "when": {"t": ["btwn"]}
+        },
+        {
+          "name": "v",
+          "label": "Expresión",
+          "kind": "typed",
+          "typeName": "vt",
+          "types": ["str"],
+          "when": {"t": ["regex"]}
+        },
+        {
+          "name": "case",
+          "label": "Sin distinguir mayúsculas",
+          "kind": "bool",
+          "when": {"t": ["regex"]}
+        },
+        {
+          "name": "v",
+          "label": "Tipo",
+          "kind": "select",
+          "mirror": "vt",
+          "options": [
+            ["string", "cadena"],
+            ["number", "número"],
+            ["boolean", "booleano"],
+            ["array", "array"],
+            ["buffer", "bytes"],
+            ["object", "objeto"],
+            ["json", "texto JSON"],
+            ["null", "nulo"]
+          ],
+          "when": {"t": ["istype"]}
+        }
+      ]
+    },
+    {
+      "name": "checkall",
+      "label": "Al cumplirse una regla",
+      "kind": "select",
+      "options": [["true", "Seguir mirando las demás"], ["false", "Parar en la primera"]]
+    }
+  ]
+}

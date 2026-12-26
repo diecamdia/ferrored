@@ -1,0 +1,9 @@
+{
+  "type": "status",
+  "category": "comunes",
+  "inputs": 0,
+  "outputs": 1,
+  "help": "Recibe los cambios de estado de otros nodos de la pestaña, en msg.status.",
+  "defaults": {"name": "", "scope": null},
+  "fields": [{"name": "scope", "label": "Estado de", "kind": "nodes"}]
+}

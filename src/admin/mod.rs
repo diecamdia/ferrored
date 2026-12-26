@@ -7,7 +7,8 @@
 //! `/nodes`, `/settings`, `/comms`…). El propio editor (la página y sus
 //! scripts) no viene con ferrored: se sirve desde una instalación local de
 //! Node-RED si se indica con [`AdminOptions::editor`]. Sin ella, solo está la
-//! API.
+//! API. Con [`AdminOptions::designer`] se sirve en su lugar el diseñador propio
+//! de ferrored, que va dentro del binario (feature `disenador`).
 //!
 //! Las peticiones que no son de la API van a los `http in` del despliegue en
 //! marcha (con [`HttpMount`]), como en Node-RED, donde el editor y los nodos
@@ -18,6 +19,8 @@
 
 mod auth;
 mod comms;
+#[cfg(feature = "disenador")]
+mod designer;
 mod editor;
 mod encode;
 mod flows;
@@ -29,7 +32,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -50,7 +53,7 @@ use crate::context::ContextStores;
 use crate::flow::Flow;
 use crate::msg::Msg;
 use crate::nodes::http::{HttpMount, HttpResponse};
-use crate::runtime::{Events, Registry, Runtime};
+use crate::runtime::{Events, NodeFailure, Registry, Runtime};
 use crate::variant::Variant;
 pub use auth::AdminAuth;
 use auth::{Access, Session};
@@ -71,6 +74,8 @@ pub struct AdminOptions {
     pub flows_file: PathBuf,
     /// Carpeta de una instalación de Node-RED de la que servir el editor.
     pub editor: Option<PathBuf>,
+    /// Servir el diseñador propio en `/disenador/` (feature `disenador`).
+    pub designer: bool,
     /// Los tipos de nodo disponibles.
     pub registry: Registry,
     /// El contexto, que se conserva de un despliegue a otro.
@@ -94,6 +99,7 @@ pub struct Admin {
 struct Inner {
     flows_file: PathBuf,
     editor: Option<Install>,
+    designer: bool,
     registry: Registry,
     stores: Arc<ContextStores>,
     mount: Option<HttpMount>,
@@ -131,16 +137,22 @@ struct DeployError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// El nodo que lo ha impedido, si se sabe cuál es.
+    node: Option<String>,
 }
 
 impl Admin {
     /// Prepara la API; todavía no despliega nada ni escucha.
     pub fn new(options: AdminOptions) -> Result<Admin> {
         let editor = options.editor.as_deref().map(Install::find).transpose()?;
+        if options.designer && cfg!(not(feature = "disenador")) {
+            bail!("el diseñador necesita ferrored compilado con la feature «disenador»");
+        }
         Ok(Admin {
             inner: Arc::new(Inner {
                 flows_file: options.flows_file,
                 editor,
+                designer: options.designer,
                 registry: options.registry,
                 stores: Arc::new(options.stores),
                 mount: options.mount,
@@ -237,6 +249,7 @@ impl Inner {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid_flows",
                 message: format!("{e:#}"),
+                node: None,
             })?;
 
         let mut state = self.state.lock().await;
@@ -270,6 +283,7 @@ impl Inner {
                     status: StatusCode::BAD_REQUEST,
                     code: "invalid_flows",
                     message,
+                    node: e.downcast_ref::<NodeFailure>().map(|f| f.id.clone()),
                 });
             }
         };
@@ -300,6 +314,7 @@ impl Inner {
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                     code: "unexpected_error",
                     message,
+                    node: None,
                 });
             }
         }
@@ -373,6 +388,9 @@ impl Inner {
         let query = req.uri().query().unwrap_or_default().to_string();
         let get = method == Method::GET || method == Method::HEAD;
         let post = method == Method::POST;
+        if parts[0] == "disenador" && !self.designer {
+            return self.outside(req, peer, &path).await;
+        }
         if let Some(rejected) = self.guard(&req, get, &parts) {
             return rejected;
         }
@@ -401,6 +419,14 @@ impl Inner {
         let session = session.as_ref();
 
         match parts.as_slice() {
+            #[cfg(feature = "disenador")]
+            [""] if get && self.designer => designer::redirect(),
+            #[cfg(feature = "disenador")]
+            ["disenador", "nodos"] if get => {
+                json_response(StatusCode::OK, designer::nodes(&self.registry))
+            }
+            #[cfg(feature = "disenador")]
+            ["disenador", rest @ ..] if get => designer::file(&rest.join("/")).await,
             [""] if get => self.index().await,
             ["comms"] if get => self.comms(req),
             ["flows"] if get => self.get_flows(&req).await,
@@ -531,7 +557,7 @@ impl Inner {
     fn guard(&self, req: &Request<Incoming>, get: bool, parts: &[&str]) -> Option<HttpResponse> {
         const API: &[&str] = &[
             "", "comms", "flows", "settings", "theme", "nodes", "plugins", "icons", "resources",
-            "locales", "credentials", "context", "inject", "debug",
+            "locales", "credentials", "context", "inject", "debug", "disenador",
         ];
         const EDITOR: &[&str] = &["red", "vendor", "types", "favicon.ico"];
         let first = parts.first().copied().unwrap_or_default();
@@ -567,7 +593,7 @@ impl Inner {
             return text_response(
                 StatusCode::OK,
                 "text/plain; charset=utf-8",
-                "API de administración de ferrored. Para usar el editor de Node-RED, arranca con --editor <carpeta de Node-RED>.\n".into(),
+                "API de administración de ferrored. Para usar el editor de Node-RED, arranca con --editor <carpeta de Node-RED>; para usar el diseñador de ferrored, con --disenador.\n".into(),
             );
         };
         match editor.index() {
@@ -656,6 +682,7 @@ impl Inner {
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                     code: "unexpected_error",
                     message: format!("{e:#}"),
+                    node: None,
                 }),
             }
         } else {
@@ -701,7 +728,14 @@ impl Inner {
         match result {
             Ok(rev) if v2 => json_response(StatusCode::OK, json!({"rev": rev})),
             Ok(_) => empty_response(StatusCode::NO_CONTENT),
-            Err(e) => error_response(e.status, e.code, &e.message),
+            Err(e) => {
+                let mut body = json!({"code": e.code, "message": e.message});
+                if let Some(node) = e.node {
+                    // No está en la API de Node-RED; su editor no lo mira.
+                    body["node"] = Value::String(node);
+                }
+                json_response(e.status, body)
+            }
         }
     }
 

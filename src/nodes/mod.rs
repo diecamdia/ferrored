@@ -7,6 +7,8 @@ mod config;
 mod csv;
 mod debug;
 mod delay;
+#[cfg(feature = "disenador")]
+pub mod descriptions;
 #[cfg(all(feature = "exec", unix))]
 mod exec;
 mod file;

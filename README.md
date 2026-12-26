@@ -36,6 +36,7 @@ cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
+cargo run --features disenador -- --disenador mis-flujos.json   # el diseñador de ferrored en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
 cargo run -- --tcp-limite 8 examples/tcp.json   # los tcp in acumulan como mucho 8 MiB por conexión
@@ -1308,6 +1309,34 @@ fichero es ese mismo objeto, en JSON:
   `/flows` o en `/` no es alcanzable si comparte el puerto con el editor.
 - Los errores de los nodos llegan a la barra de depuración; los avisos del
   runtime, no (van a stderr).
+
+## El diseñador de ferrored
+
+Con la feature `disenador` (que incluye `http`), ferrored lleva dentro su
+propio diseñador de flujos: no hace falta Node-RED ni Node.js.
+
+```sh
+cargo run --features disenador -- --disenador mis-flujos.json
+```
+
+y abrir <http://localhost:1880>. Usa la misma API de administración que el
+[editor de Node-RED](#el-editor-de-node-red), así que valen las mismas opciones
+(`--admin`, `--admin-host`, `--admin-usuarios`, `--http`) y las mismas
+advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
+
+Todavía está en construcción: la página solo enseña qué nodos tienen ya
+descripción.
+
+La página (`disenador/`) son módulos de JavaScript sin compilación ni
+dependencias, incrustados en el binario. Al compilar sin `--release` se leen
+del código fuente en cada petición: basta con recargar la página para ver un
+cambio. Los nodos se describen con un JSON junto a su código
+(`src/nodes/json.json`, por ejemplo); el formato está en
+`src/nodes/descriptions.rs`.
+
+Añade dos cosas a la API: `GET /disenador/nodos`, con las descripciones de los
+nodos de ese binario, y el campo `node` (el id del nodo culpable) en la
+respuesta a un despliegue rechazado.
 
 ## Cómo está hecho
 

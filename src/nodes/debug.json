@@ -1,0 +1,29 @@
+{
+  "type": "debug",
+  "category": "comunes",
+  "inputs": 1,
+  "outputs": 0,
+  "help": "Muestra los mensajes en el panel de depuración y en la salida de ferrored.",
+  "defaults": {
+    "name": "",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto"
+  },
+  "fields": [
+    {
+      "name": "complete",
+      "label": "Qué mostrar",
+      "kind": "typed",
+      "typeName": "targetType",
+      "types": ["msg", {"type": "full", "label": "mensaje completo", "value": "true"}]
+    },
+    {"name": "tosidebar", "label": "Enviar al panel de depuración", "kind": "bool"},
+    {"name": "active", "label": "Activo", "kind": "bool"}
+  ]
+}

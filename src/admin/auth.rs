@@ -152,6 +152,8 @@ pub fn access(method: &Method, parts: &[&str]) -> Option<Access> {
         // El navegador los pide sin la cabecera `Authorization`.
         ["" | "theme"] | ["locales", _] if get => Public,
         ["red" | "vendor" | "types" | "favicon.ico" | "resources", ..] if get => Public,
+        ["disenador", "nodos"] if get => Needs("nodes.read"),
+        ["disenador", ..] if get => Public,
         ["icons", _, _] | ["icons", _, _, _] | ["debug", "view", ..] if get => Public,
         ["flows"] | ["flows", "state"] if get => Needs("flows.read"),
         ["flows"] if post => Needs("flows.write"),

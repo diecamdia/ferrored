@@ -113,6 +113,7 @@ async fn start_with(name: &str, flows: Value, editor: Option<&Path>, auth: Optio
     let admin = Admin::new(AdminOptions {
         flows_file: flows_file.clone(),
         editor: editor.map(Path::to_path_buf),
+        designer: false,
         registry,
         stores: ContextStores::default(),
         mount: Some(mount),
@@ -751,6 +752,7 @@ fn a_folder_without_node_red_is_an_error() {
     let error = Admin::new(AdminOptions {
         flows_file: dir.join("flows.json"),
         editor: Some(dir.clone()),
+        designer: false,
         registry: ferrored::Registry::with_builtins(),
         stores: ContextStores::default(),
         mount: None,

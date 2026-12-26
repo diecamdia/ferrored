@@ -1,0 +1,23 @@
+{
+  "type": "json",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Convierte texto JSON en objeto y al revés.",
+  "defaults": {"name": "", "property": "payload", "action": "", "pretty": false},
+  "fields": [
+    {
+      "name": "action",
+      "label": "Acción",
+      "kind": "select",
+      "options": [["", "Convertir de uno a otro"], ["str", "Siempre a texto"], ["obj", "Siempre a objeto"]]
+    },
+    {"name": "property", "label": "Propiedad", "kind": "text", "prefix": "msg."},
+    {
+      "name": "pretty",
+      "label": "Texto con sangría",
+      "kind": "bool",
+      "when": {"action": ["", "str"]}
+    }
+  ]
+}
