@@ -347,6 +347,27 @@ impl Registry {
     {
         self.factories.insert(kind.to_string(), Box::new(factory));
     }
+
+    /// Los tipos de nodo registrados, en orden alfabético.
+    pub fn kinds(&self) -> Vec<&str> {
+        let mut kinds: Vec<&str> = self.factories.keys().map(String::as_str).collect();
+        kinds.sort_unstable();
+        kinds
+    }
+}
+
+/// Qué nodo ha impedido un despliegue. Acompaña al error que devuelve
+/// [`Runtime::start`]: `error.downcast_ref::<NodeFailure>()`.
+#[derive(Debug, Clone)]
+pub struct NodeFailure {
+    pub id: String,
+    label: String,
+}
+
+impl std::fmt::Display for NodeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "nodo «{}» (id {})", self.label, self.id)
+    }
 }
 
 /// Un flujo desplegado y en marcha.
@@ -393,7 +414,7 @@ impl Runtime {
             match registry.factories.get(&cfg.kind) {
                 Some(factory) => {
                     let node = factory(cfg)
-                        .with_context(|| format!("nodo «{}» (id {})", cfg.label(), cfg.id))?;
+                        .with_context(|| NodeFailure { id: cfg.id.clone(), label: cfg.label() })?;
                     built.push((cfg, node));
                 }
                 None => *unknown.entry(&cfg.kind).or_default() += 1,

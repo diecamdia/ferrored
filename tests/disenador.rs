@@ -1,0 +1,294 @@
+//! El diseñador propio: que la página se sirve como debe y que cada nodo
+//! acepta todo lo que su descripción (`src/nodes/*.json`) deja elegir.
+#![cfg(feature = "disenador")]
+
+use std::net::SocketAddr;
+
+use ferrored::admin::{Admin, AdminAuth, AdminOptions};
+use ferrored::context::ContextStores;
+use ferrored::nodes::descriptions;
+use ferrored::{Flow, Registry, Runtime};
+use serde_json::{Map, Value, json};
+use tokio::net::TcpListener;
+
+/// Un valor válido de cada tipo de los campos `typed`.
+fn sample(kind: &str) -> &'static str {
+    match kind {
+        "num" => "1",
+        "bool" => "true",
+        "json" => "{}",
+        "bin" => "[1]",
+        "date" => "",
+        _ => "payload",
+    }
+}
+
+/// Lo que hace el formulario al cambiar una opción: un valor con tipo que queda
+/// a la vista pasa a tener uno de los tipos que se ofrecen.
+fn normalize(values: &mut Map<String, Value>, fields: &[Value]) {
+    for field in fields.iter().filter(|f| f["kind"] == "typed") {
+        let mut conditions = field["when"].as_object().into_iter().flatten();
+        let visible = conditions.all(|(key, allowed)| {
+            let value = values.get(key).unwrap_or(&Value::Null);
+            allowed.as_array().unwrap().contains(value)
+        });
+        let type_name = field["typeName"].as_str().unwrap();
+        let types = field["types"].as_array().unwrap();
+        let current = values.get(type_name).unwrap_or(&Value::Null);
+        if visible && !types.iter().any(|t| t == current || &t["type"] == current) {
+            let first = types[0].as_str().unwrap();
+            values.insert(type_name.into(), json!(first));
+            values.insert(field["name"].as_str().unwrap().into(), json!(sample(first)));
+        }
+    }
+}
+
+/// Todas las configuraciones que salen de cambiar un solo control de `fields`
+/// partiendo de `base`, con las condiciones (`when`) que lo hacen visible.
+fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Value>> {
+    let mut out = Vec::new();
+    for field in fields {
+        let mut starts = vec![base.clone()];
+        for (key, values) in field["when"].as_object().into_iter().flatten() {
+            starts = starts
+                .iter()
+                .flat_map(|start| {
+                    values.as_array().unwrap().iter().map(|value| {
+                        let mut start = start.clone();
+                        start.insert(key.clone(), value.clone());
+                        start
+                    })
+                })
+                .collect();
+        }
+        let name = field["name"].as_str().unwrap();
+        for mut start in starts {
+            normalize(&mut start, fields);
+            let mut push = |changes: &[(&str, Value)]| {
+                let mut node = start.clone();
+                for (key, value) in changes {
+                    node.insert(key.to_string(), value.clone());
+                }
+                normalize(&mut node, fields);
+                out.push(node);
+            };
+            match field["kind"].as_str().unwrap() {
+                "text" => push(&[(name, json!("payload"))]),
+                "code" => push(&[(name, json!(""))]),
+                "number" => push(&[(name, json!(1))]),
+                "bool" => {
+                    push(&[(name, json!(true))]);
+                    push(&[(name, json!(false))]);
+                }
+                "select" => {
+                    for option in field["options"].as_array().unwrap() {
+                        push(&[(name, option[0].clone())]);
+                    }
+                }
+                "typed" => {
+                    let type_name = field["typeName"].as_str().unwrap();
+                    for kind in field["types"].as_array().unwrap() {
+                        let (kind, value) = match kind.as_str() {
+                            Some(kind) => (kind, json!(sample(kind))),
+                            None => (
+                                kind["type"].as_str().unwrap(),
+                                kind.get("value").cloned().unwrap_or(json!("a+")),
+                            ),
+                        };
+                        push(&[(name, value), (type_name, json!(kind))]);
+                    }
+                }
+                "list" => {
+                    let item = field["item"].as_object().unwrap();
+                    let fields = field["fields"].as_array().unwrap();
+                    push(&[(name, json!([]))]);
+                    for item in variants(item, fields) {
+                        push(&[(name, json!([item]))]);
+                    }
+                }
+                "nodes" => {
+                    for scope in [json!(null), json!("group"), json!(["otro"])] {
+                        push(&[(name, scope)]);
+                    }
+                }
+                "props" => {
+                    for kind in field["types"].as_array().unwrap() {
+                        let kind = kind.as_str().unwrap();
+                        push(&[
+                            ("payload", json!(sample(kind))),
+                            ("payloadType", json!(kind)),
+                        ]);
+                        push(&[(name, json!([{"p": "a.b", "v": sample(kind), "vt": kind}]))]);
+                    }
+                }
+                "schedule" => {
+                    push(&[(name, json!("3600"))]);
+                    push(&[(field["cron"].as_str().unwrap(), json!("0 8 * * 1-5"))]);
+                }
+                other => panic!("clase de campo desconocida: {other}"),
+            }
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn nodes_accept_everything_their_description_offers() {
+    let registry = Registry::with_builtins();
+    let kinds = registry.kinds();
+    for description in descriptions::all() {
+        let kind = description["type"].as_str().unwrap();
+        assert!(kinds.contains(&kind), "{kind} no está registrado");
+        let defaults = description["defaults"].as_object().unwrap();
+        let fields = description["fields"].as_array().unwrap();
+        for field in fields {
+            for key in ["name", "typeName", "cron"] {
+                if let Some(name) = field[key].as_str() {
+                    assert!(defaults.contains_key(name), "{kind}: falta «{name}»");
+                }
+            }
+        }
+        let mut configs = variants(defaults, fields);
+        configs.push(defaults.clone());
+        for mut config in configs {
+            config.insert("id".into(), json!("n1"));
+            config.insert("type".into(), json!(kind));
+            config.insert("z".into(), json!("t1"));
+            config.insert("wires".into(), json!([]));
+            let flow = json!([{"id": "t1", "type": "tab"}, config]).to_string();
+            let flow = Flow::from_json(&flow).unwrap();
+            match Runtime::start(&flow, &registry) {
+                Ok(runtime) => runtime.shutdown().await,
+                Err(e) => panic!("{e:#}\n{config:?}"),
+            }
+        }
+    }
+}
+
+struct Server {
+    addr: SocketAddr,
+    client: reqwest::Client,
+}
+
+impl Server {
+    async fn get(&self, path: &str) -> reqwest::Response {
+        let url = format!("http://{}{path}", self.addr);
+        self.client.get(url).send().await.unwrap()
+    }
+}
+
+async fn start(designer: bool, auth: Option<AdminAuth>) -> Server {
+    let flows_file = std::env::temp_dir().join(format!(
+        "ferrored-disenador-{}-{}.json",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let admin = Admin::new(AdminOptions {
+        flows_file,
+        editor: None,
+        designer,
+        registry: Registry::with_builtins(),
+        stores: ContextStores::default(),
+        mount: None,
+        allowed_hosts: Vec::new(),
+        auth,
+    })
+    .unwrap();
+    admin.start().await.unwrap();
+    tokio::spawn(async move { admin.serve(listener).await });
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    Server { addr, client }
+}
+
+#[tokio::test]
+async fn serves_the_page_with_a_strict_policy() {
+    let server = start(true, None).await;
+    let root = server.get("/").await;
+    assert_eq!(root.status(), 302);
+    assert_eq!(root.headers()["location"], "/disenador/");
+
+    let page = server.get("/disenador/").await;
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("script-src 'self'"), "{policy}");
+    assert!(!policy.contains("unsafe"), "{policy}");
+
+    let script = server.get("/disenador/js/main.js").await;
+    assert_eq!(script.status(), 200);
+    let kind = script.headers()["content-type"].to_str().unwrap();
+    assert!(kind.starts_with("application/javascript"), "{kind}");
+
+    for missing in [
+        "/disenador/nada.js",
+        "/disenador/../Cargo.toml",
+        "/disenador/%2e%2e/Cargo.toml",
+    ] {
+        assert_eq!(server.get(missing).await.status(), 404, "{missing}");
+    }
+}
+
+#[tokio::test]
+async fn lists_the_nodes_of_this_binary() {
+    let server = start(true, None).await;
+    let text = server.get("/disenador/nodos").await.text().await.unwrap();
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["nodes"][0]["type"], "inject");
+    let types = body["types"].as_array().unwrap();
+    assert!(types.contains(&json!("mqtt in")), "{types:?}");
+}
+
+#[tokio::test]
+async fn without_the_option_there_is_no_designer() {
+    let server = start(false, None).await;
+    assert_eq!(server.get("/").await.status(), 200);
+    assert_eq!(server.get("/disenador/").await.status(), 404);
+    assert_eq!(server.get("/disenador/nodos").await.status(), 404);
+}
+
+#[tokio::test]
+async fn with_users_the_page_is_public_but_not_the_nodes() {
+    let users = json!({"type": "credentials", "users": []});
+    let auth = AdminAuth::from_json(&users.to_string());
+    // Sin usuarios no se admite el fichero: hace falta uno, con cualquier hash.
+    assert!(auth.is_err());
+    let hash = bcrypt::hash("secreta", 4).unwrap();
+    let users = json!({
+        "type": "credentials",
+        "users": [{"username": "ana", "password": hash, "permissions": "*"}],
+    });
+    let auth = AdminAuth::from_json(&users.to_string()).unwrap();
+    let server = start(true, Some(auth)).await;
+    assert_eq!(server.get("/disenador/").await.status(), 200);
+    assert_eq!(server.get("/disenador/js/main.js").await.status(), 200);
+    assert_eq!(server.get("/disenador/nodos").await.status(), 401);
+}
+
+#[tokio::test]
+async fn a_rejected_deploy_names_the_node() {
+    let server = start(true, None).await;
+    let flows = json!([
+        {"id": "t1", "type": "tab"},
+        {"id": "bueno", "type": "debug", "z": "t1", "wires": []},
+        {"id": "malo", "type": "debug", "z": "t1", "targetType": "jsonata", "wires": []},
+    ]);
+    let response = server
+        .client
+        .post(format!("http://{}/flows", server.addr))
+        .body(flows.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let body: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(body["node"], "malo");
+    assert!(
+        body["message"].as_str().unwrap().contains("JSONata"),
+        "{body}"
+    );
+}

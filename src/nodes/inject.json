@@ -1,0 +1,36 @@
+{
+  "type": "inject",
+  "category": "comunes",
+  "inputs": 0,
+  "outputs": 1,
+  "help": "Envía un mensaje al pulsar su botón, al arrancar, cada cierto tiempo o con una expresión cron.",
+  "defaults": {
+    "name": "",
+    "props": [{"p": "payload"}, {"p": "topic", "vt": "str"}],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "date"
+  },
+  "fields": [
+    {
+      "name": "props",
+      "label": "Propiedades del mensaje",
+      "kind": "props",
+      "types": ["str", "num", "bool", "json", "bin", "date", "msg", "flow", "global", "env"]
+    },
+    {"name": "repeat", "label": "Repetir", "kind": "schedule", "cron": "crontab"},
+    {"name": "once", "label": "Enviar también al arrancar", "kind": "bool"},
+    {
+      "name": "onceDelay",
+      "label": "Segundos de espera al arrancar",
+      "kind": "number",
+      "min": 0,
+      "step": 0.1,
+      "when": {"once": [true]}
+    }
+  ]
+}

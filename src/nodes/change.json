@@ -1,0 +1,85 @@
+{
+  "type": "change",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Fija, cambia, borra o mueve propiedades del mensaje, o del contexto flow y global.",
+  "defaults": {
+    "name": "",
+    "rules": [{"t": "set", "p": "payload", "pt": "msg", "to": "", "tot": "str"}],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false
+  },
+  "fields": [
+    {
+      "name": "rules",
+      "label": "Reglas",
+      "kind": "list",
+      "item": {"t": "set", "p": "payload", "pt": "msg", "to": "", "tot": "str"},
+      "fields": [
+        {
+          "name": "t",
+          "label": "Acción",
+          "kind": "select",
+          "options": [
+            ["set", "Fijar"],
+            ["change", "Buscar y reemplazar"],
+            ["delete", "Borrar"],
+            ["move", "Mover"]
+          ]
+        },
+        {
+          "name": "p",
+          "label": "Propiedad",
+          "kind": "typed",
+          "typeName": "pt",
+          "types": ["msg", "flow", "global"]
+        },
+        {
+          "name": "to",
+          "label": "Valor",
+          "kind": "typed",
+          "typeName": "tot",
+          "types": ["str", "num", "bool", "json", "bin", "date", "msg", "flow", "global", "env"],
+          "when": {"t": ["set"]}
+        },
+        {
+          "name": "from",
+          "label": "Buscar",
+          "kind": "typed",
+          "typeName": "fromt",
+          "types": [
+            "str",
+            "num",
+            "bool",
+            {"type": "re", "label": "expresión regular"},
+            "msg",
+            "flow",
+            "global",
+            "env"
+          ],
+          "when": {"t": ["change"]}
+        },
+        {
+          "name": "to",
+          "label": "Reemplazar por",
+          "kind": "typed",
+          "typeName": "tot",
+          "types": ["str", "num", "bool", "json", "bin", "msg", "flow", "global", "env"],
+          "when": {"t": ["change"]}
+        },
+        {
+          "name": "to",
+          "label": "A",
+          "kind": "typed",
+          "typeName": "tot",
+          "types": ["msg", "flow", "global"],
+          "when": {"t": ["move"]}
+        }
+      ]
+    }
+  ]
+}

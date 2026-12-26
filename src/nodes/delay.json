@@ -1,0 +1,50 @@
+{
+  "type": "delay",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Retiene cada mensaje un tiempo fijo o los milisegundos que diga msg.delay.",
+  "defaults": {
+    "name": "",
+    "pauseType": "delay",
+    "timeout": "5",
+    "timeoutUnits": "seconds",
+    "rate": "1",
+    "nbRateUnits": "1",
+    "rateUnits": "second",
+    "randomFirst": "1",
+    "randomLast": "5",
+    "randomUnits": "seconds",
+    "drop": false,
+    "allowrate": false,
+    "outputs": 1
+  },
+  "fields": [
+    {
+      "name": "pauseType",
+      "label": "Espera",
+      "kind": "select",
+      "options": [["delay", "Fija"], ["delayv", "La que diga msg.delay"]]
+    },
+    {
+      "name": "timeout",
+      "label": "Tiempo",
+      "kind": "number",
+      "min": 0,
+      "text": true,
+      "help": "Con msg.delay, se usa si el mensaje no la trae."
+    },
+    {
+      "name": "timeoutUnits",
+      "label": "Unidad",
+      "kind": "select",
+      "options": [
+        ["milliseconds", "milisegundos"],
+        ["seconds", "segundos"],
+        ["minutes", "minutos"],
+        ["hours", "horas"],
+        ["days", "días"]
+      ]
+    }
+  ]
+}

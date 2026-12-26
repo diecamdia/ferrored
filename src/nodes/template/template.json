@@ -1,0 +1,38 @@
+{
+  "type": "template",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Rellena una plantilla Mustache con el mensaje. Sin plantilla, usa la de msg.template.",
+  "defaults": {
+    "name": "",
+    "field": "payload",
+    "fieldType": "msg",
+    "format": "handlebars",
+    "syntax": "mustache",
+    "template": "El valor es {{payload}}",
+    "output": "str"
+  },
+  "fields": [
+    {"name": "template", "label": "Plantilla", "kind": "code", "rows": 10},
+    {
+      "name": "syntax",
+      "label": "Formato",
+      "kind": "select",
+      "options": [["mustache", "Plantilla Mustache"], ["plain", "Texto tal cual"]]
+    },
+    {
+      "name": "field",
+      "label": "Guardar en",
+      "kind": "typed",
+      "typeName": "fieldType",
+      "types": ["msg", "flow", "global"]
+    },
+    {
+      "name": "output",
+      "label": "Como",
+      "kind": "select",
+      "options": [["str", "Texto"], ["json", "JSON"]]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "type": "catch",
+  "category": "comunes",
+  "inputs": 0,
+  "outputs": 1,
+  "help": "Recibe los errores de otros nodos de la pestaña: el mensaje original, con el fallo en msg.error.",
+  "defaults": {"name": "", "scope": null, "uncaught": false},
+  "fields": [
+    {"name": "scope", "label": "Errores de", "kind": "nodes"},
+    {
+      "name": "uncaught",
+      "label": "Solo los que no recoja otro catch",
+      "kind": "bool",
+      "when": {"scope": [null]}
+    }
+  ]
+}

@@ -14,7 +14,7 @@ use tracing::info;
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
                 [--admin-usuarios <usuarios.json>]
-                [--editor <carpeta>] [--hilos <n>] [--tcp-limite <MiB>]
+                [--editor <carpeta> | --disenador] [--hilos <n>] [--tcp-limite <MiB>]
                 [--memoria-function <MiB>] <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
@@ -39,6 +39,9 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
   --editor <carpeta>    sirve también el editor de Node-RED desde una carpeta
                         donde se haya hecho «npm install node-red» (sin --admin,
                         en 127.0.0.1:1880)
+  --disenador           abre el diseñador de flujos de ferrored, sin Node-RED
+                        (sin --admin, en 127.0.0.1:1880); necesita la feature
+                        «disenador»
   --hilos <n>           hilos de trabajo de tokio; con 1 todo corre en un solo
                         hilo (planificador current_thread); por defecto, uno
                         por núcleo
@@ -60,6 +63,7 @@ struct Args {
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
     admin_users: Option<String>,
     editor: Option<String>,
+    designer: bool,
     /// `None`: lo que elija tokio (un hilo por núcleo).
     threads: Option<usize>,
     function: FunctionSettings,
@@ -113,6 +117,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut admin_hosts = Vec::new();
     let mut admin_users = None;
     let mut editor = None;
+    let mut designer = false;
     let mut threads = None;
     let mut function = FunctionSettings::default();
     let mut tcp = TcpSettings::default();
@@ -140,6 +145,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--editor" => {
                 editor = Some(args.next().context("falta la carpeta tras --editor")?);
             }
+            "--disenador" => designer = true,
             "--hilos" => {
                 threads = Some(parse_threads(&args.next().context("falta el número tras --hilos")?)?);
             }
@@ -154,13 +160,16 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             _ => flows = Some(arg),
         }
     }
+    if editor.is_some() && designer {
+        bail!("--editor y --disenador no se pueden usar a la vez");
+    }
     // El editor sin más: en local, en el puerto de Node-RED.
-    if editor.is_some() && admin_listen.is_none() {
+    if (editor.is_some() || designer) && admin_listen.is_none() {
         admin_listen = Some(SocketAddr::from(([127, 0, 0, 1], 1880)));
     }
     // Que nadie crea que ha puesto contraseña a algo que no está abierto.
     if admin_users.is_some() && admin_listen.is_none() {
-        bail!("--admin-usuarios necesita --admin o --editor");
+        bail!("--admin-usuarios necesita --admin, --editor o --disenador");
     }
     Ok(Args {
         flows: flows.context("falta el fichero de flujos")?,
@@ -170,6 +179,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
         admin_hosts,
         admin_users,
         editor,
+        designer,
         threads,
         function,
         tcp,
@@ -278,6 +288,7 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
     let admin = Admin::new(AdminOptions {
         flows_file,
         editor: args.editor.as_ref().map(std::path::PathBuf::from),
+        designer: args.designer,
         registry,
         stores,
         mount,
@@ -290,6 +301,8 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
     tokio::spawn(async move { server.serve(listener).await });
     if args.editor.is_some() {
         info!("editor de Node-RED en http://{addr}/; Ctrl-C para salir");
+    } else if args.designer {
+        info!("diseñador en http://{addr}/; Ctrl-C para salir");
     } else {
         info!("API de administración en http://{addr}/; Ctrl-C para salir");
     }
@@ -302,6 +315,9 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
 
 #[cfg(not(feature = "http"))]
 async fn run_admin(args: &Args, listen: SocketAddr, _stores: ContextStores) -> Result<()> {
+    if args.designer {
+        bail!("--disenador necesita ferrored compilado con la feature «disenador»");
+    }
     let option = if args.editor.is_some() { "--editor" } else { "--admin" };
     bail!("{option} ({listen}): la API de administración necesita ferrored compilado con la feature «http»")
 }
@@ -373,6 +389,17 @@ mod tests {
             let err = parse(bad).err().unwrap();
             assert!(format!("{err:#}").contains("--admin-usuarios"), "{err:#}");
         }
+    }
+
+    #[test]
+    fn disenador_escucha_en_local_y_no_va_con_editor() {
+        let args = parse(&["--disenador", "f.json"]).unwrap();
+        assert!(args.designer);
+        assert_eq!(args.admin_listen, Some("127.0.0.1:1880".parse().unwrap()));
+        let args = parse(&["--disenador", "--admin", "127.0.0.1:8080", "f.json"]).unwrap();
+        assert_eq!(args.admin_listen, Some("127.0.0.1:8080".parse().unwrap()));
+        let err = parse(&["--disenador", "--editor", "nr", "f.json"]).err().unwrap();
+        assert!(format!("{err:#}").contains("--disenador"), "{err:#}");
     }
 
     #[test]
