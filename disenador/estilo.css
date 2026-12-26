@@ -1,2 +1,113 @@
-:root { color-scheme: light dark; }
-body { margin: 2rem; font: 15px/1.5 system-ui, sans-serif; }
+:root {
+  color-scheme: light dark;
+  --fondo: light-dark(#ffffff, #1b1c1e);
+  --panel: light-dark(#f6f6f4, #232427);
+  --lienzo: light-dark(#ffffff, #18191b);
+  --linea: light-dark(#d8d8d3, #3a3c40);
+  --cuadricula: light-dark(#eeeeea, #232427);
+  --texto: light-dark(#1d1e20, #ececea);
+  --suave: light-dark(#5d5f63, #a3a5a9);
+  --acento: light-dark(#1f64c8, #7fb0ff);
+  --peligro: light-dark(#b3261e, #ff8a80);
+  --cable: light-dark(#8b8d91, #7c7e83);
+  --comunes: light-dark(#fbe3d6, #4d3226);
+  --comunes-borde: light-dark(#d9804f, #c8754a);
+  --proceso: light-dark(#d9efe3, #21402f);
+  --proceso-borde: light-dark(#4b9d72, #4b9d72);
+  --otros: light-dark(#e4e4f3, #33344a);
+  --otros-borde: light-dark(#8182b8, #8182b8);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; height: 100dvh; overflow: hidden; background: var(--fondo); color: var(--texto);
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  display: grid; grid-template: auto minmax(0, 1fr) auto / 148px minmax(0, 1fr) auto;
+  grid-template-areas: "barra barra barra" "paleta lienzo formulario" "depuracion depuracion depuracion";
+}
+h1, h2, p { margin: 0; }
+h2 { font-size: 13px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, input, select, textarea { border: 1px solid var(--linea); border-radius: 5px; background: var(--fondo); }
+button { padding: 4px 10px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--suave); }
+button:disabled { opacity: .45; cursor: default; }
+input[type="text"], input[type="search"], input[type="number"], input[type="password"], select { width: 100%; min-width: 0; height: 28px; padding: 2px 7px; }
+:invalid { border-color: var(--peligro); }
+:focus-visible { outline: 2px solid var(--acento); outline-offset: 1px; }
+.icono { padding: 2px 7px; background: none; border-color: transparent; }
+
+#barra { grid-area: barra; display: flex; align-items: center; gap: 8px; padding: 7px 12px 0; border-bottom: 1px solid var(--linea); background: var(--panel); }
+#barra > * { flex: none; margin-bottom: 7px; }
+#barra h1 { font-size: 15px; margin-right: 12px; }
+#barra #pestanas { flex: 1 1 0; min-width: 0; margin-bottom: 0; align-self: end; display: flex; gap: 2px; overflow-x: auto; }
+#pestanas button { flex: none; border-color: transparent; border-radius: 5px 5px 0 0; background: none; padding: 6px 12px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pestanas button[aria-selected="true"] { background: var(--lienzo); border-color: var(--linea) var(--linea) transparent; font-weight: 600; }
+#pestanas .apagada { text-decoration: line-through; color: var(--suave); }
+#cambios { color: var(--suave); }
+#conexion { color: var(--peligro); }
+#desplegar { background: var(--texto); color: var(--fondo); border-color: var(--texto); font-weight: 600; }
+
+#paleta { grid-area: paleta; overflow-y: auto; padding: 10px; border-right: 1px solid var(--linea); background: var(--panel); }
+#paleta h2 { margin: 12px 0 6px; font-size: 12px; color: var(--suave); }
+.ficha { display: block; width: 100%; margin: 0 0 5px; padding: 4px 9px; text-align: left; border: 1px solid var(--otros-borde); border-radius: 5px; background: var(--otros); touch-action: none; user-select: none; }
+.ficha.comunes { background: var(--comunes); border-color: var(--comunes-borde); }
+.ficha.proceso { background: var(--proceso); border-color: var(--proceso-borde); }
+.fantasma { position: fixed; width: 100px; z-index: 10; pointer-events: none; translate: -50% -50%; opacity: .85; }
+.nada { color: var(--suave); }
+
+main { grid-area: lienzo; position: relative; min-width: 0; }
+#lienzo { display: block; width: 100%; height: 100%; background: var(--lienzo); touch-action: none; user-select: none; }
+#lienzo:focus-visible { outline-width: 1px; outline-offset: -1px; }
+#zoom { position: absolute; right: 10px; bottom: 10px; display: flex; border: 1px solid var(--linea); border-radius: 5px; background: var(--fondo); }
+.linea { fill: none; stroke: var(--cuadricula); }
+.nodo { cursor: pointer; }
+.nodo .cuerpo { fill: var(--otros); stroke: var(--otros-borde); }
+.nodo.comunes .cuerpo { fill: var(--comunes); stroke: var(--comunes-borde); }
+.nodo.proceso .cuerpo { fill: var(--proceso); stroke: var(--proceso-borde); }
+.nodo.comentario .cuerpo { fill: var(--panel); stroke: var(--linea); }
+.nodo.desconocido .cuerpo { stroke-dasharray: 5 4; }
+.nodo.apagado { opacity: .5; }
+.nodo.elegido .cuerpo { stroke: var(--acento); stroke-width: 2.5; }
+.nodo.fallo .cuerpo { stroke: var(--peligro); stroke-width: 3; }
+.nodo text, .grupo text { fill: var(--texto); font-size: 13px; }
+.nodo .etiqueta { text-anchor: middle; }
+.puerto { fill: var(--fondo); stroke: var(--cable); cursor: crosshair; }
+.puerto:hover { fill: var(--acento); stroke: var(--acento); }
+.union .puerto { opacity: 0; }
+.union .puerto:hover { opacity: 1; }
+.cable { fill: none; stroke: var(--cable); stroke-width: 2; pointer-events: none; }
+.zona { fill: none; stroke: transparent; stroke-width: 14; }
+[data-wire]:hover .cable, [data-wire].elegido .cable, [data-wire].destino .cable { stroke: var(--acento); }
+[data-wire].elegido .cable, [data-wire].destino .cable { stroke-width: 3; }
+.pendiente { stroke-dasharray: 6 4; }
+.pendiente.vale { stroke: var(--acento); stroke-dasharray: none; }
+.seleccion { fill: var(--acento); fill-opacity: .1; stroke: var(--acento); pointer-events: none; }
+.grupo rect { fill: var(--suave); fill-opacity: .06; stroke: var(--linea); }
+.grupo { pointer-events: none; }
+
+.campo { margin: 12px 0; }
+.campo > label { display: block; margin-bottom: 4px; color: var(--suave); }
+.problema { color: var(--peligro); }
+.botones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
+#aviso { position: fixed; left: 50%; bottom: 24px; translate: -50% 0; max-width: min(640px, 92vw); display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--linea); border-left: 4px solid var(--acento); border-radius: 6px; background: var(--fondo); box-shadow: 0 6px 24px #0003; z-index: 20; }
+#aviso.error { border-left-color: var(--peligro); }
+#aviso span { overflow-wrap: anywhere; }
+#aviso button { flex: none; }
+dialog { border: 1px solid var(--linea); border-radius: 8px; padding: 18px; max-width: 420px; background: var(--fondo); color: var(--texto); }
+dialog::backdrop { background: #0005; }
+dialog h2 { font-size: 15px; margin-bottom: 8px; }
+.rapido { position: fixed; margin: 0; width: 200px; padding: 8px; }
+.rapido::backdrop { background: none; }
+.rapido ul { max-height: 250px; margin: 8px 0 0; padding: 0; overflow-y: auto; list-style: none; }
+.rapido li { cursor: pointer; }
+.rapido li[aria-selected="true"] { outline: 2px solid var(--acento); outline-offset: -2px; }
+
+@media (max-width: 760px) {
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto; grid-template-areas: "barra" "lienzo" "formulario" "depuracion"; }
+  #paleta { display: none; }
+  #barra { flex-wrap: wrap; }
+  #barra #pestanas { order: 1; flex-basis: 100%; }
+  #barra #cambios { margin-left: auto; }
+}
