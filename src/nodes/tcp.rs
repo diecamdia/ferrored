@@ -43,9 +43,12 @@ const READ_BUFFER: usize = 64 * 1024;
 /// runtime.
 #[derive(Debug, Clone)]
 pub struct TcpSettings {
-    /// Bytes que un `tcp in` acumula como mucho por conexión a la espera del
-    /// separador (modo `stream`) o del cierre (modo `single`). Si un mensaje
-    /// lo supera, se descarta y se cierra la conexión. Node-RED no tiene tope.
+    /// Bytes que se acumulan como mucho por conexión: en un `tcp in`, a la
+    /// espera del separador (modo `stream`) o del cierre (modo `single`); en
+    /// un `tcp request`, hasta completar la respuesta o, con la conexión
+    /// permanente, a la espera del separador. Ni el separador ni el carácter
+    /// de fin cuentan. Si un mensaje o una respuesta lo supera, se descarta y
+    /// se cierra la conexión. En Node-RED no hay nada equivalente.
     pub max_pending: usize,
 }
 
@@ -58,9 +61,10 @@ impl Default for TcpSettings {
 /// Registra `tcp in`, `tcp out` y `tcp request` con estos ajustes. Si ya
 /// estaban registrados, los sustituye.
 pub fn register(registry: &mut Registry, settings: TcpSettings) {
+    let max_pending = settings.max_pending;
     registry.register("tcp in", move |cfg| build_in(cfg, &settings));
     registry.register("tcp out", build_out);
-    registry.register("tcp request", build_request);
+    registry.register("tcp request", move |cfg| build_request(cfg, max_pending));
 }
 
 // ---------------------------------------------------------------------------
@@ -192,30 +196,36 @@ fn session_id() -> String {
 
 /// Separa la conexión: la escritura pasa a una tarea propia que obedece las
 /// órdenes del canal; la lectura se devuelve junto con un token que se
-/// cancela cuando alguien pide cerrar.
+/// cancela cuando alguien pide cerrar. Cancelarlo desde fuera corta la
+/// escritura en el acto, aunque el otro extremo no esté leyendo.
 fn split(stream: Conn, ctx: &NodeContext) -> (ConnReader, Writer, CancellationToken) {
     let (rd, mut wr) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let closed = CancellationToken::new();
     let token = closed.clone();
     ctx.spawn(async move {
-        while let Some(cmd) = rx.recv().await {
-            match cmd {
-                Cmd::Write(data) => {
-                    if wr.write_all(&data).await.is_err() {
+        let write = async {
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    Cmd::Write(data) => {
+                        if wr.write_all(&data).await.is_err() {
+                            break;
+                        }
+                    }
+                    Cmd::Close(data) => {
+                        if let Some(data) = data {
+                            let _ = wr.write_all(&data).await;
+                        }
                         break;
                     }
                 }
-                Cmd::Close(data) => {
-                    if let Some(data) = data {
-                        let _ = wr.write_all(&data).await;
-                    }
-                    break;
-                }
             }
+            let _ = wr.shutdown().await;
+        };
+        tokio::select! {
+            _ = token.cancelled() => {}
+            _ = write => token.cancel(),
         }
-        let _ = wr.shutdown().await;
-        token.cancel();
     });
     (rd, tx, closed)
 }
@@ -342,18 +352,22 @@ impl Framer {
             out.push(self.datatype.convert(data));
             return Ok(());
         }
-        self.pending.extend_from_slice(data);
         let sep = self.newline.len();
         let mut start = 0;
-        while let Some(pos) = find(&self.pending[start..], &self.newline) {
-            if pos > self.max_pending {
+        // En lo pendiente no hay ningún separador entero: basta con buscar
+        // desde donde podría empezar uno a medias.
+        let mut search = self.pending.len().saturating_sub(sep - 1);
+        self.pending.extend_from_slice(data);
+        while let Some(pos) = find(&self.pending[search..], &self.newline) {
+            let end = search + pos;
+            if end - start > self.max_pending {
                 return self.overflow();
             }
-            let end = start + pos;
             let line =
                 if self.reattach { &self.pending[start..end + sep] } else { &self.pending[start..end] };
             out.push(self.datatype.convert(line));
             start = end + sep;
+            search = start;
         }
         self.pending.drain(..start);
         // Lo último puede ser un separador a medias, que no cuenta.
@@ -850,9 +864,9 @@ enum Until {
 #[derive(Clone)]
 struct RequestSettings {
     until: Until,
-    string: bool,
-    newline: String,
-    reattach: bool,
+    /// Cómo se entrega lo que llega: el tipo de datos, el tope y, con la
+    /// conexión permanente, el separador.
+    framer: Framer,
 }
 
 struct TcpRequest {
@@ -900,7 +914,7 @@ fn split_number(splitc: &Value) -> Result<f64> {
     }
 }
 
-fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
+fn build_request(cfg: &NodeConfig, max_pending: usize) -> Result<Box<dyn Node>> {
     let c: TcpRequestConfig = cfg.parse()?;
     let until = match c.out.as_str() {
         "" | "time" => Until::Time(split_number(&c.splitc)?.max(0.0) as u64),
@@ -910,9 +924,9 @@ fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         "sit" => Until::Stay,
         other => bail!("modo de respuesta desconocido «{other}»"),
     };
-    let string = match c.ret.as_str() {
-        "" | "buffer" => false,
-        "string" => true,
+    let datatype = match c.ret.as_str() {
+        "" | "buffer" => DataType::Buffer,
+        "string" => DataType::Utf8,
         other => bail!("tipo de respuesta desconocido «{other}»"),
     };
     Ok(Box::new(TcpRequest {
@@ -921,9 +935,14 @@ fn build_request(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         dialer: Dialer::new(cfg, &c.tls)?,
         settings: Arc::new(RequestSettings {
             until,
-            string,
-            newline: unescape(&c.newline),
-            reattach: truthy(&c.trim),
+            framer: Framer {
+                datatype,
+                stream: true,
+                newline: unescape(&c.newline).into_bytes(),
+                reattach: truthy(&c.trim),
+                max_pending,
+                pending: Vec::new(),
+            },
         }),
         workers: HashMap::new(),
     }))
@@ -994,15 +1013,17 @@ impl Node for TcpRequest {
 }
 
 /// La respuesta como mensaje: el de la petición con el nuevo payload.
-fn reply(request: &Msg, data: &[u8], settings: &RequestSettings) -> Msg {
+fn reply(request: &Msg, payload: Variant) -> Msg {
     let mut msg = request.clone();
-    let payload = if settings.string {
-        Variant::String(String::from_utf8_lossy(data).into_owned())
-    } else {
-        Variant::Bytes(Bytes::copy_from_slice(data))
-    };
     let _ = msg.set("payload", payload);
     msg
+}
+
+/// El error de una respuesta que se pasa del tope.
+fn too_long_error(host: &str, port: u16, max_pending: usize) -> String {
+    format!(
+        "conexión con {host}:{port} cerrada: la respuesta supera el tope de {max_pending} bytes; se descarta lo acumulado"
+    )
 }
 
 async fn write_payload(stream: &mut Conn, msg: &Msg) -> std::io::Result<()> {
@@ -1022,64 +1043,93 @@ async fn request_worker(
     mut rx: mpsc::UnboundedReceiver<Msg>,
     ctx: NodeContext,
 ) {
+    let max_pending = settings.framer.max_pending;
     while let Some(msg) = rx.recv().await {
         let result = async {
             let mut stream = dialer.connect(&host, port).await?;
             write_payload(&mut stream, &msg).await?;
-            read_response(&mut stream, settings.until).await
+            read_response(&mut stream, settings.until, max_pending).await
         }
         .await;
         match result {
-            Ok(Some(data)) => ctx.send(reply(&msg, &data, &settings)).await,
-            Ok(None) => {}
+            Ok(Response::Data(data)) => {
+                ctx.send(reply(&msg, settings.framer.datatype.convert(&data))).await;
+            }
+            Ok(Response::Nothing) => {}
+            Ok(Response::TooLong) => {
+                ctx.error(&too_long_error(&host, port, max_pending), Some(msg)).await;
+            }
             Err(e) => ctx.error(&format!("falló la conexión con {host}:{port}: {e}"), Some(msg)).await,
         }
     }
 }
 
-/// Lee la respuesta según el modo. `None` si no hay respuesta que entregar.
-async fn read_response(stream: &mut Conn, until: Until) -> std::io::Result<Option<Vec<u8>>> {
+/// Lo que resulta de leer una respuesta.
+#[derive(Debug, PartialEq)]
+enum Response {
+    Data(Vec<u8>),
+    /// No hay respuesta que entregar.
+    Nothing,
+    /// Pasa del tope: se descarta.
+    TooLong,
+}
+
+/// Lee la respuesta según el modo, acumulando como mucho `max_pending` bytes.
+/// Lo que llegue detrás de una respuesta completa no cuenta para el tope, ni
+/// tampoco el carácter de fin.
+async fn read_response(stream: &mut Conn, until: Until, max_pending: usize) -> std::io::Result<Response> {
     let mut data = Vec::new();
     let mut buf = vec![0; READ_BUFFER];
     match until {
         Until::Immediate | Until::Stay => {
             stream.shutdown().await?;
-            Ok(None)
+            Ok(Response::Nothing)
         }
         Until::Time(ms) => {
-            let n = stream.read(&mut buf).await?;
+            let mut n = stream.read(&mut buf).await?;
             if n == 0 {
-                return Ok(None);
+                return Ok(Response::Nothing);
             }
-            data.extend_from_slice(&buf[..n]);
             let deadline = Instant::now() + Duration::from_millis(ms);
-            while let Ok(read) = timeout_at(deadline, stream.read(&mut buf)).await {
-                match read? {
-                    0 => break,
-                    n => data.extend_from_slice(&buf[..n]),
+            while n > 0 {
+                if data.len() + n > max_pending {
+                    return Ok(Response::TooLong);
+                }
+                data.extend_from_slice(&buf[..n]);
+                match timeout_at(deadline, stream.read(&mut buf)).await {
+                    Ok(read) => n = read?,
+                    Err(_) => break,
                 }
             }
-            Ok(Some(data))
+            Ok(Response::Data(data))
         }
         Until::Count(count) => {
             while data.len() < count {
-                match stream.read(&mut buf).await? {
-                    0 => return Ok(None),
-                    n => data.extend_from_slice(&buf[..n]),
+                let n = match stream.read(&mut buf).await? {
+                    0 => return Ok(Response::Nothing),
+                    n => n.min(count - data.len()),
+                };
+                if data.len() + n > max_pending {
+                    return Ok(Response::TooLong);
                 }
+                data.extend_from_slice(&buf[..n]);
             }
-            data.truncate(count);
-            Ok(Some(data))
+            Ok(Response::Data(data))
         }
         Until::Char(end) => loop {
-            if let Some(pos) = data.iter().position(|&b| b == end) {
-                data.truncate(pos + 1);
-                return Ok(Some(data));
+            let n = match stream.read(&mut buf).await? {
+                0 => return Ok(Response::Nothing),
+                n => n,
+            };
+            let pos = buf[..n].iter().position(|&b| b == end);
+            if data.len() + pos.unwrap_or(n) > max_pending {
+                return Ok(Response::TooLong);
             }
-            match stream.read(&mut buf).await? {
-                0 => return Ok(None),
-                n => data.extend_from_slice(&buf[..n]),
+            if let Some(pos) = pos {
+                data.extend_from_slice(&buf[..=pos]);
+                return Ok(Response::Data(data));
             }
+            data.extend_from_slice(&buf[..n]);
         },
     }
 }
@@ -1095,15 +1145,22 @@ async fn stay_worker(
     ctx: NodeContext,
 ) {
     let last = Arc::new(Mutex::new(Msg::new()));
-    let mut writer: Option<Writer> = None;
+    let mut conn: Option<(Writer, CancellationToken)> = None;
     while let Some(msg) = rx.recv().await {
-        *last.lock().unwrap_or_else(|e| e.into_inner()) = msg.clone();
-        if writer.as_ref().is_none_or(|w| w.is_closed()) {
+        // Con el mismo cerrojo con el que `stay_reader` corta la conexión: o
+        // esta petición va por la nueva o el error del corte es el suyo.
+        let connected = {
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            *last = msg.clone();
+            conn.as_ref().is_some_and(|(_, closed)| !closed.is_cancelled())
+        };
+        if !connected {
             match dialer.connect(&host, port).await {
                 Ok(stream) => {
                     let (rd, tx, closed) = split(stream, &ctx);
-                    writer = Some(tx);
-                    ctx.spawn(stay_reader(rd, closed, last.clone(), settings.clone(), ctx.clone()));
+                    conn = Some((tx, closed.clone()));
+                    let too_long = too_long_error(&host, port, settings.framer.max_pending);
+                    ctx.spawn(stay_reader(rd, closed, last.clone(), settings.framer.clone(), too_long, ctx.clone()));
                 }
                 Err(e) => {
                     ctx.error(&format!("falló la conexión con {host}:{port}: {e}"), Some(msg)).await;
@@ -1116,41 +1173,45 @@ async fn stay_worker(
             Some(Variant::String(s)) => Bytes::from(s.clone()),
             _ => continue,
         };
-        if let Some(w) = &writer {
-            let _ = w.send(Cmd::Write(data));
+        if let Some((writer, _)) = &conn {
+            let _ = writer.send(Cmd::Write(data));
         }
     }
     // Cola cerrada (msg.reset o parada): se cierra la conexión.
-    if let Some(w) = writer {
-        let _ = w.send(Cmd::Close(None));
+    if let Some((writer, _)) = conn {
+        let _ = writer.send(Cmd::Close(None));
     }
 }
 
+/// Lee la conexión permanente hasta que termina o lo pendiente de separador
+/// pasa del tope; entonces la corta y da el error `too_long` con la última
+/// petición.
 async fn stay_reader(
     mut rd: ConnReader,
     closed: CancellationToken,
     last: Arc<Mutex<Msg>>,
-    settings: Arc<RequestSettings>,
+    mut framer: Framer,
+    too_long: String,
     ctx: NodeContext,
 ) {
     let mut buf = vec![0; READ_BUFFER];
-    let mut chunk = String::new();
+    let mut payloads = Vec::new();
     while let Some(n) = read_chunk(&mut rd, &mut buf, &closed).await {
-        let base = last.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if settings.string && !settings.newline.is_empty() {
-            chunk.push_str(&String::from_utf8_lossy(&buf[..n]));
-            let mut parts: Vec<&str> = chunk.split(settings.newline.as_str()).collect();
-            let rest = parts.pop().unwrap_or_default().to_string();
-            for part in parts {
-                let mut msg = base.clone();
-                let text =
-                    if settings.reattach { format!("{part}{}", settings.newline) } else { part.to_string() };
-                let _ = msg.set("payload", text);
-                ctx.send(msg).await;
+        let overflow = framer.push(&buf[..n], &mut payloads).is_err();
+        let base = {
+            let last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if overflow {
+                closed.cancel();
             }
-            chunk = rest;
-        } else {
-            ctx.send(reply(&base, &buf[..n], &settings)).await;
+            last.clone()
+        };
+        for payload in payloads.drain(..) {
+            ctx.send(reply(&base, payload)).await;
+        }
+        if overflow {
+            drop(rd);
+            ctx.error(&too_long, Some(base)).await;
+            return;
         }
     }
 }
@@ -1208,6 +1269,20 @@ mod tests {
     }
 
     #[test]
+    fn separator_split_anywhere() {
+        let text = "a--b----c-d---";
+        let expected = strings(&["a", "b", "", "c-d", "-"]);
+        for cut in 0..=text.len() {
+            for cut2 in cut..=text.len() {
+                let chunks = [&text[..cut], &text[cut..cut2], &text[cut2..]];
+                assert_eq!(run(framer(true, "--", 4), &chunks), (expected.clone(), false), "{chunks:?}");
+            }
+        }
+        let bytes: Vec<&str> = text.split("").collect();
+        assert_eq!(run(framer(true, "--", 4), &bytes), (expected, false));
+    }
+
+    #[test]
     fn several_messages_in_one_read_do_not_add_up() {
         assert_eq!(
             run(framer(true, "\n", 4), &["uno\ndos\ntres\ncinc", "\n"]),
@@ -1220,5 +1295,48 @@ mod tests {
     #[test]
     fn without_separator_nothing_is_kept() {
         assert_eq!(run(framer(true, "", 2), &["abcdef"]), (strings(&["abcdef"]), false));
+    }
+
+    /// Lee una respuesta que llega en estos trozos, con un tope de 4 bytes; el
+    /// otro extremo cierra al acabar.
+    async fn respond(until: Until, chunks: &[&str]) -> Response {
+        let (near, mut far) = tokio::io::duplex(READ_BUFFER);
+        let mut near: Conn = Box::new(near);
+        let send = async move {
+            for chunk in chunks {
+                far.write_all(chunk.as_bytes()).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(5), read_response(&mut near, until, 4));
+        let (response, ()) = tokio::join!(read, send);
+        response.expect("la respuesta no termina").unwrap()
+    }
+
+    #[tokio::test]
+    async fn response_limit() {
+        let data = |s: &str| Response::Data(s.as_bytes().to_vec());
+        let time = Until::Time(60_000);
+        let char = Until::Char(b'\n');
+        for (until, chunks, expected) in [
+            (time, &["abcd"][..], data("abcd")),
+            (time, &["ab", "cd"], data("abcd")),
+            (time, &["abcde"], Response::TooLong),
+            (time, &["ab", "cde"], Response::TooLong),
+            // El carácter de fin no cuenta, ni lo que venga detrás.
+            (char, &["abcd\nsobra"], data("abcd\n")),
+            (char, &["abcd", "\n"], data("abcd\n")),
+            (char, &["abcde\n"], Response::TooLong),
+            (char, &["ab", "cde\n"], Response::TooLong),
+            (char, &["abcde"], Response::TooLong),
+            (Until::Count(4), &["abcdefgh"], data("abcd")),
+            (Until::Count(4), &["ab", "cdefgh"], data("abcd")),
+            // Más bytes que el tope: no se puede completar.
+            (Until::Count(5), &["abcde"], Response::TooLong),
+            (Until::Count(5), &["ab", "cde"], Response::TooLong),
+            (Until::Count(5), &["abcd"], Response::Nothing),
+        ] {
+            assert_eq!(respond(until, chunks).await, expected, "{chunks:?}");
+        }
     }
 }

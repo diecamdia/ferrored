@@ -286,9 +286,9 @@ fn tls_needs_the_feature() {
 }
 
 // ---------------------------------------------------------------------------
-// Tope de lo que acumula un `tcp in` por conexión (`--tcp-limite`)
+// Tope de lo que acumulan `tcp in` y `tcp request` por conexión (`--tcp-limite`)
 
-/// Despliega con este tope, en bytes, para los `tcp in`.
+/// Despliega con este tope, en bytes, para los nodos TCP.
 fn deploy_with_limit(max_pending: usize, flow: serde_json::Value) -> (Runtime, Arrivals) {
     let (mut registry, rx) = common::registry();
     tcp::register(&mut registry, TcpSettings { max_pending });
@@ -413,26 +413,200 @@ async fn tcp_in_client_waits_before_reconnecting_over_the_limit() {
     assert!(again.is_err(), "ha vuelto a conectar enseguida");
 }
 
-/// `tcp out` en modo respuesta y `tcp request` no acumulan con ese tope.
+/// `tcp out` en modo respuesta no acumula: puede escribir más que el tope.
 #[tokio::test]
-async fn the_limit_does_not_affect_replies_or_requests() {
+async fn the_limit_does_not_affect_replies() {
     let port = free_port();
-    let (rt, mut rx) = deploy_with_limit(10, json!([
+    let (_rt, _rx) = deploy_with_limit(10, json!([
         {"id": "in", "type": "tcp in", "server": "server", "port": port, "datamode": "stream",
          "datatype": "utf8", "newline": "\\n", "trim": false, "wires": [["big"]]},
         {"id": "big", "type": "change", "rules": [{"t": "set", "p": "payload", "pt": "msg",
-         "to": format!("{}\n", "z".repeat(5000)), "tot": "str"}], "wires": [["reply"]]},
-        {"id": "reply", "type": "tcp out", "beserver": "reply", "wires": []},
-        {"id": "req", "type": "tcp request", "server": "127.0.0.1", "port": port, "out": "char",
-         "ret": "string", "splitc": "\\n", "wires": [["out"]]},
-        {"id": "sit", "type": "tcp request", "server": "127.0.0.1", "port": port, "out": "sit",
-         "ret": "string", "splitc": "0", "newline": "\\n", "trim": true, "wires": [["out"]]},
-        {"id": "out", "type": "sink", "wires": []}
+         "to": "z".repeat(5000), "tot": "str"}], "wires": [["reply"]]},
+        {"id": "reply", "type": "tcp out", "beserver": "reply", "wires": []}
     ]));
-    drop(connect(port).await);
-    for node in ["req", "sit"] {
-        rt.send(node, Msg::with_payload("hola\n")).await.unwrap();
-        let msg = next(&mut rx).await;
-        assert_eq!(msg.get("payload"), Some(&variant!(format!("{}\n", "z".repeat(5000)))), "{node}");
+    let mut client = connect(port).await;
+    client.write_all(b"hola\n").await.unwrap();
+    assert_eq!(read_exact(&mut client, 5000).await, [b'z'; 5000]);
+}
+
+/// Un `tcp request` hacia un servidor del propio test, con tope de 1000
+/// bytes, y un `catch` hacia `err`.
+struct LimitedRequest {
+    rt: Runtime,
+    rx: Arrivals,
+    listener: TcpListener,
+}
+
+impl LimitedRequest {
+    async fn new(out: &str, splitc: &str, ret: &str, newline: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (rt, rx) = deploy_with_limit(1000, json!([
+            {"id": "req", "type": "tcp request", "server": "127.0.0.1", "port": port.to_string(),
+             "out": out, "ret": ret, "splitc": splitc, "newline": newline, "trim": false, "tls": "",
+             "wires": [["out"]]},
+            {"id": "c", "type": "catch", "scope": null, "uncaught": false, "wires": [["err"]]},
+            {"id": "out", "type": "sink", "wires": []},
+            {"id": "err", "type": "sink", "wires": []}
+        ]));
+        LimitedRequest { rt, rx, listener }
     }
+
+    async fn send(&self, payload: &str) {
+        let mut msg = Msg::with_payload(payload);
+        msg.set("topic", format!("t-{payload}")).unwrap();
+        self.rt.send("req", msg).await.unwrap();
+    }
+
+    async fn accept(&self) -> TcpStream {
+        timeout(WAIT, self.listener.accept()).await.expect("no se ha conectado").unwrap().0
+    }
+
+    /// Envía una petición y devuelve la conexión nueva por la que llega.
+    async fn request(&self, payload: &str) -> TcpStream {
+        self.send(payload).await;
+        let mut socket = self.accept().await;
+        assert_eq!(read_exact(&mut socket, payload.len()).await, payload.as_bytes());
+        socket
+    }
+
+    /// Lo siguiente es una respuesta a la petición `request`.
+    async fn assert_reply(&mut self, request: &str, payload: impl Into<Variant>) {
+        let (id, msg) = next_with_id(&mut self.rx).await;
+        assert_eq!(id, "out", "{msg:?}");
+        assert_eq!(msg.get("payload"), Some(&payload.into()));
+        assert_eq!(msg.get("topic"), Some(&variant!(format!("t-{request}"))));
+    }
+
+    /// Lo siguiente es el error del tope, con la petición intacta.
+    async fn assert_too_long(&mut self, request: &str) {
+        let (id, msg) = next_with_id(&mut self.rx).await;
+        assert_eq!(id, "err", "{msg:?}");
+        let text = msg.get("error.message").and_then(Variant::as_str).unwrap();
+        let peer = self.listener.local_addr().unwrap().to_string();
+        assert!(text.contains("tope de 1000 bytes") && text.contains(&peer), "{text}");
+        assert_eq!(msg.get("error.source.id"), Some(&variant!("req")));
+        assert_eq!(msg.get("payload"), Some(&variant!(request)));
+        assert_eq!(msg.get("topic"), Some(&variant!(format!("t-{request}"))));
+    }
+}
+
+/// Por tiempo, por carácter y por número de bytes: pasarse cierra enseguida
+/// (sin esperar al tiempo) y el nodo atiende la petición siguiente.
+#[tokio::test]
+async fn tcp_request_closes_over_the_limit() {
+    for (out, splitc) in [("time", "60000"), ("char", "\\n"), ("count", "1000")] {
+        let mut node = LimitedRequest::new(out, splitc, "string", "").await;
+        if out != "count" {
+            let mut socket = node.request("una").await;
+            socket.write_all(&[b'x'; 600]).await.unwrap();
+            socket.write_all(&[b'x'; 401]).await.unwrap();
+            node.assert_too_long("una").await;
+            assert_closed(&mut socket).await;
+        }
+        // Justo en el tope vale; el carácter de fin no cuenta.
+        let mut socket = node.request("dos").await;
+        let mut expected = "y".repeat(1000);
+        if out == "char" {
+            expected.push('\n');
+        }
+        socket.write_all(expected.as_bytes()).await.unwrap();
+        if out != "time" {
+            // Lo que llega detrás de una respuesta completa no cuenta.
+            let _ = socket.write_all(&[b'z'; 3000]).await;
+        }
+        let _ = socket.shutdown().await;
+        node.assert_reply("dos", expected).await;
+        quiet(&mut node.rx).await;
+    }
+}
+
+/// Pedir más bytes que el tope no se puede cumplir, aunque lleguen todos.
+#[tokio::test]
+async fn tcp_request_count_over_the_limit_is_an_error() {
+    let mut node = LimitedRequest::new("count", "1001", "buffer", "").await;
+    for request in ["una", "dos"] {
+        let mut socket = node.request(request).await;
+        socket.write_all(&[1; 1001]).await.unwrap();
+        node.assert_too_long(request).await;
+        assert_closed(&mut socket).await;
+    }
+    quiet(&mut node.rx).await;
+}
+
+#[tokio::test]
+async fn tcp_request_stay_closes_over_the_limit_and_reconnects() {
+    let mut node = LimitedRequest::new("sit", "0", "string", "\\r\\n").await;
+    let mut socket = node.request("una").await;
+    // Muchos registros seguidos suman más que el tope, pero cada uno cabe.
+    let line = "x".repeat(1000);
+    socket.write_all(format!("{line}\r\n").repeat(20).as_bytes()).await.unwrap();
+    for _ in 0..20 {
+        node.assert_reply("una", line.as_str()).await;
+    }
+    // El registro completo sale; el que se pasa cierra la conexión.
+    socket.write_all(format!("fin\r\n{}", "y".repeat(1001)).as_bytes()).await.unwrap();
+    node.assert_reply("una", "fin").await;
+    node.assert_too_long("una").await;
+
+    // La petición siguiente reconecta, sin restos de lo descartado.
+    let mut again = node.request("dos").await;
+    assert_closed(&mut socket).await;
+    again.write_all(b"bien\r\n").await.unwrap();
+    node.assert_reply("dos", "bien").await;
+    quiet(&mut node.rx).await;
+}
+
+/// La conexión se corta aunque el otro extremo no lea y quede a medias la
+/// escritura de la petición.
+#[tokio::test]
+async fn tcp_request_stay_closes_over_the_limit_while_writing() {
+    const BIG: usize = 64 * 1024 * 1024;
+    let mut node = LimitedRequest::new("sit", "0", "string", "\\n").await;
+    let big = "g".repeat(BIG);
+    node.send(&big).await;
+    let mut socket = node.accept().await;
+    socket.write_all(&[b'x'; 1001]).await.unwrap();
+    node.assert_too_long(&big).await;
+
+    let mut buf = vec![0; 64 * 1024];
+    let mut received = 0;
+    while let Ok(n @ 1..) = timeout(WAIT, socket.read(&mut buf)).await.expect("la conexión sigue abierta") {
+        received += n;
+    }
+    assert!(received < BIG, "ha escrito la petición entera");
+    node.request("dos").await;
+}
+
+/// Sin separador, cada trozo sale según llega: no hay nada que acumular.
+#[tokio::test]
+async fn tcp_request_stay_without_separator_has_no_limit() {
+    // El separador solo cuenta con texto.
+    for (ret, newline) in [("buffer", "\\n"), ("string", "")] {
+        let mut node = LimitedRequest::new("sit", "0", ret, newline).await;
+        let mut socket = node.request("una").await;
+        socket.write_all(&[b'x'; 5000]).await.unwrap();
+        let mut received = 0;
+        while received < 5000 {
+            let (id, msg) = next_with_id(&mut node.rx).await;
+            assert_eq!(id, "out", "{msg:?}");
+            let payload = msg.get("payload").unwrap();
+            assert_eq!(payload.is_bytes(), ret == "buffer");
+            received += payload.as_bytes().map_or_else(|| payload.as_str().unwrap().len(), |b| b.len());
+        }
+        assert_eq!(received, 5000);
+    }
+}
+
+/// Un carácter UTF-8 partido entre dos trozos no se rompe.
+#[tokio::test]
+async fn tcp_request_stay_splits_by_bytes() {
+    let mut node = LimitedRequest::new("sit", "0", "string", "\\n").await;
+    let mut socket = node.request("una").await;
+    let (first, second) = "a\nñ\n".as_bytes().split_at(3);
+    socket.write_all(first).await.unwrap();
+    // Con este registro se sabe que el primer trozo ya se ha leído.
+    node.assert_reply("una", "a").await;
+    socket.write_all(second).await.unwrap();
+    node.assert_reply("una", "ñ").await;
 }

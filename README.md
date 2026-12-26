@@ -40,7 +40,7 @@ cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor d
 cargo run --features disenador -- --disenador mis-flujos.json   # el diseñador de ferrored en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
-cargo run -- --tcp-limite 8 examples/tcp.json   # los tcp in acumulan como mucho 8 MiB por conexión
+cargo run -- --tcp-limite 8 examples/tcp.json   # tcp in y tcp request acumulan como mucho 8 MiB por conexión
 
 cargo run --example servidor_opcua   # un servidor OPC UA de juguete y,
 cargo run -- examples/opcua.json     # en otra terminal, un cliente
@@ -104,7 +104,7 @@ la vez, varios hilos.
 | `exec`     | con la feature `exec` (no va por defecto: da acceso al sistema): modos `exec` (con shell) y `spawn` (sin él, la salida según llega); stdout, stderr y código de retorno por sus tres salidas; `addpay`, `append`, `timer`, `oldrc`, `msg.kill` y `msg.pid`: ver [más abajo](#el-nodo-exec) | `execMaxBufferSize` (el tope son 10 MB); Windows |
 | `tcp in`   | servidor y cliente; por trozos, por líneas (utf8) o un mensaje al cerrar; buffer, utf8, base64; tope de lo acumulado por conexión (`--tcp-limite`): ver [más abajo](#tcp-y-mqtt); TLS con la feature `tls` | |
 | `tcp out`  | cliente, servidor y respuesta a `msg._session` de un `tcp in`; `end`, base64, `msg.reset`; TLS con la feature `tls` | |
-| `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; TLS con la feature `tls` | |
+| `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; tope de lo acumulado por conexión (`--tcp-limite`): ver [más abajo](#tcp-y-mqtt); TLS con la feature `tls` | |
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
 | `http response` | con la feature `http`: código de estado del nodo o de `msg.statusCode`, cabeceras del nodo y de `msg.headers`, `msg.cookies`; objetos como JSON y bytes tal cual | |
 | `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https`; `tls-config` con las features `https` y `tls` | proxy, autenticación básica/digest/bearer |
@@ -1080,15 +1080,25 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
 - Lo que se escribe en un socket o se publica: los bytes van tal cual, el
   texto en UTF-8 y los objetos como JSON (en `tcp out` Node-RED escribiría
   `[object Object]`).
-- En `tcp in` la división por líneas trabaja sobre bytes, así que un carácter
-  UTF-8 partido entre dos paquetes no se rompe.
+- La división por líneas de `tcp in` y de la conexión permanente de
+  `tcp request` trabaja sobre bytes, así que un carácter UTF-8 partido entre
+  dos paquetes no se rompe.
 - `tcp in` tiene un tope de lo que acumula por conexión mientras espera el
   separador (por líneas) o el cierre (un mensaje al cerrar): 64 MiB, o lo que
   se diga con `--tcp-limite <MiB>`. Si un mensaje lo supera, se descarta, se
   cierra la conexión y el error llega a los `catch` (sin `payload`, con la
   `ip`, el `port` y la `_session` de la conexión); en modo cliente, se vuelve a
   conectar a los 10 s. Node-RED acumula sin límite, así que una sola conexión
-  puede agotar la memoria. `tcp request` no tiene tope.
+  puede agotar la memoria.
+- `tcp request` tiene ese mismo tope para cada respuesta: por tiempo, por
+  carácter y por número de bytes (pedir más bytes que el tope no se puede
+  cumplir) y, con la conexión permanente y un separador, para cada registro;
+  ni el separador ni el carácter de fin cuentan. Al superarlo se descarta lo
+  acumulado, se cierra la conexión y el error llega a los `catch` con el
+  mensaje de la petición; la siguiente petición abre otra conexión. En
+  Node-RED, por tiempo y por carácter la respuesta va a un búfer fijo de
+  64 KiB y lo que pasa de ahí llega como ceros, sin aviso; la conexión
+  permanente acumula sin límite.
 - Las credenciales del broker, que Node-RED guarda aparte en
   `flows_cred.json`, se pueden poner en el propio nodo:
   `"credentials": {"user": "…", "password": "…"}`.
