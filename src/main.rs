@@ -46,7 +46,8 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         hilo (planificador current_thread); por defecto, uno
                         por núcleo
   --tcp-limite <MiB>    lo que un «tcp in» acumula como mucho por conexión a la
-                        espera del separador o del cierre; si un mensaje lo
+                        espera del separador o del cierre, y un «tcp request»,
+                        de cada respuesta; si un mensaje o una respuesta lo
                         supera, se cierra la conexión (por defecto, 64)
   --memoria-function <MiB>
                         memoria que puede ocupar el motor de JavaScript de cada
@@ -97,7 +98,7 @@ fn parse_memory(text: &str) -> Result<Option<usize>> {
     }
 }
 
-/// El tope de los `tcp in`: un entero de MiB de 1 en adelante, en bytes.
+/// El tope de los `tcp in` y `tcp request`: un entero de MiB de 1 en adelante, en bytes.
 fn parse_tcp_limit(text: &str) -> Result<usize> {
     match text.parse::<usize>().ok().and_then(|n| n.checked_mul(1024 * 1024)) {
         Some(bytes) if bytes > 0 => Ok(bytes),
