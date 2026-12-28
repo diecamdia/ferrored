@@ -1134,8 +1134,26 @@ async fn read_response(stream: &mut Conn, until: Until, max_pending: usize) -> s
     }
 }
 
+/// La conexión permanente de un [`stay_worker`].
+#[derive(Clone)]
+struct StayConn {
+    writer: Writer,
+    /// Cancelado cuando ya no se puede escribir (ver [`split`]).
+    closed: CancellationToken,
+    /// Cancelado cuando `stay_reader` deja de leer: la conexión no admite más
+    /// peticiones, aunque queden por escribir las anteriores.
+    ended: CancellationToken,
+}
+
+impl StayConn {
+    fn is_open(&self) -> bool {
+        !self.closed.is_cancelled() && !self.ended.is_cancelled()
+    }
+}
+
 /// Modo «mantener conectado»: una conexión persistente; cada trozo que llega
-/// sale como mensaje, copia del último que se envió.
+/// sale como mensaje, copia del último que se envió. Si el otro extremo la
+/// cierra, la petición siguiente abre otra.
 async fn stay_worker(
     host: String,
     port: u16,
@@ -1145,50 +1163,59 @@ async fn stay_worker(
     ctx: NodeContext,
 ) {
     let last = Arc::new(Mutex::new(Msg::new()));
-    let mut conn: Option<(Writer, CancellationToken)> = None;
+    let mut conn: Option<StayConn> = None;
     while let Some(msg) = rx.recv().await {
-        // Con el mismo cerrojo con el que `stay_reader` corta la conexión: o
-        // esta petición va por la nueva o el error del corte es el suyo.
+        let data = match msg.get("payload") {
+            Some(Variant::Bytes(b)) => Some(b.clone()),
+            Some(Variant::String(s)) => Some(Bytes::from(s.clone())),
+            _ => None,
+        };
+        // Con el mismo cerrojo con el que `stay_reader` da por terminada la
+        // conexión: o esta petición va por una nueva, o entra en la cola de
+        // escritura antes del cierre y, si hay error, es el suyo.
         let connected = {
             let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
             *last = msg.clone();
-            conn.as_ref().is_some_and(|(_, closed)| !closed.is_cancelled())
-        };
-        if !connected {
-            match dialer.connect(&host, port).await {
-                Ok(stream) => {
-                    let (rd, tx, closed) = split(stream, &ctx);
-                    conn = Some((tx, closed.clone()));
-                    let too_long = too_long_error(&host, port, settings.framer.max_pending);
-                    ctx.spawn(stay_reader(rd, closed, last.clone(), settings.framer.clone(), too_long, ctx.clone()));
-                }
-                Err(e) => {
-                    ctx.error(&format!("falló la conexión con {host}:{port}: {e}"), Some(msg)).await;
-                    continue;
-                }
+            let open = conn.as_ref().filter(|conn| conn.is_open());
+            if let (Some(conn), Some(data)) = (open, &data) {
+                let _ = conn.writer.send(Cmd::Write(data.clone()));
             }
-        }
-        let data = match msg.get("payload") {
-            Some(Variant::Bytes(b)) => b.clone(),
-            Some(Variant::String(s)) => Bytes::from(s.clone()),
-            _ => continue,
+            open.is_some()
         };
-        if let Some((writer, _)) = &conn {
-            let _ = writer.send(Cmd::Write(data));
+        if connected {
+            continue;
+        }
+        match dialer.connect(&host, port).await {
+            Ok(stream) => {
+                let (rd, writer, closed) = split(stream, &ctx);
+                // Antes de empezar a leer: si el otro extremo cierra nada más
+                // aceptar, la petición sale igualmente.
+                if let Some(data) = data {
+                    let _ = writer.send(Cmd::Write(data));
+                }
+                let new = StayConn { writer, closed, ended: CancellationToken::new() };
+                conn = Some(new.clone());
+                let too_long = too_long_error(&host, port, settings.framer.max_pending);
+                ctx.spawn(stay_reader(rd, new, last.clone(), settings.framer.clone(), too_long, ctx.clone()));
+            }
+            Err(e) => {
+                ctx.error(&format!("falló la conexión con {host}:{port}: {e}"), Some(msg)).await;
+            }
         }
     }
     // Cola cerrada (msg.reset o parada): se cierra la conexión.
-    if let Some((writer, _)) = conn {
-        let _ = writer.send(Cmd::Close(None));
+    if let Some(conn) = conn {
+        let _ = conn.writer.send(Cmd::Close(None));
     }
 }
 
 /// Lee la conexión permanente hasta que termina o lo pendiente de separador
 /// pasa del tope; entonces la corta y da el error `too_long` con la última
-/// petición.
+/// petición. Si es el otro extremo quien cierra, aunque solo sea su mitad, se
+/// acaba de escribir lo pendiente y se cierra, como en Node-RED.
 async fn stay_reader(
     mut rd: ConnReader,
-    closed: CancellationToken,
+    conn: StayConn,
     last: Arc<Mutex<Msg>>,
     mut framer: Framer,
     too_long: String,
@@ -1196,12 +1223,12 @@ async fn stay_reader(
 ) {
     let mut buf = vec![0; READ_BUFFER];
     let mut payloads = Vec::new();
-    while let Some(n) = read_chunk(&mut rd, &mut buf, &closed).await {
+    while let Some(n) = read_chunk(&mut rd, &mut buf, &conn.closed).await {
         let overflow = framer.push(&buf[..n], &mut payloads).is_err();
         let base = {
             let last = last.lock().unwrap_or_else(|e| e.into_inner());
             if overflow {
-                closed.cancel();
+                conn.closed.cancel();
             }
             last.clone()
         };
@@ -1214,6 +1241,9 @@ async fn stay_reader(
             return;
         }
     }
+    let _last = last.lock().unwrap_or_else(|e| e.into_inner());
+    conn.ended.cancel();
+    let _ = conn.writer.send(Cmd::Close(None));
 }
 
 #[cfg(test)]

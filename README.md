@@ -1142,6 +1142,14 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
 
 - `tcp request` abre una conexión por petición (salvo en «mantener
   conectado») y atiende las peticiones a un mismo destino de una en una.
+- Con «mantener conectado», si el otro extremo cierra la conexión (o solo su
+  mitad de escritura), se acaba de enviar lo pendiente y la petición siguiente
+  abre otra, como en Node-RED. TCP no avisa de los datos que el otro extremo ya
+  no llega a leer: una petición que sale antes de que el nodo haya visto el
+  cierre se puede perder. En Node-RED pasa igual, pero si el otro extremo
+  responde con un corte (RST) allí hay un error y aquí no. Si no se puede
+  perder ninguna, hace falta que el protocolo las confirme, o una conexión por
+  petición.
 - Lo que se escribe en un socket o se publica: los bytes van tal cual, el
   texto en UTF-8 y los objetos como JSON (en `tcp out` Node-RED escribiría
   `[object Object]`).
