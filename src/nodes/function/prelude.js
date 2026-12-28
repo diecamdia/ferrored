@@ -225,6 +225,21 @@
     done() {},
   };
 
+  // Llama a un `link in` y espera lo que devuelva un `link out` en modo
+  // «return». Aquí `clone` da igual: el mensaje siempre cruza como copia.
+  const linkcall = async (target, msg, options) => {
+    if (typeof target !== "string" || target.trim() === "") {
+      throw new Error("node.linkcall: el destino debe ser un texto, el id o el nombre de un link in");
+    }
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
+      throw new Error("node.linkcall: el mensaje debe ser un objeto");
+    }
+    return host.linkcall(target, msg, Number(options?.timeout || 5000));
+  };
+  // Como en Node-RED, solo la tiene el código que recibe mensajes, no el de
+  // arranque ni el de parada.
+  const messageBase = { ...base, linkcall };
+
   const asError = (thrown) => (thrown instanceof Error ? thrown : new Error(show(thrown)));
 
   return {
@@ -235,7 +250,7 @@
     // en QuickJS es buena parte del coste de una función sencilla.
     run(msg) {
       const msgid = msg._msgid;
-      const node = Object.create(base);
+      const node = Object.create(messageBase);
       node.send = (output) => emit(output, msgid);
       let result;
       try {
