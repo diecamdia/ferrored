@@ -35,6 +35,7 @@ afterEach(async () => {
 async function cable(target) {
   const sockets = new Set();
   let cut = false;
+  let frozen = false;
   const server = createServer((client) => {
     if (cut) { client.destroy(); return; }
     const remote = connect(target, '127.0.0.1');
@@ -45,6 +46,7 @@ async function cable(target) {
     }
     client.pipe(remote);
     remote.pipe(client);
+    if (frozen) for (const socket of [client, remote]) socket.pause();
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const drop = () => { for (const socket of sockets) socket.destroy(); };
@@ -53,6 +55,9 @@ async function cable(target) {
     port: server.address().port,
     cut() { cut = true; drop(); },
     mend() { cut = false; },
+    /** Como un cable suelto: nada llega, pero nadie se entera. */
+    freeze() { frozen = true; for (const socket of sockets) socket.pause(); },
+    thaw() { frozen = false; for (const socket of sockets) socket.resume(); },
   };
 }
 

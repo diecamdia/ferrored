@@ -15,22 +15,31 @@ let panel = null;
 let values = {};
 let page = null;
 let view = null;
+let operate = false;
+let online = false;
 
 const link = connection({ onMessage, onLost, onLogin });
 
 function onMessage(message) {
   if (message.layout) {
     const same = JSON.stringify(message.layout) === JSON.stringify(panel);
+    const other = operate !== message.operate;
     panel = message.layout;
+    operate = message.operate;
+    online = true;
     // Un corte breve no borra lo que se estaba viendo, salvo lo que ferrored
     // ya no sabe (se ha reiniciado).
     values = message.values;
-    $('usuario').textContent = message.user ?? '';
+    $('usuario').textContent = message.user ? `${message.user}${operate ? '' : ' (solo lectura)'}` : '';
     $('salir').hidden = !message.user;
     $('conexion').hidden = true;
     document.body.classList.remove('sin-conexion');
-    if (same && view) for (const [id, widget] of view.widgets) widget.update(values[id] ?? {});
-    else show();
+    if (same && !other && view) {
+      for (const [id, widget] of view.widgets) {
+        widget.update(values[id] ?? {});
+        widget.online?.(true);
+      }
+    } else show();
     return;
   }
   for (const [id, state] of Object.entries(message.values)) {
@@ -40,6 +49,7 @@ function onMessage(message) {
 }
 
 function onLost() {
+  block();
   if (container.querySelector('.acceso')) return;
   const notice = $('conexion');
   if (!notice.hidden) return;
@@ -47,6 +57,12 @@ function onLost() {
   notice.textContent = `Sin conexión con ferrored desde las ${time}. Lo que se ve es de antes.`;
   notice.hidden = false;
   document.body.classList.add('sin-conexion');
+}
+
+/** Bloquea los mandos: sin conexión no se puede mandar nada. */
+function block() {
+  online = false;
+  for (const widget of view?.widgets.values() ?? []) widget.online?.(false);
 }
 
 const clean = (path) => decodeURIComponent(path).toLowerCase().replace(/\/+/g, '/').replace(/\/$/, '');
@@ -81,8 +97,11 @@ function show() {
     return;
   }
   applyTheme(page.theme);
-  view = renderPage(page, container, {});
-  for (const [id, widget] of view.widgets) if (values[id]) widget.update(values[id]);
+  view = renderPage(page, container, { operate, order: link.order });
+  for (const [id, widget] of view.widgets) {
+    if (values[id]) widget.update(values[id]);
+    widget.online?.(online);
+  }
 }
 
 function closeMenu() {

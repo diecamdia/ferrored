@@ -27,13 +27,15 @@ struct Server {
     settings: HttpSettings,
     addr: SocketAddr,
     runtime: Runtime,
+    arrivals: common::Arrivals,
     client: reqwest::Client,
 }
 
-fn try_start(settings: &HttpSettings, flow: &Value) -> anyhow::Result<Runtime> {
-    let (mut registry, _) = common::registry();
+fn try_start(settings: &HttpSettings, flow: &Value) -> anyhow::Result<(Runtime, common::Arrivals)> {
+    let (mut registry, arrivals) = common::registry();
     http::register(&mut registry, settings.clone());
-    Runtime::start(&Flow::from_json(&flow.to_string())?, &registry)
+    let runtime = Runtime::start(&Flow::from_json(&flow.to_string())?, &registry)?;
+    Ok((runtime, arrivals))
 }
 
 async fn start(flow: Value, panel: PanelSettings) -> Server {
@@ -46,12 +48,13 @@ async fn start(flow: Value, panel: PanelSettings) -> Server {
         panel,
         ..HttpSettings::default()
     };
-    let runtime = try_start(&settings, &flow).unwrap();
+    let (runtime, arrivals) = try_start(&settings, &flow).unwrap();
     wait_listening(addr).await;
     Server {
         settings,
         addr,
         runtime,
+        arrivals,
         client: reqwest::Client::new(),
     }
 }
@@ -80,10 +83,42 @@ impl Server {
         self.runtime.send(id, msg).await.unwrap();
     }
 
+    /// Lo siguiente que llega a un nodo `sink`.
+    async fn arrival(&mut self) -> ferrored::Msg {
+        let arrival = timeout(WAIT, self.arrivals.recv()).await;
+        arrival.expect("no llegó ningún mensaje").unwrap().1
+    }
+
+    fn assert_no_arrivals(&mut self) {
+        if let Ok((_, msg)) = self.arrivals.try_recv() {
+            panic!("no tenía que llegar nada: {msg:?}");
+        }
+    }
+
+    async fn login(&self, username: &str, password: &str) -> reqwest::Response {
+        self.client
+            .post(format!("http://{}/dashboard/_panel/auth/token", self.addr))
+            .header("content-type", "application/json")
+            .body(
+                json!({"client_id": "node-red-editor", "grant_type": "password",
+                       "username": username, "password": password})
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn token(&self, username: &str) -> String {
+        let body = self.login(username, "secreta").await.text().await.unwrap();
+        let body: Value = serde_json::from_str(&body).unwrap();
+        body["access_token"].as_str().unwrap().to_string()
+    }
+
     async fn redeploy(&mut self, flow: Value) {
-        let empty = try_start(&self.settings, &json!([])).unwrap();
+        let (empty, _) = try_start(&self.settings, &json!([])).unwrap();
         std::mem::replace(&mut self.runtime, empty).shutdown().await;
-        self.runtime = try_start(&self.settings, &flow).unwrap();
+        (self.runtime, self.arrivals) = try_start(&self.settings, &flow).unwrap();
         wait_listening(self.addr).await;
     }
 }
@@ -116,8 +151,9 @@ impl Browser {
 
     async fn send(&mut self, value: Value) {
         let payload = value.to_string().into_bytes();
-        assert!(payload.len() < 126);
-        let mut frame = vec![0x81, 0x80 | payload.len() as u8, 1, 2, 3, 4];
+        let mut frame = vec![0x81, 0xFE];
+        frame.extend((payload.len() as u16).to_be_bytes());
+        frame.extend([1, 2, 3, 4]);
         frame.extend(
             payload
                 .iter()
@@ -166,6 +202,27 @@ impl Browser {
         .unwrap_or_else(|_| panic!("{widget} no llegó a valer «{expected}»"));
     }
 
+    /// Da una orden con sus dos pasos; devuelve cómo ha ido.
+    async fn order(&mut self, widget: &str, args: Value) -> Result<(), String> {
+        let n = fastrand::u32(1..);
+        self.send(json!({"order": n, "widget": widget, "args": args}))
+            .await;
+        timeout(WAIT, async {
+            loop {
+                let message = self.read().await.expect("ferrored ha cerrado");
+                if message["confirm"] == n {
+                    self.send(json!({"go": n})).await;
+                } else if message["done"] == n {
+                    return Ok(());
+                } else if message["failed"] == n {
+                    return Err(message["reason"].as_str().unwrap().to_string());
+                }
+            }
+        })
+        .await
+        .expect("la orden no ha terminado")
+    }
+
     async fn closed(&mut self) {
         timeout(WAIT, async { while self.read().await.is_some() {} })
             .await
@@ -207,6 +264,39 @@ fn text(id: &str, fields: Value) -> Value {
     let fields = fields.as_object().unwrap().clone();
     node.as_object_mut().unwrap().extend(fields);
     node
+}
+
+/// Un mando de cada tipo, todos con salida a un `sink`.
+fn controls(button: Value, switch: Value, slider: Value) -> Value {
+    let mut nodes = vec![json!({"id": "sink", "type": "sink", "z": "tab", "wires": []})];
+    for (id, fields, defaults) in [
+        (
+            "button",
+            button,
+            json!({"label": "Marcha", "payload": "ya", "payloadType": "str"}),
+        ),
+        (
+            "switch",
+            switch,
+            json!({"label": "Bomba", "onvalue": "true", "onvalueType": "bool",
+                   "offvalue": "false", "offvalueType": "bool", "decouple": false}),
+        ),
+        (
+            "slider",
+            slider,
+            json!({"label": "Consigna", "min": "0", "max": "100", "step": "5", "outs": "all"}),
+        ),
+    ] {
+        let mut node = json!({"id": id, "type": format!("ui-{id}"), "z": "tab", "group": "group",
+            "topic": "topic", "topicType": "msg", "passthru": false, "wires": [["sink"]]});
+        for extra in [defaults, fields] {
+            node.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+        }
+        nodes.push(node);
+    }
+    panel(Value::Array(nodes))
 }
 
 fn users() -> PanelSettings {
@@ -419,14 +509,7 @@ async fn users_have_to_log_in() {
     };
     assert_eq!(login("ana", "mala").await.unwrap().status(), 403);
     for (username, operate) in [("ana", true), ("luis", false)] {
-        let body = login(username, "secreta")
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_str(&body).unwrap();
-        let token = body["access_token"].as_str().unwrap();
+        let token = server.token(username).await;
         let mut browser = Browser::connect(server.addr).await;
         browser.send(json!({"auth": token})).await;
         let first = browser.next("layout").await;
@@ -492,9 +575,243 @@ async fn invalid_configurations_are_rejected() {
             "ruta no válida",
         ),
         (text("text", json!({"valueType": "jsonata"})), "jsonata"),
+        (
+            json!({"id": "b", "type": "ui-button", "group": "group", "payload": "x", "payloadType": "navigate"}),
+            "no está soportado todavía",
+        ),
+        (
+            json!({"id": "s", "type": "ui-slider", "group": "group", "min": 10, "max": 1}),
+            "menor que el máximo",
+        ),
+        (
+            json!({"id": "s", "type": "ui-switch", "group": "group", "onvalue": "{", "onvalueType": "json"}),
+            "JSON no válido",
+        ),
     ] {
         let result = try_start(&settings, &panel(json!([extra])));
         let error = format!("{:#}", result.err().expect("se ha desplegado"));
         assert!(error.contains(expected), "«{error}» no dice «{expected}»");
     }
+}
+
+#[tokio::test]
+async fn button_sends_its_payload_and_who_pressed_it() {
+    let flow = controls(
+        json!({"topic": "orden", "topicType": "str", "enablePointerup": true,
+               "pointerupPayload": "3", "pointerupPayloadType": "num"}),
+        json!({}),
+        json!({}),
+    );
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let args = json!({"type": "click", "clientX": 10, "clientY": 20.5, "otro": "<x>",
+        "bbox": {"left": 1, "top": 2, "right": 3, "bottom": 4}});
+    browser.order("button", args).await.unwrap();
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("payload"), Some(&variant!("ya")));
+    assert_eq!(msg.get("topic"), Some(&variant!("orden")));
+    assert_eq!(
+        msg.get("_event").unwrap().to_json(),
+        json!({"clientX": 10.0, "clientY": 20.5, "type": "click",
+               "bbox": {"left": 1.0, "top": 2.0, "right": 3.0, "bottom": 4.0}})
+    );
+    assert_eq!(msg.get("_client.socketIp"), Some(&variant!("127.0.0.1")));
+
+    let up = browser.order("button", json!({"type": "pointerup"})).await;
+    up.unwrap();
+    assert_eq!(server.arrival().await.get("payload"), Some(&variant!(3)));
+    for kind in ["pointerdown", "inject", ""] {
+        let refused = browser.order("button", json!({"type": kind})).await;
+        assert!(refused.unwrap_err().contains("no atiende"), "{kind}");
+    }
+    // Un mensaje a la entrada no pulsa el botón, salvo con `emulateClick`.
+    server.send("button", variant!("x")).await;
+    server
+        .redeploy(controls(
+            json!({"emulateClick": true}),
+            json!({}),
+            json!({}),
+        ))
+        .await;
+    server.send("button", variant!("x")).await;
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("payload"), Some(&variant!("ya")));
+    assert_eq!(msg.get("_event.type"), Some(&variant!("inject")));
+}
+
+#[tokio::test]
+async fn switch_state_follows_orders_and_inputs() {
+    let flow = controls(
+        json!({}),
+        json!({"onvalue": "1", "onvalueType": "num", "offvalue": "0", "offvalueType": "num"}),
+        json!({}),
+    );
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let mut other = Browser::connect(server.addr).await;
+    assert_eq!(
+        browser.next("layout").await["values"],
+        json!({}),
+        "sin estado"
+    );
+    other.next("layout").await;
+
+    browser.order("switch", json!({"on": true})).await.unwrap();
+    assert_eq!(server.arrival().await.get("payload"), Some(&variant!(1)));
+    let seen = other.next("values").await;
+    assert_eq!(seen["values"], json!({"switch": {"value": true}}));
+
+    // Lo que llega a la entrada mueve el interruptor y, sin `passthru`, no sale.
+    let mut msg = ferrored::Msg::with_payload(variant!(0));
+    msg.set("topic", variant!("bomba")).unwrap();
+    server.runtime.send("switch", msg).await.unwrap();
+    let seen = other.next("values").await;
+    assert_eq!(seen["values"], json!({"switch": {"value": false}}));
+    server.assert_no_arrivals();
+    // Un valor que no es ninguno de los dos no lo mueve.
+    server.send("switch", variant!("quizá")).await;
+
+    // Como en Dashboard 2, la orden lleva las propiedades del último mensaje.
+    browser.order("switch", json!({"on": true})).await.unwrap();
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("topic"), Some(&variant!("bomba")));
+    assert_eq!(msg.get("payload"), Some(&variant!(1)));
+    let refused = browser.order("switch", json!({"on": "true"})).await;
+    assert!(refused.is_err());
+}
+
+/// Con «enseñar el estado de la entrada», mandar no mueve el interruptor.
+#[tokio::test]
+async fn decoupled_switch_only_shows_its_input() {
+    let flow = controls(json!({}), json!({"decouple": true}), json!({}));
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.order("switch", json!({"on": true})).await.unwrap();
+    assert_eq!(server.arrival().await.get("payload"), Some(&variant!(true)));
+    let mut other = Browser::connect(server.addr).await;
+    assert_eq!(other.next("layout").await["values"], json!({}));
+    server.send("switch", variant!(true)).await;
+    let seen = other.next("values").await;
+    assert_eq!(seen["values"], json!({"switch": {"value": true}}));
+}
+
+#[tokio::test]
+async fn slider_only_sends_values_in_range() {
+    let flow = controls(json!({}), json!({}), json!({"passthru": true}));
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.order("slider", json!({"value": 35})).await.unwrap();
+    assert_eq!(server.arrival().await.get("payload"), Some(&variant!(35)));
+    for bad in [json!(101), json!(-1), json!("50"), json!(null)] {
+        let refused = browser.order("slider", json!({"value": bad})).await;
+        assert!(refused.is_err(), "{bad}");
+    }
+    server.send("slider", variant!("nada")).await;
+    server.send("slider", variant!("60")).await;
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("payload"), Some(&variant!("60")), "passthru");
+    let mut other = Browser::connect(server.addr).await;
+    let values = &other.next("layout").await["values"];
+    assert_eq!(values["slider"]["value"], 60);
+}
+
+/// El permiso lo comprueba ferrored, no la página.
+#[tokio::test]
+async fn read_users_cannot_operate() {
+    let mut server = start(controls(json!({}), json!({}), json!({})), users()).await;
+    for (username, allowed) in [("luis", false), ("ana", true)] {
+        let mut browser = Browser::connect(server.addr).await;
+        browser
+            .send(json!({"auth": server.token(username).await}))
+            .await;
+        let result = browser.order("button", json!({"type": "click"})).await;
+        assert_eq!(result.is_ok(), allowed, "{username}: {result:?}");
+        // Saltarse el primer paso tampoco vale.
+        browser.send(json!({"go": 7})).await;
+        if allowed {
+            let msg = server.arrival().await;
+            assert_eq!(msg.get("_client.user.username"), Some(&variant!("ana")));
+        }
+        sleep(Duration::from_millis(50)).await;
+        server.assert_no_arrivals();
+    }
+}
+
+#[tokio::test]
+async fn disabled_widgets_reject_orders() {
+    let mut server = start(
+        controls(json!({}), json!({}), json!({})),
+        PanelSettings::default(),
+    )
+    .await;
+    let mut browser = Browser::connect(server.addr).await;
+    let click = json!({"type": "click"});
+    for (key, value, allowed) in [
+        ("enabled", false, false),
+        ("enabled", true, true),
+        ("visible", false, false),
+        ("visible", true, true),
+    ] {
+        let mut msg = ferrored::Msg::new();
+        msg.set(key, variant!(value)).unwrap();
+        server.runtime.send("button", msg).await.unwrap();
+        timeout(WAIT, async {
+            while browser.next("values").await["values"]["button"][key] != value {}
+        })
+        .await
+        .unwrap();
+        let result = browser.order("button", click.clone()).await;
+        assert_eq!(result.is_ok(), allowed, "{key}: {result:?}");
+    }
+    let group =
+        json!({"id": "group", "type": "ui-group", "page": "page", "width": 6, "disabled": "true"});
+    let mut flow = controls(json!({}), json!({}), json!({}));
+    let nodes = flow.as_array_mut().unwrap();
+    nodes.retain(|n| n["id"] != "group");
+    nodes.push(group);
+    server.redeploy(flow).await;
+    let mut browser = Browser::connect(server.addr).await;
+    assert!(browser.order("button", click.clone()).await.is_err());
+    assert!(browser.order("text", click.clone()).await.is_err());
+    assert!(browser.order("nada", click).await.is_err());
+}
+
+/// Lo que la página no confirma a tiempo no sale nunca.
+#[tokio::test]
+async fn late_orders_are_not_sent() {
+    let mut server = start(
+        controls(json!({}), json!({}), json!({})),
+        PanelSettings::default(),
+    )
+    .await;
+    let mut browser = Browser::connect(server.addr).await;
+    let order = json!({"order": 1, "widget": "button", "args": {"type": "click"}});
+    browser.send(order).await;
+    browser.next("confirm").await;
+    sleep(Duration::from_millis(2100)).await;
+    browser.send(json!({"go": 1})).await;
+    assert_eq!(browser.next("failed").await["failed"], 1);
+    server.assert_no_arrivals();
+}
+
+/// Si el flujo está atascado la orden falla, y el interruptor vuelve atrás.
+#[tokio::test]
+async fn orders_to_a_stuck_flow_fail() {
+    let mut flow = controls(json!({}), json!({"wires": [["stuck"]]}), json!({}));
+    let stuck = json!({"id": "stuck", "type": "stuck", "z": "tab", "wires": []});
+    flow.as_array_mut().unwrap().push(stuck);
+    let server = start(flow, PanelSettings::default()).await;
+    server.send("switch", variant!(false)).await;
+    for _ in 0..2000 {
+        let fill = server.runtime.send("stuck", ferrored::Msg::new());
+        if timeout(Duration::from_millis(50), fill).await.is_err() {
+            break;
+        }
+    }
+    let mut browser = Browser::connect(server.addr).await;
+    let result = browser.order("switch", json!({"on": true})).await;
+    assert!(result.unwrap_err().contains("saturado"));
+    let mut other = Browser::connect(server.addr).await;
+    let values = &other.next("layout").await["values"];
+    assert_eq!(values["switch"]["value"], false);
 }

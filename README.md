@@ -38,7 +38,7 @@ cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
-cargo run --features panel -- examples/panel.json   # un panel web con los valores de una bomba simulada en http://localhost:1880/dashboard
+cargo run --features panel -- examples/panel.json   # un panel web para ver y mandar una bomba simulada en http://localhost:1880/dashboard
 cargo run --features disenador -- --disenador mis-flujos.json   # el diseñador de ferrored en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
@@ -115,7 +115,10 @@ la vez, varios hilos.
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
 | `ui-base`, `ui-page`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija y cuaderno; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, pestañas, grupos como diálogo, clases CSS, `msg` a la página (`ui-control`) |
-| `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata, `msg.ui_update`, `msg.enabled`, `msg.visible` |
+| `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata, `msg.ui_update` |
+| `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos, `msg.ui_update` |
+| `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | `msg.ui_update` |
+| `ui-slider` | con la feature `panel`: mínimo, máximo, paso, al soltar o mientras se mueve (`outs`), `passthru`, campo de texto, colores | vertical, mínimo mayor que el máximo, `msg.ui_update` |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
@@ -1489,7 +1492,28 @@ depender de un navegador ni de la red.
   ferrored: hasta que llega un mensaje, el widget dice «sin datos todavía».
 - Si se corta la conexión, la página lo dice arriba, atenúa los valores, que son
   de antes, y vuelve a conectar sola. Un corte sin cierre (un cable suelto) se
-  nota en unos 12 segundos.
+  nota en unos 12 segundos, o en 2 si se intenta mandar algo.
+- `msg.enabled` y `msg.visible` deshabilitan y esconden cualquier widget.
+
+### Las órdenes
+
+Un botón, un interruptor o un deslizador no se quedan donde los pone el dedo:
+enseñan lo que ferrored confirma. Una orden vale 2 segundos. Si en ese tiempo
+no se confirma, el mando vuelve atrás y la página dice si la orden no ha salido
+o si no se sabe. Sin conexión los mandos se bloquean y **no se guarda nada para
+después**: tres clics con la red cortada no mandan nada al volver.
+
+Al pulsar, la página pide permiso y solo manda la orden si la respuesta llega a
+tiempo, así que tampoco sale tarde una que se haya quedado atascada en la red.
+
+ferrored comprueba cada orden (permiso, widget habilitado, valor dentro de los
+límites) sin fiarse de la página, y la apunta en el registro con quién la ha
+dado. Al flujo le llega en `msg._client`: `socketId`, `socketIp` y, si hay
+usuarios, `user.username`.
+
+Un botón que manda algo al apretar y otra cosa al soltar no sirve para mantener
+una máquina en marcha mientras se pulsa: si se corta la red con el botón
+apretado, la orden de soltar no llega.
 
 ### Diferencias con Dashboard 2
 
@@ -1502,6 +1526,16 @@ depender de un navegador ni de la red.
   registro y el panel se pinta lo más parecido posible.
 - Un widget sin grupo, o en un grupo sin página, es un error al desplegar; en
   Dashboard 2 no se ve.
+- Dashboard 2 guarda los clics hechos sin red y los envía al volver; ferrored no.
+- Tras arrancar, un interruptor o un deslizador sin valor dicen «sin datos
+  todavía» en vez de aparecer apagados o a cero. Al pulsar un interruptor así se
+  manda el valor de encendido.
+- Solo hay unos pocos iconos (`alert`, `arrow-*`, `bell`, `check`, `close`,
+  `fire`, `home`, `lightbulb`, `lock`, `minus`, `pause`, `play`, `plus`, `power`,
+  `refresh`, `stop`, `thermometer`, `water`); los demás no se pintan.
+- Los valores de un interruptor o un botón que salen del contexto se leen al
+  mandar, no al desplegar. `msg.payload` no numérico en un deslizador da un aviso.
+- `msg._client` no lleva `clientId`.
 - `ui-text` enseña los objetos como JSON y corta los textos de más de 10 000
   caracteres. `format` no se usa (Dashboard 2 tampoco lo usa).
 

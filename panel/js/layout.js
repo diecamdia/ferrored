@@ -1,29 +1,10 @@
 // Pinta una página del panel: el tema, los grupos y sus widgets en la rejilla.
 
 import { h } from './dom.js';
+import { textOn } from './style.js';
 import { createWidget } from './widgets.js';
 
 const root = document.documentElement;
-
-/** Un color CSS como [r, g, b], o `null` si no lo es. */
-function rgb(color) {
-  if (!CSS.supports('color', color)) return null;
-  const probe = h('span', { hidden: true });
-  probe.style.color = color;
-  document.body.append(probe);
-  const parts = getComputedStyle(probe).color.match(/[\d.]+/g)?.map(Number);
-  probe.remove();
-  return parts?.slice(0, 3) ?? null;
-}
-
-/** El texto que mejor se lee sobre un color: casi negro o blanco. */
-export function textOn(color) {
-  const parts = rgb(color);
-  if (!parts) return '#1d1e20';
-  const [r, g, b] = parts.map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
-  const light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return (light + 0.05) / 0.063 > 1.05 / (light + 0.05) ? '#1d1e20' : '#ffffff';
-}
 
 export function applyTheme(theme) {
   for (const name of ['surface', 'primary', 'page', 'group']) {
@@ -65,6 +46,14 @@ export function renderPage(page, container, context) {
       const widget = createWidget(spec, { ...context, disabled });
       widgets.set(spec.id, widget);
       const box = h('div', { className: 'widget' }, widget.element);
+      const { update } = widget;
+      widget.update = (state) => {
+        // `msg.visible` y `msg.enabled` valen para todos.
+        box.hidden = state.visible === false;
+        box.classList.toggle('apagado', disabled || state.enabled === false);
+        update(state);
+      };
+      widget.update({});
       placed.push({ box, group, spec, rows: spec.height || widget.rows || 1 });
       return box;
     });

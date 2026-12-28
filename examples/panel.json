@@ -96,6 +96,20 @@
         "groupType": "default"
     },
     {
+        "id": "9a0e1000000000e2",
+        "type": "ui-group",
+        "name": "Mandos",
+        "page": "9a0e1000000000d1",
+        "width": "6",
+        "height": "1",
+        "order": 2,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default"
+    },
+    {
         "id": "9a0e100000000001",
         "type": "inject",
         "z": "f1a0c0de00000028",
@@ -125,7 +139,7 @@
         "type": "function",
         "z": "f1a0c0de00000028",
         "name": "presión simulada",
-        "func": "const t = msg.payload / 1000;\nmsg.payload = Number((4 + 1.5 * Math.sin(t / 10) + Math.random() * 0.2).toFixed(2));\nreturn msg;",
+        "func": "const t = msg.payload / 1000;\nconst bomba = flow.get('bomba') ?? true;\nconst consigna = flow.get('consigna') ?? 4;\nconst antes = flow.get('presion') ?? 4;\nconst destino = bomba ? consigna + 0.3 * Math.sin(t / 5) : 0;\nconst presion = antes + (destino - antes) * 0.3;\nflow.set('presion', presion);\nmsg.payload = Number(presion.toFixed(2));\nreturn msg;",
         "outputs": 1,
         "timeout": 0,
         "noerr": 0,
@@ -228,5 +242,217 @@
         "x": 730,
         "y": 140,
         "wires": []
+    },
+    {
+        "id": "9a0e100000000007",
+        "type": "inject",
+        "z": "f1a0c0de00000028",
+        "name": "al arrancar",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "true",
+        "payloadType": "bool",
+        "x": 130,
+        "y": 240,
+        "wires": [
+            [
+                "9a0e100000000008"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000008",
+        "type": "ui-switch",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e2",
+        "width": 0,
+        "height": 0,
+        "className": "",
+        "topic": "topic",
+        "topicType": "msg",
+        "name": "",
+        "label": "Bomba en marcha",
+        "order": 1,
+        "passthru": true,
+        "decouple": false,
+        "style": "",
+        "layout": "row-spread",
+        "clickableArea": "switch",
+        "onvalue": "true",
+        "onvalueType": "bool",
+        "onicon": "",
+        "oncolor": "",
+        "offvalue": "false",
+        "offvalueType": "bool",
+        "officon": "",
+        "offcolor": "",
+        "x": 350,
+        "y": 240,
+        "wires": [
+            [
+                "9a0e100000000009"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000009",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "guarda bomba",
+        "func": "flow.set('bomba', msg.payload);\nreturn null;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 570,
+        "y": 240,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "9a0e10000000000a",
+        "type": "inject",
+        "z": "f1a0c0de00000028",
+        "name": "al arrancar",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "4",
+        "payloadType": "num",
+        "x": 130,
+        "y": 300,
+        "wires": [
+            [
+                "9a0e10000000000b"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e10000000000b",
+        "type": "ui-slider",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e2",
+        "width": 0,
+        "height": 0,
+        "className": "",
+        "topic": "topic",
+        "topicType": "msg",
+        "name": "",
+        "label": "Consigna (bar)",
+        "tooltip": "",
+        "order": 2,
+        "passthru": true,
+        "outs": "end",
+        "thumbLabel": "true",
+        "showTicks": "always",
+        "min": 0,
+        "max": "8",
+        "step": "0.5",
+        "iconPrepend": "",
+        "iconAppend": "",
+        "color": "",
+        "colorTrack": "",
+        "colorThumb": "",
+        "showTextField": false,
+        "x": 340,
+        "y": 300,
+        "wires": [
+            [
+                "9a0e10000000000c"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e10000000000c",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "guarda consigna",
+        "func": "flow.set('consigna', msg.payload);\nreturn null;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 580,
+        "y": 300,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "9a0e10000000000d",
+        "type": "ui-button",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e2",
+        "width": 0,
+        "height": 0,
+        "className": "",
+        "topic": "topic",
+        "topicType": "msg",
+        "name": "",
+        "label": "Vaciar",
+        "order": 3,
+        "emulateClick": false,
+        "tooltip": "Deja la presión a cero",
+        "color": "",
+        "bgcolor": "",
+        "icon": "water",
+        "iconPosition": "left",
+        "payload": "0",
+        "payloadType": "num",
+        "buttonColor": "",
+        "textColor": "",
+        "iconColor": "",
+        "enableClick": true,
+        "enablePointerdown": false,
+        "pointerdownPayload": "",
+        "pointerdownPayloadType": "str",
+        "enablePointerup": false,
+        "pointerupPayload": "",
+        "pointerupPayloadType": "str",
+        "x": 310,
+        "y": 360,
+        "wires": [
+            [
+                "9a0e10000000000e"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e10000000000e",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "vacía",
+        "func": "flow.set('presion', msg.payload);\nreturn null;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 550,
+        "y": 360,
+        "wires": [
+            []
+        ]
     }
 ]

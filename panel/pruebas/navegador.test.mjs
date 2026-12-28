@@ -128,7 +128,7 @@ test('el ejemplo se ve entero', async () => {
   const server = await start(JSON.parse(readFileSync(join(ROOT, 'examples/panel.json'), 'utf8')));
   const { page, problems, shot } = await server.open();
   await page.locator('.grupo').first().waitFor();
-  await page.waitForFunction(() => !document.querySelector('.sin-dato, .aviso-widget'));
+  await page.waitForFunction(() => !document.querySelector('.sin-dato:not([hidden]), .aviso-widget'));
   await shot('ejemplo');
   assert.deepEqual(problems, []);
 });

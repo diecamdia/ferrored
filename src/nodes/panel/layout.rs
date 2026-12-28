@@ -8,7 +8,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::text;
+use super::{button, slider, switch, text};
 use crate::flow::NodeConfig;
 
 /// Un panel, a partir de su `ui-base`.
@@ -20,10 +20,22 @@ pub struct Layout {
     pages: Vec<String>,
     /// Los widgets que se enseñan.
     pub widgets: Vec<String>,
+    /// Los que no aceptan órdenes, porque su página o su grupo están
+    /// deshabilitados.
+    pub blocked: HashSet<String>,
+    /// Si los mensajes de las órdenes llevan quién las da (`msg._client`).
+    pub client_data: bool,
     /// Los ids de todos los nodos del flujo.
     known: HashSet<String>,
     /// Lo que recibe la página.
     pub json: Value,
+}
+
+/// Los widgets, según se van encontrando.
+#[derive(Default)]
+struct Found {
+    shown: Vec<String>,
+    blocked: HashSet<String>,
 }
 
 /// Una propiedad de texto; vacía si falta.
@@ -117,7 +129,7 @@ impl Layout {
         warn_ignored(base, "headerContent", &["page"]);
 
         let mut routes: Vec<String> = Vec::new();
-        let mut widgets = Vec::new();
+        let mut widgets = Found::default();
         let mut pages = Vec::new();
         for page in children(base, "ui", &base.id) {
             if page.kind != "ui-page" {
@@ -147,7 +159,9 @@ impl Layout {
             name,
             root,
             pages: routes,
-            widgets,
+            widgets: widgets.shown,
+            blocked: widgets.blocked,
+            client_data: flag(base, "includeClientData", true),
             known: base.flow_nodes().map(|n| n.id.clone()).collect(),
         })
     }
@@ -163,12 +177,7 @@ impl Layout {
     }
 }
 
-fn describe_page(
-    base: &NodeConfig,
-    page: &NodeConfig,
-    route: &str,
-    widgets: &mut Vec<String>,
-) -> Value {
+fn describe_page(base: &NodeConfig, page: &NodeConfig, route: &str, widgets: &mut Found) -> Value {
     warn_ignored(page, "layout", &["grid", "flex", "notebook"]);
     warn_ignored(page, "className", &[]);
     let layout = match text(page, "layout") {
@@ -178,7 +187,7 @@ fn describe_page(
     let groups: Vec<Value> = children(base, "page", &page.id)
         .into_iter()
         .filter(|n| n.kind == "ui-group" && flag(n, "visible", true))
-        .map(|group| describe_group(base, group, widgets))
+        .map(|group| describe_group(base, page, group, widgets))
         .collect();
     json!({
         "id": page.id,
@@ -193,7 +202,13 @@ fn describe_page(
     })
 }
 
-fn describe_group(base: &NodeConfig, group: &NodeConfig, widgets: &mut Vec<String>) -> Value {
+fn describe_group(
+    base: &NodeConfig,
+    page: &NodeConfig,
+    group: &NodeConfig,
+    widgets: &mut Found,
+) -> Value {
+    let disabled = flag(page, "disabled", false) || flag(group, "disabled", false);
     warn_ignored(group, "className", &[]);
     warn_ignored(group, "groupType", &["default"]);
     let items: Vec<Value> = children(base, "group", &group.id)
@@ -203,10 +218,16 @@ fn describe_group(base: &NodeConfig, group: &NodeConfig, widgets: &mut Vec<Strin
             warn_ignored(widget, "className", &[]);
             let props = match widget.kind.as_str() {
                 "ui-text" => Some(text::props(widget)),
+                "ui-button" => Some(button::props(widget)),
+                "ui-switch" => Some(switch::props(widget)),
+                "ui-slider" => Some(slider::props(widget)),
                 _ => None,
             };
             if props.is_some() {
-                widgets.push(widget.id.clone());
+                widgets.shown.push(widget.id.clone());
+                if disabled {
+                    widgets.blocked.insert(widget.id.clone());
+                }
             }
             json!({
                 "id": widget.id,
@@ -223,7 +244,7 @@ fn describe_group(base: &NodeConfig, group: &NodeConfig, widgets: &mut Vec<Strin
         "name": group.name,
         // `disp` es como se llamaba antes `showTitle`.
         "title": flag(group, "showTitle", flag(group, "disp", true)),
-        "disabled": flag(group, "disabled", false),
+        "disabled": disabled,
         "width": cells(group, "width").max(1),
         "height": cells(group, "height"),
         "widgets": items,

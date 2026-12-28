@@ -39,22 +39,46 @@ impl Store {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Cambia una parte del estado de un widget, como `value`.
-    pub(super) fn set(&self, id: &str, key: &str, value: Value) {
+    /// Cambia una parte del estado de un widget, como `value`. Devuelve el
+    /// número de su último cambio.
+    pub(super) fn set(&self, id: &str, key: &str, value: Value) -> u64 {
         let mut entries = self.lock();
         let entry = match entries.get_mut(id) {
             Some(entry) => entry,
             None => entries.entry(id.to_string()).or_default(),
         };
         if entry.state.get(key) == Some(&value) {
-            return;
+            return entry.changed;
         }
         entry.state.insert(key.to_string(), value);
-        // Con el candado cogido: los números salen en orden.
+        self.touch(entry)
+    }
+
+    /// Apunta un cambio. Con el candado cogido, para que los números salgan en
+    /// orden.
+    fn touch(&self, entry: &mut Entry) -> u64 {
         self.version.send_modify(|version| {
             *version += 1;
             entry.changed = *version;
         });
+        entry.changed
+    }
+
+    pub(super) fn get(&self, id: &str, key: &str) -> Option<Value> {
+        self.lock().get(id)?.state.get(key).cloned()
+    }
+
+    /// Deshace un [`Store::set`] que devolvió `version`, salvo que el widget
+    /// haya cambiado después.
+    pub(super) fn restore(&self, id: &str, key: &str, value: Option<Value>, version: u64) {
+        let mut entries = self.lock();
+        if let Some(entry) = entries.get_mut(id).filter(|e| e.changed == version) {
+            match value {
+                Some(value) => entry.state.insert(key.to_string(), value),
+                None => entry.state.remove(key),
+            };
+            self.touch(entry);
+        }
     }
 
     /// Olvida los widgets que ya no están en los flujos.
@@ -88,6 +112,18 @@ impl Store {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn restoring_does_not_undo_later_changes() {
+        let store = Store::default();
+        let version = store.set("a", "value", json!(true));
+        store.restore("a", "value", None, version);
+        assert_eq!(store.get("a", "value"), None);
+        let version = store.set("a", "value", json!(true));
+        store.set("a", "value", json!(false));
+        store.restore("a", "value", None, version);
+        assert_eq!(store.get("a", "value"), Some(json!(false)));
+    }
 
     #[test]
     fn only_the_latest_change_of_each_widget() {
