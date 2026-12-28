@@ -242,7 +242,33 @@
 
   const asError = (thrown) => (thrown instanceof Error ? thrown : new Error(show(thrown)));
 
+  // Promesas rechazadas que nadie captura: son un error del nodo sin mensaje,
+  // como `node.error(texto)` (Node-RED termina el proceso). Al rechazarse aún
+  // se pueden capturar: como en Node.js, se avisa cuando no quedan microtareas.
+  const uncaught = new Map();
+  let watching = false;
+  const watch = () => {
+    if (watching) return;
+    watching = true;
+    host.defer(review);
+  };
+  const review = () => {
+    watching = false;
+    if (host.jobsPending()) return watch();
+    const reasons = [...uncaught.values()];
+    uncaught.clear();
+    for (const reason of reasons) host.uncaught(asError(reason));
+  };
+
   return {
+    rejected(promise, reason, handled) {
+      if (handled) {
+        uncaught.delete(promise);
+      } else {
+        uncaught.set(promise, reason);
+        watch();
+      }
+    },
     // Como en Node-RED, el resultado se entrega en una microtarea, detrás de
     // las que haya dejado en cola el código del usuario (un `.then` suelto).
     // Pero si el código no es asíncrono y no dejó ninguna, se entrega aquí
