@@ -7,6 +7,7 @@
 //! «reduce» aplica una expresión JSONata a cada mensaje de una secuencia
 //! para reducirla a un solo valor.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +18,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::warn;
 
+use super::sort::sorted;
 use super::split::{parse_byte_array, unescape};
 use crate::context::Scopes;
 use crate::flow::NodeConfig;
@@ -259,13 +261,15 @@ impl Reduce {
     fn reduce(&self, group: ReduceGroup, scopes: &Scopes) -> Result<Msg> {
         let mut accum = self.initial(scopes)?;
         let count = group.count.as_ref().map(Variant::to_json);
-        let mut msgs = group.msgs;
-        let index = |msg: &Msg| msg.get("parts.index").map_or(f64::NAN, to_number);
-        msgs.sort_by(|a, b| {
-            let order = index(a)
-                .partial_cmp(&index(b))
-                .unwrap_or(std::cmp::Ordering::Equal);
-            if self.right { order.reverse() } else { order }
+        let keyed = group
+            .msgs
+            .into_iter()
+            .map(|msg| (msg.get("parts.index").map_or(f64::NAN, to_number), msg))
+            .collect();
+        // Un índice que falta o no es un número cuenta como igual a todos, así
+        // que no es un orden total.
+        let msgs = sorted(keyed, self.right, |a: &f64, b| {
+            a.partial_cmp(b).unwrap_or(Ordering::Equal)
         });
         let mut last = None;
         for msg in msgs {

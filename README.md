@@ -531,6 +531,12 @@ Rust puro, suma unos 1,9 MB al binario). Diferencias:
   recursiva), para no bloquear el nodo ni desbordar la pila. Node-RED no
   tiene esos límites.
 - Un resultado `undefined` deja el mensaje sin `msg.payload`.
+- `msg.parts.index` se compara siempre como número, también si es un texto
+  (Node-RED compara dos textos letra a letra: `"10"` antes que `"9"`). Un
+  índice que falta o no es un número cuenta como igual a cualquier otro: el
+  orden depende entonces solo de cómo llegaron los mensajes, y puede no ser
+  el mismo que en Node-RED, donde lo decide el algoritmo de V8. Si no es
+  válido ninguno, se quedan como llegaron.
 - Los bytes llegan a la expresión como en Node.js al pasarlos a JSON:
   `{"type": "Buffer", "data": [...]}`.
 - Las demás propiedades de tipo JSONata (en `change`, `switch`, `inject`…)

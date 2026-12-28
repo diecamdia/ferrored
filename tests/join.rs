@@ -511,6 +511,74 @@ async fn reduce_concatenation_in_order_and_reversed() {
     }
 }
 
+/// Reduce una secuencia con estos índices (`None`: sin `msg.parts.index`) y
+/// devuelve en qué orden se recorrieron los mensajes, por orden de llegada.
+async fn reduce_order(indices: &[Option<Value>], right: bool) -> Vec<usize> {
+    let (rt, mut rx) = deploy(join_flow(reduce("$A & payload & ' '", "", "str", "", right)));
+    for (i, index) in indices.iter().enumerate() {
+        let mut parts = json!({"id": "g", "count": indices.len()});
+        if let Some(index) = index {
+            parts["index"] = index.clone();
+        }
+        send(&rt, "jn", with(i.to_string(), json!({"parts": parts}))).await;
+    }
+    let msg = out(&mut rx).await;
+    let order = msg.get("payload").and_then(Variant::as_str).unwrap();
+    order.split_whitespace().map(|i| i.parse().unwrap()).collect()
+}
+
+/// Con índices que faltan o no son números la comparación no es un orden
+/// total: antes, `sort_by` provocaba un `panic` y el nodo dejaba de responder.
+#[tokio::test(start_paused = true)]
+async fn reduce_with_invalid_indices_does_not_panic() {
+    for count in [21, 50, 100, 500, 2000] {
+        let indices: Vec<Option<Value>> = (0..count)
+            .map(|i| match (i * 7919) % 5 {
+                0 => None,
+                1 => Some(json!("no es un número")),
+                2 => Some(json!(null)),
+                _ => Some(json!((i * 7919) % 2003)),
+            })
+            .collect();
+        for right in [false, true] {
+            let order = reduce_order(&indices, right).await;
+            // No se pierde ni se repite ningún mensaje.
+            let mut seen = order.clone();
+            seen.sort_unstable();
+            assert_eq!(seen, (0..count).collect::<Vec<_>>());
+            // Y el orden solo depende de los índices y de cómo llegaron.
+            assert_eq!(order, reduce_order(&indices, right).await, "{count} {right}");
+        }
+    }
+}
+
+/// Sin ningún índice válido, los mensajes se quedan como llegaron.
+#[tokio::test(start_paused = true)]
+async fn reduce_without_indices_keeps_arrival_order() {
+    for right in [false, true] {
+        let order = reduce_order(&vec![None; 100], right).await;
+        assert_eq!(order, (0..100).collect::<Vec<_>>());
+    }
+}
+
+/// Los índices repetidos conservan el orden de llegada, también al revés.
+#[tokio::test(start_paused = true)]
+async fn reduce_with_repeated_indices_is_stable() {
+    // Con decimales, negativos y números en forma de texto.
+    let index = |i: usize| ((i * 7919) % 37) as f64 / 2.0 - 5.0;
+    let indices: Vec<Option<Value>> = (0..300)
+        .map(|i| match i % 2 {
+            0 => Some(json!(index(i))),
+            _ => Some(json!(index(i).to_string())),
+        })
+        .collect();
+    let mut expected: Vec<usize> = (0..300).collect();
+    expected.sort_by(|&a, &b| index(a).total_cmp(&index(b)));
+    assert_eq!(reduce_order(&indices, false).await, expected);
+    expected.sort_by(|&a, &b| index(b).total_cmp(&index(a)).then(a.cmp(&b)));
+    assert_eq!(reduce_order(&indices, true).await, expected);
+}
+
 #[tokio::test(start_paused = true)]
 async fn reduce_index_and_count_variables() {
     let (rt, mut rx) = deploy(join_flow(reduce(
