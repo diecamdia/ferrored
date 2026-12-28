@@ -3,8 +3,10 @@
 // `online` solo la tienen los mandos. Lo que viene de un
 // flujo se pinta siempre como texto, nunca como HTML.
 
+import { chart } from './chart.js';
 import { button, slider, toggle } from './controls.js';
 import { h } from './dom.js';
+import { gauge } from './gauge.js';
 import { style } from './style.js';
 
 const LAYOUTS = ['row-left', 'row-center', 'row-right', 'row-spread', 'col-center'];
@@ -39,7 +41,7 @@ function missing(spec) {
   };
 }
 
-const WIDGETS = { 'ui-text': text, 'ui-button': button, 'ui-switch': toggle, 'ui-slider': slider };
+const WIDGETS = { 'ui-text': text, 'ui-button': button, 'ui-switch': toggle, 'ui-slider': slider, 'ui-gauge': gauge, 'ui-chart': chart };
 
 export function createWidget(spec, context) {
   if (spec.type === 'ui-spacer') return spacer();

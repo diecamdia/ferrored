@@ -59,14 +59,20 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
 const ASSETS: &[Asset] = assets![
     "index.html" => "panel/index.html",
     "estilo.css" => "panel/estilo.css",
+    "js/chart.js" => "panel/js/chart.js",
     "js/connection.js" => "panel/js/connection.js",
     "js/controls.js" => "panel/js/controls.js",
     "js/dom.js" => "disenador/js/dom.js",
+    "js/gauge.js" => "panel/js/gauge.js",
     "js/icons.js" => "panel/js/icons.js",
     "js/layout.js" => "panel/js/layout.js",
     "js/main.js" => "panel/js/main.js",
     "js/style.js" => "panel/js/style.js",
     "js/widgets.js" => "panel/js/widgets.js",
+    // uPlot 1.6.32 (MIT), tal como viene en npm.
+    "vendor/uPlot.LICENSE" => "panel/vendor/uPlot.LICENSE",
+    "vendor/uPlot.min.css" => "panel/vendor/uPlot.min.css",
+    "vendor/uPlot.min.js" => "panel/vendor/uPlot.min.js",
 ];
 
 /// Navegadores conectados a la vez a un panel.

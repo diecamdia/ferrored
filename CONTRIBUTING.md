@@ -219,6 +219,7 @@ llegar con la CI en verde.
   orden de salida de delay».
 - **R8.5** El PR parte de `main` actualizado y no incluye commits de otras
   ramas ni ficheros generados (`target/`, binarios, ficheros del editor).
+  Excepción: `panel/vendor/`, con uPlot tal como viene en npm y su licencia.
 
 ## Lista de comprobación
 

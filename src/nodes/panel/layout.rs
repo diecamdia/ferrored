@@ -8,7 +8,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::{button, slider, switch, text};
+use super::{button, chart, gauge, slider, switch, text};
 use crate::flow::NodeConfig;
 
 /// Un panel, a partir de su `ui-base`.
@@ -220,6 +220,8 @@ fn describe_group(
                 "ui-text" => Some(text::props(widget)),
                 "ui-button" => Some(button::props(widget)),
                 "ui-switch" => Some(switch::props(widget)),
+                "ui-gauge" => Some(gauge::props(widget)),
+                "ui-chart" => Some(chart::props(widget)),
                 "ui-slider" => Some(slider::props(widget)),
                 _ => None,
             };

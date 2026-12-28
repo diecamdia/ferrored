@@ -815,3 +815,168 @@ async fn orders_to_a_stuck_flow_fail() {
     let values = &other.next("layout").await["values"];
     assert_eq!(values["switch"]["value"], false);
 }
+
+/// Un `ui-chart` como lo exporta Dashboard 2, con otros valores.
+fn chart(fields: Value) -> Value {
+    let mut node = json!({"id": "chart", "type": "ui-chart", "z": "tab", "group": "group", "label": "Caudal",
+        "chartType": "line", "category": "topic", "categoryType": "msg", "xAxisProperty": "",
+        "xAxisPropertyType": "timestamp", "xAxisType": "time", "xmin": "", "xmax": "", "yAxisProperty": "payload",
+        "yAxisPropertyType": "msg", "ymin": "", "ymax": "", "action": "append", "stackSeries": false,
+        "pointShape": "circle", "pointRadius": 4, "showLegend": true, "removeOlder": 1, "removeOlderUnit": "3600",
+        "removeOlderPoints": "", "colors": ["#0095ff", "#ff0000"], "textColor": ["#666666"],
+        "textColorDefault": true, "gridColor": ["#e5e5e5"], "gridColorDefault": true, "interpolation": "linear",
+        "wires": [["sink"]]});
+    let fields = fields.as_object().unwrap().clone();
+    node.as_object_mut().unwrap().extend(fields);
+    panel(json!([node, {"id": "sink", "type": "sink", "z": "tab", "wires": []}]))
+}
+
+impl Server {
+    /// Manda un mensaje a la gráfica y espera a que salga por el otro lado.
+    async fn plot(&mut self, msg: Value) {
+        let ferrored::Variant::Object(msg) = ferrored::Variant::from(msg) else {
+            panic!("un mensaje es un objeto");
+        };
+        let msg = ferrored::Msg::from_object(msg);
+        self.runtime.send("chart", msg).await.unwrap();
+        self.arrival().await;
+    }
+
+    /// Las series de la gráfica, como las ve una pantalla nueva.
+    async fn series(&self) -> Value {
+        let mut browser = Browser::connect(self.addr).await;
+        let first = browser.next("layout").await;
+        first["values"]["chart"]["chart"]["series"].clone()
+    }
+}
+
+#[tokio::test]
+async fn chart_sends_history_and_then_only_new_points() {
+    let mut server = start(chart(json!({})), PanelSettings::default()).await;
+    server.plot(json!({"topic": "a", "payload": 1})).await;
+    server.plot(json!({"topic": "b", "payload": "2.5"})).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let first = browser.next("layout").await["values"]["chart"]["chart"].clone();
+    assert_eq!(first["reset"], true);
+    assert_eq!(first["series"]["a"][1], json!([1.0]));
+    assert_eq!(first["series"]["b"][1], json!([2.5]));
+    let x = first["series"]["a"][0][0].as_f64().unwrap();
+    assert!((x - chrono::Utc::now().timestamp_millis() as f64).abs() < 10_000.0);
+
+    server.plot(json!({"topic": "a", "payload": 3})).await;
+    let news = browser.next("values").await["values"]["chart"]["chart"].clone();
+    assert_eq!(news["reset"], false);
+    assert_eq!(news["series"].as_object().unwrap().len(), 1);
+    assert_eq!(news["series"]["a"][1], json!([3.0]));
+
+    // Sin números no se pinta nada, pero el mensaje sigue su camino.
+    server.plot(json!({"topic": "a", "payload": "hola"})).await;
+    server.plot(json!({"enabled": false})).await;
+    assert_eq!(server.series().await["a"][1], json!([1.0, 3.0]));
+    // Sobrevive a un despliegue.
+    server.redeploy(chart(json!({"label": "Otro"}))).await;
+    assert_eq!(server.series().await["a"][1], json!([1.0, 3.0]));
+    // Un array vacío la borra, y `replace` cambia lo que hay.
+    server.plot(json!({"payload": []})).await;
+    assert_eq!(server.series().await, json!({}));
+    server.plot(json!({"topic": "a", "payload": 1})).await;
+    server
+        .plot(json!({"topic": "a", "payload": 2, "action": "replace"}))
+        .await;
+    assert_eq!(server.series().await["a"][1], json!([2.0]));
+}
+
+#[tokio::test]
+async fn chart_reads_points_from_objects() {
+    let old = json!({"xAxisType": "linear", "xAxisProperty": "t", "xAxisPropertyType": "property",
+        "yAxisProperty": "v.x", "yAxisPropertyType": "property", "category": "s", "categoryType": "property"});
+    let mut server = start(chart(old), PanelSettings::default()).await;
+    server
+        .plot(json!({"payload": [{"t": 1, "v": {"x": 10}, "s": "a"}, {"t": 2, "v": {"x": 20}, "s": "b"}, {"t": 3}]}))
+        .await;
+    assert_eq!(
+        server.series().await,
+        json!({"a": [[1.0], [10.0]], "b": [[2.0], [20.0]]})
+    );
+
+    // Varias series de un mismo objeto, con su nombre.
+    let by_keys = json!({"xAxisType": "category", "xAxisProperty": "dia", "xAxisPropertyType": "property",
+        "category": r#"{"t": "Temperatura", "h": ""}"#, "categoryType": "json", "chartType": "bar"});
+    server.redeploy(chart(by_keys)).await;
+    server
+        .plot(json!({"payload": {"dia": "lunes", "t": 20, "h": 50}}))
+        .await;
+    server
+        .plot(json!({"payload": {"dia": "martes", "t": 21}}))
+        .await;
+    server
+        .plot(json!({"payload": {"dia": "lunes", "t": 25}}))
+        .await;
+    let series = server.series().await;
+    assert_eq!(series["Temperatura"], json!([[1.0, 0.0], [21.0, 25.0]]));
+    assert_eq!(series["h"], json!([[0.0], [50.0]]));
+
+    // Fechas como texto y un valor en otra propiedad.
+    let dated = json!({"xAxisProperty": "cuando", "xAxisPropertyType": "msg", "yAxisProperty": "medida.valor",
+        "removeOlder": 0, "category": "Nivel", "categoryType": "str"});
+    server.redeploy(chart(dated)).await;
+    server
+        .plot(json!({"cuando": "2026-01-02T03:04:05Z", "medida": {"valor": 7}, "payload": "x"}))
+        .await;
+    assert_eq!(
+        server.series().await,
+        json!({"Nivel": [[1_767_323_045_000.0], [7.0]]})
+    );
+}
+
+#[tokio::test]
+async fn unsupported_chart_types_leave_a_notice() {
+    let mut server = start(chart(json!({"chartType": "pie"})), PanelSettings::default()).await;
+    server.plot(json!({"payload": 1})).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let first = browser.next("layout").await;
+    let widgets = &first["layout"]["pages"][0]["groups"][0]["widgets"];
+    let widgets = widgets.as_array().unwrap();
+    let chart = widgets.iter().find(|w| w["id"] == "chart").unwrap();
+    assert_eq!(chart["props"], json!({"unsupported": "pie"}));
+}
+
+#[tokio::test]
+async fn gauge_shows_numbers_and_forwards_them() {
+    let gauge = json!({"id": "chart", "type": "ui-gauge", "z": "tab", "group": "group", "gtype": "gauge-half",
+        "gstyle": "needle", "title": "Nivel", "units": "l", "min": 0, "max": "100", "value": "nivel",
+        "valueType": "msg", "segments": [{"from": "50", "color": "#f00"}, {"from": 0, "color": "#0f0", "text": "bajo"}],
+        "wires": [["sink"]]});
+    let sink = json!({"id": "sink", "type": "sink", "z": "tab", "wires": []});
+    let mut server = start(panel(json!([gauge, sink])), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let first = browser.next("layout").await;
+    let widgets = first["layout"]["pages"][0]["groups"][0]["widgets"].clone();
+    let gauge = widgets
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "chart");
+    let props = &gauge.unwrap()["props"];
+    assert_eq!(props["max"], 100.0);
+    assert_eq!(props["segments"][0]["text"], "bajo", "ordenados: {props}");
+
+    let mut msg = ferrored::Msg::with_payload(variant!("otro"));
+    msg.set("nivel", variant!("42.5")).unwrap();
+    server.runtime.send("chart", msg).await.unwrap();
+    assert_eq!(
+        server.arrival().await.get("payload"),
+        Some(&variant!("42.5"))
+    );
+    assert_eq!(
+        browser.next("values").await["values"]["chart"]["value"],
+        42.5
+    );
+    // Sin la propiedad se usa el payload; sin número no cambia.
+    server.send("chart", variant!(7)).await;
+    server.send("chart", variant!("nada")).await;
+    server.arrival().await;
+    server.arrival().await;
+    let mut other = Browser::connect(server.addr).await;
+    assert_eq!(other.next("layout").await["values"]["chart"]["value"], 7.0);
+}

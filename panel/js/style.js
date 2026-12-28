@@ -28,3 +28,9 @@ export function textOn(color) {
   const light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   return (light + 0.05) / 0.063 > 1.05 / (light + 0.05) ? '#1d1e20' : '#ffffff';
 }
+
+/** El color con esa opacidad. */
+export function translucent(color, alpha) {
+  const [r, g, b] = rgb(color) ?? [128, 128, 128];
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}

@@ -1,0 +1,360 @@
+//! `ui-chart`: líneas, áreas, barras y puntos.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use serde_json::{Value, json};
+use tracing::warn;
+
+use super::check_place;
+use super::control::{receive, tell};
+use super::history::{Axis, Limits, NewPoint, X};
+use super::layout::{flag, number, text};
+use super::store::Store;
+use crate::flow::NodeConfig;
+use crate::msg::{Msg, get_path};
+use crate::runtime::{Node, NodeContext};
+use crate::value::{to_js_string, to_number};
+use crate::variant::Variant;
+
+/// Los tipos que se pintan; los demás dejan un aviso en su sitio.
+const SUPPORTED: [&str; 4] = ["line", "area", "bar", "scatter"];
+
+/// De dónde sale el nombre de la serie.
+enum Naming {
+    /// Una propiedad del mensaje.
+    Msg(String),
+    Fixed(String),
+    /// Una propiedad de cada punto.
+    Property(String),
+    /// Varias propiedades de cada punto, con el nombre que se enseña.
+    Keys(Vec<(String, String)>),
+}
+
+/// De dónde sale X.
+enum Across {
+    Now,
+    Msg(String),
+    Fixed(String),
+    Property(String),
+}
+
+struct Chart {
+    store: Arc<Store>,
+    supported: bool,
+    naming: Naming,
+    across: Across,
+    axis: Axis,
+    /// La propiedad de Y y si es del mensaje (si no, de cada punto).
+    y: String,
+    y_of_msg: bool,
+    /// Cada mensaje sustituye a los anteriores.
+    replace: bool,
+    limits: Limits,
+}
+
+fn axis(cfg: &NodeConfig) -> Axis {
+    match text(cfg, "xAxisType") {
+        "linear" => Axis::Linear,
+        "category" => Axis::Category,
+        _ => Axis::Time,
+    }
+}
+
+pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
+    check_place(cfg)?;
+    let kind = kind(cfg);
+    let supported = SUPPORTED.contains(&kind);
+    if !supported {
+        warn!(
+            "[{}] las gráficas de tipo «{kind}» no están soportadas todavía: en su sitio sale un aviso",
+            cfg.label()
+        );
+    }
+    let category = text(cfg, "category");
+    let naming = match text(cfg, "categoryType") {
+        "json" => Naming::Keys(keys(cfg)?),
+        "property" if !category.is_empty() => Naming::Property(category.into()),
+        "msg" | "" if !category.is_empty() => Naming::Msg(category.into()),
+        _ => Naming::Fixed(category.into()),
+    };
+    let x = text(cfg, "xAxisProperty");
+    let across = match text(cfg, "xAxisPropertyType") {
+        "str" => Across::Fixed(x.into()),
+        "msg" if !x.is_empty() => Across::Msg(x.into()),
+        "property" if !x.is_empty() => Across::Property(x.into()),
+        _ => Across::Now,
+    };
+    let y = text(cfg, "yAxisProperty");
+    let by_keys = matches!(naming, Naming::Keys(_));
+    let positive = |name| number(cfg, name).filter(|n| *n > 0.0);
+    Ok(Box::new(Chart {
+        store: store.clone(),
+        supported,
+        naming,
+        across,
+        axis: axis(cfg),
+        y: y.into(),
+        y_of_msg: text(cfg, "yAxisPropertyType") == "msg" && !y.is_empty() && !by_keys,
+        replace: text(cfg, "action") == "replace",
+        limits: Limits {
+            age: positive("removeOlder")
+                .map(|n| n * positive("removeOlderUnit").unwrap_or(3600.0) * 1000.0),
+            points: positive("removeOlderPoints").map(|n| n as usize),
+        },
+    }))
+}
+
+fn kind(cfg: &NodeConfig) -> &str {
+    match text(cfg, "chartType") {
+        "" => "line",
+        kind => kind,
+    }
+}
+
+/// Las series de un JSON: `["a", "b"]` o `{"a": "Nombre de a"}`.
+fn keys(cfg: &NodeConfig) -> Result<Vec<(String, String)>> {
+    let json: Value = match cfg.props.get("category") {
+        Some(Value::String(text)) => serde_json::from_str(text)
+            .map_err(|e| anyhow::anyhow!("las series no son un JSON válido: {e}"))?,
+        Some(other) => other.clone(),
+        None => Value::Null,
+    };
+    let own = |key: &str| (key.to_string(), key.to_string());
+    Ok(match &json {
+        Value::Array(keys) => keys.iter().filter_map(Value::as_str).map(own).collect(),
+        Value::Object(names) => names
+            .iter()
+            .map(|(key, name)| match name {
+                Value::String(name) if !name.is_empty() => (key.clone(), name.clone()),
+                Value::Number(name) => (key.clone(), name.to_string()),
+                _ => own(key),
+            })
+            .collect(),
+        Value::String(key) => vec![own(key)],
+        _ => anyhow::bail!("las series tienen que ser un array o un objeto JSON"),
+    })
+}
+
+pub fn props(cfg: &NodeConfig) -> Value {
+    let kind = kind(cfg);
+    if !SUPPORTED.contains(&kind) {
+        return json!({"unsupported": kind});
+    }
+    // Un color suelto viene a veces dentro de un array.
+    let color = |name: &str| {
+        if flag(cfg, &format!("{name}Default"), true) {
+            return Value::Null;
+        }
+        match cfg.props.get(name) {
+            Some(Value::Array(colors)) => colors.first().cloned().unwrap_or_default(),
+            other => other.cloned().unwrap_or_default(),
+        }
+    };
+    let axis = axis(cfg);
+    json!({
+        "label": text(cfg, "label"),
+        "kind": kind,
+        "axis": match axis {
+            Axis::Time => "time",
+            Axis::Linear => "linear",
+            Axis::Category => "category",
+        },
+        "stacked": kind == "area" || (kind == "bar" && flag(cfg, "stackSeries", false)),
+        "interpolation": text(cfg, "interpolation"),
+        "xLabel": text(cfg, "xAxisLabel"),
+        "yLabel": text(cfg, "yAxisLabel"),
+        // En un eje de tiempo no se usan: son números sueltos.
+        "xmin": number(cfg, "xmin").filter(|_| axis == Axis::Linear),
+        "xmax": number(cfg, "xmax").filter(|_| axis == Axis::Linear),
+        "ymin": number(cfg, "ymin"),
+        "ymax": number(cfg, "ymax"),
+        "points": flag(cfg, "pointShape", true),
+        "pointRadius": number(cfg, "pointRadius").unwrap_or(4.0).clamp(0.0, 30.0),
+        "legend": flag(cfg, "showLegend", true),
+        "maxPoints": number(cfg, "removeOlderPoints").filter(|n| *n > 0.0),
+        "colors": cfg.props.get("colors").cloned().unwrap_or_default(),
+        "textColor": color("textColor"),
+        "gridColor": color("gridColor"),
+    })
+}
+
+/// La propiedad de un punto; si no es un objeto, no tiene ninguna.
+fn property<'a>(point: &'a Variant, path: &str) -> Option<&'a Variant> {
+    get_path(point.as_object()?, path)
+}
+
+/// El instante de una fecha, en ms, como `new Date(…)`.
+fn instant(value: &Variant) -> Option<f64> {
+    let Some(text) = value.as_str().map(str::trim) else {
+        return Some(to_number(value)).filter(|ms| ms.is_finite());
+    };
+    if let Ok(date) = DateTime::parse_from_rfc3339(text) {
+        return Some(date.timestamp_millis() as f64);
+    }
+    // Sin zona, la hora es local y el día suelto, UTC: como en JavaScript.
+    for format in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+    ] {
+        if let Ok(date) = NaiveDateTime::parse_from_str(text, format) {
+            return Some(
+                Local
+                    .from_local_datetime(&date)
+                    .earliest()?
+                    .timestamp_millis() as f64,
+            );
+        }
+    }
+    if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return Some(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis() as f64);
+    }
+    text.parse().ok().filter(|ms: &f64| ms.is_finite())
+}
+
+fn numeric(value: &Variant) -> Option<f64> {
+    if value.as_str().is_some_and(|text| text.trim().is_empty()) {
+        return None;
+    }
+    Some(to_number(value)).filter(|n| n.is_finite())
+}
+
+impl Chart {
+    fn across(&self, point: &Variant, msg: &Msg, now: f64) -> Option<X> {
+        let fixed;
+        let value = match &self.across {
+            Across::Now => None,
+            Across::Msg(path) => Some(msg.get(path)?),
+            Across::Fixed(value) => {
+                fixed = Variant::from(value.as_str());
+                Some(&fixed)
+            }
+            // Un número suelto no tiene propiedades: va con la hora.
+            Across::Property(_) if point.as_object().is_none() => None,
+            Across::Property(path) => Some(property(point, path)?),
+        };
+        Some(match (self.axis, value) {
+            (Axis::Category, Some(value)) => X::Category(to_js_string(value)),
+            (Axis::Category, None) => X::Category(String::new()),
+            (Axis::Time, Some(value)) => X::Number(instant(value)?),
+            (Axis::Linear, Some(value)) => X::Number(numeric(value)?),
+            (_, None) => X::Number(now),
+        })
+    }
+
+    /// Los puntos que salen de un valor: uno o, si las series son varias
+    /// propiedades suyas, uno por cada una que tenga. Vacío si no hay números.
+    fn points(&self, point: &Variant, msg: &Msg, now: f64) -> Vec<NewPoint> {
+        let Some(x) = self.across(point, msg, now) else {
+            return Vec::new();
+        };
+        let name = |value: Option<&Variant>| match value {
+            None | Some(Variant::Null) => String::new(),
+            Some(value) => to_js_string(value),
+        };
+        let series = match &self.naming {
+            Naming::Keys(keys) => {
+                return keys
+                    .iter()
+                    .filter_map(|(key, name)| {
+                        Some(NewPoint {
+                            series: name.clone(),
+                            x: x.clone(),
+                            y: numeric(property(point, key)?)?,
+                        })
+                    })
+                    .collect();
+            }
+            Naming::Fixed(name) => name.clone(),
+            Naming::Msg(path) => name(msg.get(path)),
+            Naming::Property(path) => name(property(point, path)),
+        };
+        let y = match point {
+            Variant::Object(_) if self.y_of_msg => msg.get(&self.y),
+            Variant::Object(_) => property(point, if self.y.is_empty() { "y" } else { &self.y }),
+            point => Some(point),
+        };
+        let y = y.and_then(numeric);
+        y.map(|y| NewPoint { series, x, y }).into_iter().collect()
+    }
+}
+
+#[async_trait]
+impl Node for Chart {
+    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        let axis = self.axis;
+        self.store
+            .chart(ctx.id(), |history, version| history.set_axis(axis, version));
+        Ok(())
+    }
+
+    async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
+        receive(&mut msg, &self.store, ctx);
+        if self.supported {
+            self.draw(&msg, ctx);
+        }
+        ctx.send(msg).await;
+        Ok(())
+    }
+}
+
+impl Chart {
+    fn draw(&self, msg: &Msg, ctx: &NodeContext) {
+        // Si Y es otra propiedad del mensaje, el payload no es lo que se pinta.
+        let outside = self.y_of_msg
+            && self.y != "payload"
+            && !self.y.starts_with("payload.")
+            && !self.y.starts_with("payload[");
+        let now = Utc::now().timestamp_millis() as f64;
+        let points: Vec<NewPoint> = match msg.get("payload") {
+            Some(Variant::Array(points)) if points.is_empty() => {
+                self.store
+                    .chart(ctx.id(), |history, version| history.clear(version));
+                return;
+            }
+            Some(Variant::Array(points)) if !outside => points
+                .iter()
+                .flat_map(|point| self.points(point, msg, now))
+                .collect(),
+            Some(point @ Variant::Object(_)) => self.points(point, msg, now),
+            payload => {
+                let value = if self.y_of_msg {
+                    msg.get(&self.y)
+                } else {
+                    payload
+                };
+                match value {
+                    Some(value) => self.points(value, msg, now),
+                    // Puede ser un mensaje solo con `enabled`, por ejemplo.
+                    None => return,
+                }
+            }
+        };
+        if points.is_empty() {
+            tell(ctx, "el mensaje no trae ningún número para la gráfica");
+            return;
+        }
+        let action = msg.get("action").and_then(Variant::as_str);
+        let replace = match action {
+            Some("replace") => true,
+            Some("append") => false,
+            _ => self.replace,
+        };
+        let limits = self.limits;
+        let fit = self.store.chart(ctx.id(), |history, version| {
+            if replace {
+                history.clear(version);
+            }
+            history.add(points, limits, now, version)
+        });
+        if !fit {
+            tell(
+                ctx,
+                "la gráfica tiene demasiadas series o categorías: las nuevas no se pintan",
+            );
+        }
+    }
+}

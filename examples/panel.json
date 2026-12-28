@@ -110,6 +110,20 @@
         "groupType": "default"
     },
     {
+        "id": "9a0e1000000000e3",
+        "type": "ui-group",
+        "name": "Presión",
+        "page": "9a0e1000000000d1",
+        "width": "12",
+        "height": "1",
+        "order": 3,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default"
+    },
+    {
         "id": "9a0e100000000001",
         "type": "inject",
         "z": "f1a0c0de00000028",
@@ -151,7 +165,9 @@
         "wires": [
             [
                 "9a0e100000000003",
-                "9a0e100000000004"
+                "9a0e100000000004",
+                "9a0e10000000000f",
+                "9a0e100000000010"
             ]
         ]
     },
@@ -451,6 +467,122 @@
         "libs": [],
         "x": 550,
         "y": 360,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "9a0e10000000000f",
+        "type": "ui-gauge",
+        "z": "f1a0c0de00000028",
+        "name": "",
+        "group": "9a0e1000000000e3",
+        "order": 1,
+        "value": "payload",
+        "valueType": "msg",
+        "width": "3",
+        "height": "4",
+        "gtype": "gauge-half",
+        "gstyle": "needle",
+        "title": "Ahora",
+        "alwaysShowTitle": false,
+        "floatingTitlePosition": "top-left",
+        "units": "bar",
+        "icon": "",
+        "prefix": "",
+        "suffix": "",
+        "segments": [
+            {
+                "from": "0",
+                "color": "#c98500",
+                "text": "baja",
+                "textType": "label"
+            },
+            {
+                "from": "3",
+                "color": "#0b6e4f",
+                "text": "normal",
+                "textType": "label"
+            },
+            {
+                "from": "5",
+                "color": "#c0392b",
+                "text": "alta",
+                "textType": "label"
+            }
+        ],
+        "min": 0,
+        "max": "8",
+        "sizeThickness": 16,
+        "sizeGap": 4,
+        "sizeKeyThickness": 8,
+        "styleRounded": false,
+        "styleGlow": false,
+        "className": "",
+        "x": 520,
+        "y": 180,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "9a0e100000000010",
+        "type": "ui-chart",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e3",
+        "name": "",
+        "label": "Últimos 10 minutos (bar)",
+        "order": 2,
+        "chartType": "line",
+        "category": "Presión",
+        "categoryType": "str",
+        "xAxisLabel": "",
+        "xAxisProperty": "",
+        "xAxisPropertyType": "timestamp",
+        "xAxisType": "time",
+        "xAxisFormat": "",
+        "xAxisFormatType": "auto",
+        "xmin": "",
+        "xmax": "",
+        "yAxisLabel": "",
+        "yAxisProperty": "payload",
+        "yAxisPropertyType": "msg",
+        "ymin": "0",
+        "ymax": "8",
+        "bins": 10,
+        "action": "append",
+        "stackSeries": false,
+        "pointShape": "false",
+        "pointRadius": 4,
+        "showLegend": false,
+        "removeOlder": "10",
+        "removeOlderUnit": "60",
+        "removeOlderPoints": "",
+        "colors": [
+            "#0b6e4f",
+            "#c98500",
+            "#c0392b",
+            "#2a78d6",
+            "#7a5cc9",
+            "#d62728",
+            "#ff9896",
+            "#9467bd",
+            "#c5b0d5"
+        ],
+        "textColor": [
+            "#666666"
+        ],
+        "textColorDefault": true,
+        "gridColor": [
+            "#e5e5e5"
+        ],
+        "gridColorDefault": true,
+        "width": "9",
+        "height": "4",
+        "className": "",
+        "interpolation": "linear",
+        "x": 560,
+        "y": 20,
         "wires": [
             []
         ]
