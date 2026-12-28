@@ -10,6 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 
+use super::history::History;
+
 /// El estado de los widgets de todos los paneles, por id de nodo.
 #[derive(Debug)]
 pub struct Store {
@@ -21,6 +23,8 @@ pub struct Store {
 #[derive(Debug, Default)]
 struct Entry {
     state: Map<String, Value>,
+    /// Los puntos, si es una gráfica.
+    history: Option<History>,
     /// El número del último cambio de este widget.
     changed: u64,
 }
@@ -64,6 +68,14 @@ impl Store {
         entry.changed
     }
 
+    /// Cambia los puntos de una gráfica; a `change` le llega el número del cambio.
+    pub(super) fn chart<T>(&self, id: &str, change: impl FnOnce(&mut History, u64) -> T) -> T {
+        let mut entries = self.lock();
+        let entry = entries.entry(id.to_string()).or_default();
+        let version = self.touch(entry);
+        change(entry.history.get_or_insert_default(), version)
+    }
+
     pub(super) fn get(&self, id: &str, key: &str) -> Option<Value> {
         self.lock().get(id)?.state.get(key).cloned()
     }
@@ -102,7 +114,13 @@ impl Store {
         let changed = ids
             .filter_map(|id| Some((id, entries.get(id)?)))
             .filter(|(_, entry)| entry.changed > since)
-            .map(|(id, entry)| (id.clone(), Value::Object(entry.state.clone())))
+            .map(|(id, entry)| {
+                let mut state = entry.state.clone();
+                if let Some(history) = &entry.history {
+                    state.insert("chart".into(), history.update(since));
+                }
+                (id.clone(), Value::Object(state))
+            })
             .collect();
         (changed, version)
     }

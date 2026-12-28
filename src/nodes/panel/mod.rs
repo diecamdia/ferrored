@@ -4,7 +4,8 @@
 //! página propia (carpeta `panel/`).
 //!
 //! De configuración: `ui-base` (el panel y su ruta), `ui-page`, `ui-group` y
-//! `ui-theme`. Los widgets: `ui-text`, y los que mandan (ver `control`),
+//! `ui-theme`. Los widgets: `ui-text`, `ui-gauge`, `ui-chart` (que guarda sus
+//! puntos en `history`) y los que mandan (ver `control`),
 //! `ui-button`, `ui-switch` y `ui-slider`. Los que no están
 //! soportados dejan un recuadro que lo dice, sin impedir el despliegue.
 //!
@@ -14,7 +15,10 @@
 //! `http in`.
 
 mod button;
+mod chart;
 mod control;
+mod gauge;
+mod history;
 mod layout;
 mod server;
 mod slider;
@@ -64,11 +68,13 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         registry.register(kind, config::build);
     }
     type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
-    let widgets: [(&str, Build); 4] = [
+    let widgets: [(&str, Build); 6] = [
         ("ui-text", text::build),
         ("ui-button", button::build),
         ("ui-switch", switch::build),
         ("ui-slider", slider::build),
+        ("ui-gauge", gauge::build),
+        ("ui-chart", chart::build),
     ];
     for (kind, build) in widgets {
         let store = http.panel.store.clone();

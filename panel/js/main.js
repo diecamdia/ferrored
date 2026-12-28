@@ -1,5 +1,6 @@
 // La página de un panel: une la conexión, la navegación y los widgets.
 
+import { mergePoints } from './chart.js';
 import { connection, login, logout } from './connection.js';
 import { h } from './dom.js';
 import { applyTheme, renderPage } from './layout.js';
@@ -13,6 +14,8 @@ const menu = $('menu');
 let panel = null;
 /** Lo último que se sabe de cada widget. */
 let values = {};
+/** Los puntos por serie de las gráficas que tienen un tope. */
+let limits = new Map();
 let page = null;
 let view = null;
 let operate = false;
@@ -26,10 +29,13 @@ function onMessage(message) {
     const other = operate !== message.operate;
     panel = message.layout;
     operate = message.operate;
+    limits = new Map(panel.pages.flatMap((p) => p.groups.flatMap((g) => g.widgets))
+      .filter((widget) => widget.props?.maxPoints).map((widget) => [widget.id, widget.props.maxPoints]));
     online = true;
     // Un corte breve no borra lo que se estaba viendo, salvo lo que ferrored
     // ya no sabe (se ha reiniciado).
-    values = message.values;
+    values = {};
+    receive(message.values);
     $('usuario').textContent = message.user ? `${message.user}${operate ? '' : ' (solo lectura)'}` : '';
     $('salir').hidden = !message.user;
     $('conexion').hidden = true;
@@ -42,9 +48,15 @@ function onMessage(message) {
     } else show();
     return;
   }
-  for (const [id, state] of Object.entries(message.values)) {
+  receive(message.values);
+  for (const id of Object.keys(message.values)) view?.widgets.get(id)?.update(values[id]);
+}
+
+/** Guarda lo que llega; de las gráficas solo vienen los puntos nuevos. */
+function receive(news) {
+  for (const [id, state] of Object.entries(news)) {
+    if (state.chart) state.chart = mergePoints(values[id]?.chart, state.chart, limits.get(id));
     values[id] = state;
-    view?.widgets.get(id)?.update(state);
   }
 }
 
@@ -91,6 +103,7 @@ function show() {
       scrollTo(0, 0);
     },
   }, p.name)));
+  for (const widget of view?.widgets.values() ?? []) widget.destroy?.();
   if (!page) {
     view = null;
     container.replaceChildren(h('p', { className: 'vacio' }, 'Este panel no tiene ninguna página.'));

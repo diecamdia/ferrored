@@ -119,6 +119,8 @@ la vez, varios hilos.
 | `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos, `msg.ui_update` |
 | `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | `msg.ui_update` |
 | `ui-slider` | con la feature `panel`: mínimo, máximo, paso, al soltar o mientras se mueve (`outs`), `passthru`, campo de texto, colores | vertical, mínimo mayor que el máximo, `msg.ui_update` |
+| `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante, `msg.ui_update` |
+| `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
@@ -1457,8 +1459,9 @@ cargo run --features panel -- examples/panel.json   # http://localhost:1880/dash
 Son los nodos `ui-*` de Dashboard 2 de FlowFuse
 (`@flowfuse/node-red-dashboard` 1.41.0), con sus mismos campos: un panel hecho
 en Node-RED se abre en ferrored sin tocar su JSON, y al revés. La página es
-propia (carpeta `panel/`, JavaScript sin compilación ni dependencias, dentro
-del binario). No hay ninguna opción para encenderlos: si el flujo tiene un
+propia (carpeta `panel/`, JavaScript sin compilación, dentro del binario). Su
+única dependencia es [uPlot](https://github.com/leeoniya/uPlot) 1.6.32 (MIT),
+para las gráficas, que va tal cual en `panel/vendor/`. No hay ninguna opción para encenderlos: si el flujo tiene un
 `ui-base`, el panel se abre en su ruta, en el mismo servidor que los `http in`.
 
 Para dibujar un panel, de momento, hace falta el editor de Node-RED
@@ -1536,6 +1539,14 @@ apretado, la orden de soltar no llega.
 - Los valores de un interruptor o un botón que salen del contexto se leen al
   mandar, no al desplegar. `msg.payload` no numérico en un deslizador da un aviso.
 - `msg._client` no lleva `clientId`.
+- Las gráficas usan uPlot y no ECharts, así que `chartOptions` no vale. Las de
+  tarta, rosquilla e histograma dejan un recuadro que lo dice; el mensaje sigue
+  saliendo por su salida.
+- Una gráfica guarda como mucho 5000 puntos por serie, 50 series y 500
+  categorías. Si una serie de tiempo se pasa, se aclara: queda el mínimo y el
+  máximo de cada trozo, así que un pico no se pierde. En los demás ejes se van
+  los puntos más viejos.
+- Un punto o un valor sin número da un aviso; Dashboard 2 lo ignora.
 - `ui-text` enseña los objetos como JSON y corta los textos de más de 10 000
   caracteres. `format` no se usa (Dashboard 2 tampoco lo usa).
 
