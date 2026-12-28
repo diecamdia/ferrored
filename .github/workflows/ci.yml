@@ -52,6 +52,21 @@ jobs:
       - name: tests
         run: cargo test --locked ${{ matrix.features }}
 
+  # Vulnerabilidades conocidas (RustSec) en las dependencias de Cargo.lock. Lo
+  # que se ignora, y por qué, está en .cargo/audit.toml. Los avisos que no son
+  # vulnerabilidades (crates sin mantenimiento…) salen, pero no hacen fallar.
+  audit:
+    name: avisos de seguridad
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # El binario ya compilado: compilar cargo-audit tarda varios minutos.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        run: cargo audit
+
   # La página del diseñador, en un Chromium de verdad.
   disenador:
     name: diseñador en el navegador

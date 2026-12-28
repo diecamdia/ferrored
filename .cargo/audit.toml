@@ -1,0 +1,19 @@
+# Configuración de `cargo audit`, que la CI pasa en cada PR (job «avisos de
+# seguridad» de .github/workflows/ci.yml).
+#
+# Aquí solo se ignora un aviso por su id y explicando por qué no afecta. Uno
+# nuevo tiene que hacer fallar la CI hasta que se decida qué hacer con él.
+
+[advisories]
+ignore = [
+    # rustls-webpki 0.102.8: fallos al verificar certificados y al leer listas
+    # de revocación. Llega por rumqttc 0.25, que de esa versión solo usa un tipo
+    # de error: ferrored le pasa su propia configuración de rustls, que verifica
+    # con rustls-webpki 0.103, ya corregida. Quitar los cinco cuando rumqttc
+    # deje de depender de rustls-webpki 0.102.
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0104",
+    "RUSTSEC-2026-0382",
+]
