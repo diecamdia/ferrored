@@ -1408,8 +1408,9 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
   puerto hasta un hueco ofrece los nodos que se pueden conectar ahí.
 - **Configurar**: al elegir un nodo se abre su formulario, y lo que se escribe
   se guarda en el acto. Tienen formulario `inject`, `debug`, `function`,
-  `change`, `switch`, `delay`, `template`, `json`, `catch` y `status`; los demás
-  se editan como JSON.
+  `change`, `switch`, `delay`, `template`, `json`, `catch`, `status` y, con la
+  feature `panel`, los `ui-*`; los demás se editan como JSON.
+- **Paneles**: ver [más abajo](#dibujar-un-panel).
 - **Teclado**: Ctrl+Z y Ctrl+Mayús+Z deshacen y rehacen, Ctrl+C, Ctrl+X y
   Ctrl+V copian, cortan y pegan (el mismo JSON que exporta e importa Node-RED),
   Supr borra, Ctrl+A lo elige todo y las flechas mueven lo elegido.
@@ -1439,11 +1440,12 @@ Las pruebas de la página van aparte de `cargo test`:
 ```sh
 node --test disenador/pruebas/modelo.test.mjs      # el modelo, sin navegador
 npm install --no-save playwright && npx playwright install chromium
-cargo build --features disenador && node --test disenador/pruebas/*.test.mjs
+cargo build --features disenador,panel && node --test disenador/pruebas/*.test.mjs
 ```
 
 Añade dos cosas a la API: `GET /disenador/nodos`, con las descripciones de los
-nodos de ese binario, y el campo `node` (el id del nodo culpable) en la
+nodos de ese binario y si las páginas de los flujos están en su mismo puerto
+(`mounted`), y el campo `node` (el id del nodo culpable) en la
 respuesta a un despliegue rechazado. `GET /flows/state` dice `stop` cuando los
 flujos no han podido arrancar, con el motivo (`message`) y el nodo (`node`).
 
@@ -1461,12 +1463,29 @@ Son los nodos `ui-*` de Dashboard 2 de FlowFuse
 en Node-RED se abre en ferrored sin tocar su JSON, y al revés. La página es
 propia (carpeta `panel/`, JavaScript sin compilación, dentro del binario). Su
 única dependencia es [uPlot](https://github.com/leeoniya/uPlot) 1.6.32 (MIT),
-para las gráficas, que va tal cual en `panel/vendor/`. No hay ninguna opción para encenderlos: si el flujo tiene un
-`ui-base`, el panel se abre en su ruta, en el mismo servidor que los `http in`.
+para las gráficas, que va tal cual en `panel/vendor/`. No hay ninguna opción
+para encenderlos: si el flujo tiene un `ui-base`, el panel se abre en su ruta,
+en el mismo servidor que los `http in`.
 
-Para dibujar un panel, de momento, hace falta el editor de Node-RED
-([`--editor`](#el-editor-de-node-red)) con `@flowfuse/node-red-dashboard`
-instalado en su carpeta.
+### Dibujar un panel
+
+Con [el diseñador de ferrored](#el-diseñador-de-ferrored):
+
+```sh
+cargo run --features disenador,panel -- --disenador examples/panel.json
+```
+
+Los widgets están en la paleta, en «Paneles». Al poner el primero se crean su
+panel, una página, un grupo y un tema. El botón «Paneles», arriba, enseña qué
+hay en cada página y en qué orden sale: ahí se añaden páginas y grupos, se
+ordenan, se cambian sus nombres, rutas, columnas y colores, y se abren en el
+navegador (si no se sirven en otro puerto con `--http`). El formulario de cada
+widget ofrece solo lo que ferrored soporta; lo demás que traiga un panel de
+Dashboard 2 se conserva. Borrar una página o un grupo borra también los widgets
+que tenga, después de preguntar.
+
+También sirve el editor de Node-RED ([`--editor`](#el-editor-de-node-red)) con
+`@flowfuse/node-red-dashboard` instalado en su carpeta.
 
 ### Quién puede entrar
 

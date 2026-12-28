@@ -1,6 +1,6 @@
 // El diseñador entero, en un Chromium de verdad contra un ferrored de verdad.
 //
-//   cargo build --features disenador
+//   cargo build --features disenador,panel
 //   npm install --no-save playwright && npx playwright install chromium
 //   node --test disenador/pruebas/navegador.test.mjs
 //
@@ -84,7 +84,9 @@ async function middle(locator) {
 }
 
 async function fromPalette(page, type, x, y) {
-  await drag(page, await middle(page.locator('#paleta .ficha', { hasText: new RegExp(`^${type}$`) })), { x, y });
+  const item = page.locator('#paleta .ficha', { hasText: new RegExp(`^${type}$`) });
+  await item.scrollIntoViewIfNeeded();
+  await drag(page, await middle(item), { x, y });
 }
 
 async function wire(page, from, to, port = 0) {
@@ -99,6 +101,12 @@ async function deploy(page) {
 const field = (page, label) => page.locator('#formulario').getByLabel(label, { exact: true });
 
 const TAB = { id: 't1', type: 'tab', label: 'Uno', disabled: false, info: '' };
+/** Lo mínimo de un panel; sin widgets. */
+const PANEL = [
+  { id: 'base', type: 'ui-base', name: 'Nave', path: '/dashboard' },
+  { id: 'page', type: 'ui-page', name: 'Bombas', ui: 'base', path: '/bombas', order: 1 },
+  { id: 'group', type: 'ui-group', name: 'Sala', page: 'page', width: '6', height: '1', order: 1 },
+];
 const at = (id, type, x, y, extra = {}) => ({ id, type, z: 't1', name: id, x, y, wires: [[]], ...extra });
 
 test('dibujar un flujo desde cero, desplegarlo y ver el mensaje', async () => {
@@ -322,9 +330,112 @@ test('el estado y los errores se ven en vivo', async () => {
   assert.deepEqual(problems, []);
 });
 
+test('un panel desde cero: se dibuja, se despliega y se usa', async () => {
+  const { page, context, saved, problems, shot } = await open();
+  await fromPalette(page, 'inject', 300, 200);
+  await fromPalette(page, 'ui-text', 540, 200);
+  await field(page, 'Texto').fill('Presión');
+  await fromPalette(page, 'ui-button', 300, 320);
+  await field(page, 'Texto').fill('Vaciar');
+  await page.locator('#formulario .campo', { hasText: 'msg.payload al pulsar' }).locator('input').fill('orden');
+  await fromPalette(page, 'debug', 540, 320);
+  await wire(page, 'inject', 'Presión');
+  await wire(page, 'Vaciar', 'debug');
+
+  // El panel, la página y el grupo se han creado solos; se les pone nombre.
+  await page.click('#paneles');
+  const rows = page.locator('.rama .nombre');
+  assert.deepEqual(await rows.allTextContents(), ['Panel', 'Página', 'Grupo', 'Presión', 'Vaciar', 'Tema']);
+  await rows.getByText('Página', { exact: true }).click();
+  await field(page, 'Nombre').fill('Bomba');
+  await field(page, 'Ruta').fill('/bomba');
+  await page.getByRole('button', { name: '‹ Paneles' }).click();
+  await shot('paneles');
+  await deploy(page);
+  assert.equal(saved().find((node) => node.type === 'ui-text').group, saved().find((node) => node.type === 'ui-group').id);
+
+  const opened = context.waitForEvent('page');
+  await page.locator('.rama.ui-page').getByText('Abrir').click();
+  const panel = await opened;
+  assert.match(panel.url(), /\/dashboard\/bomba$/);
+  await panel.getByText('sin datos todavía').waitFor();
+  await nodeOf(page, 'inject').locator('.boton').click();
+  await panel.getByText(/^\d{13}$/).waitFor();
+  await panel.getByRole('button', { name: 'Vaciar' }).click();
+  await page.locator('.mensajes > li').getByText('orden').waitFor();
+  assert.deepEqual(problems, []);
+});
+
+test('un widget nuevo y lo que crea se deshacen de una vez', async () => {
+  const { page } = await open([TAB, at('a', 'inject', 300, 200)]);
+  await drag(page, await middle(nodeOf(page, 'a').locator('.salida')), { x: 600, y: 300 });
+  await page.getByLabel('Añadir nodo').fill('ui-gauge');
+  await page.keyboard.press('Enter');
+  await nodeOf(page, 'medidor').waitFor();
+  assert.equal(await page.locator('[data-wire]').count(), 1);
+  await page.click('#deshacer');
+  await page.locator('#cambios', { hasText: 'Todo desplegado' }).waitFor();
+});
+
+test('el ejemplo de los paneles se abre, se cambia y no pierde nada', async () => {
+  const flows = JSON.parse(readFileSync(join(ROOT, 'examples/panel.json'), 'utf8'));
+  const { page, saved, problems, shot } = await open(flows);
+  const find = (id) => saved().find((node) => node.id === id);
+  await nodeOf(page, 'Ahora').click();
+  const third = page.locator('.filas li').nth(2);
+  await third.getByLabel('Nombre').fill('peligro');
+  await third.getByLabel('Color', { exact: true }).fill('#ff0000');
+  await page.getByText('Más opciones').click();
+  await field(page, 'Delante del valor').fill('≈');
+  await shot('medidor');
+
+  // Del widget a su grupo y vuelta.
+  await page.getByRole('button', { name: 'Editar', exact: true }).click();
+  assert.equal(await field(page, 'Nombre').inputValue(), 'Presión');
+  await page.getByRole('button', { name: '‹ Ahora' }).click();
+  await nodeOf(page, 'Ahora').and(page.locator('.elegido')).waitFor();
+
+  await page.click('#paneles');
+  await page.getByRole('button', { name: 'Subir Mandos' }).click();
+  await deploy(page);
+  const gauge = flows.find((node) => node.title === 'Ahora');
+  const segments = gauge.segments.with(2, { ...gauge.segments[2], text: 'peligro', color: '#ff0000' });
+  assert.deepEqual(find(gauge.id), { ...gauge, prefix: '≈', segments });
+  const orders = saved().filter((node) => node.type === 'ui-group').sort((a, b) => a.order - b.order).map((node) => node.name);
+  assert.deepEqual(orders, ['Mandos', 'Estado', 'Presión']);
+  const others = (list) => list.filter((node) => node.type !== 'ui-group' && node.id !== gauge.id);
+  assert.deepEqual(others(saved()), others(flows));
+
+  // Borrar la página se lleva lo de dentro, avisando, y se puede deshacer.
+  await page.locator('.rama.ui-page .nombre').click();
+  await page.getByRole('button', { name: 'Borrar', exact: true }).click();
+  await page.getByText('3 grupos y 7 widgets').waitFor();
+  await page.locator('dialog').getByRole('button', { name: 'Borrar' }).click();
+  await page.locator('.rama.ui-base').waitFor();
+  assert.equal(await page.locator('.rama.ui-page').count(), 0);
+  assert.equal(await nodeOf(page, 'Ahora').count(), 0);
+  await page.click('#deshacer');
+  await page.locator('#cambios', { hasText: 'Todo desplegado' }).waitFor();
+  assert.deepEqual(problems, []);
+});
+
+test('un grupo nuevo desde el widget, y un widget que se queda sin grupo', async () => {
+  const { page, saved } = await open([TAB, at('v', 'ui-text', 300, 200, { group: 'perdido', label: 'Caudal', wires: [] })]);
+  await page.locator('#parado').getByText('no existe el ui-group').waitFor();
+  await page.click('#paneles');
+  await page.getByText('Sin sitio').waitFor();
+  await page.locator('.rama .nombre', { hasText: 'v' }).click();
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  await field(page, 'Nombre').fill('Sala');
+  await page.getByRole('button', { name: '‹ v' }).click();
+  assert.equal(await field(page, 'Grupo').locator('option:checked').textContent(), 'Página › Sala');
+  await deploy(page);
+  assert.equal(saved().find((node) => node.id === 'v').group, saved().find((node) => node.name === 'Sala').id);
+});
+
 test('con usuarios pide la contraseña y quien solo lee no puede cambiar nada', async () => {
   const users = [{ username: 'ana', password: HASH, permissions: '*' }, { username: 'panel', password: HASH, permissions: 'read' }];
-  const { page } = await open([TAB, at('a', 'json', 200, 100)], { users });
+  const { page } = await open([TAB, at('a', 'json', 200, 100), ...PANEL], { users });
   await page.getByLabel('Usuario').fill('panel');
   await page.getByLabel('Contraseña').fill('mal');
   await page.keyboard.press('Enter');
@@ -336,6 +447,11 @@ test('con usuarios pide la contraseña y quien solo lee no puede cambiar nada', 
   assert.ok(await field(page, 'Nombre').isDisabled());
   await page.keyboard.press('Delete');
   assert.equal(await page.locator('.nodo').count(), 1);
+  await page.click('#paneles');
+  await page.locator('.rama.ui-group .nombre').click();
+  assert.ok(await field(page, 'Nombre').isDisabled());
+  await page.getByRole('button', { name: '‹ Paneles' }).click();
+  assert.equal(await page.locator('.arbol .anadir, .arbol .icono').count(), 0);
   await page.click('#salir');
   await page.getByLabel('Usuario').waitFor();
 });

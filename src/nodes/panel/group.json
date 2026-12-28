@@ -1,0 +1,45 @@
+{
+  "type": "ui-group",
+  "config": true,
+  "help": "Un recuadro de la página, con sus widgets.",
+  "defaults": {
+    "name": "Grupo",
+    "page": "",
+    "width": 6,
+    "height": 1,
+    "order": 0,
+    "showTitle": true,
+    "className": "",
+    "visible": true,
+    "disabled": false,
+    "groupType": "default"
+  },
+  "fields": [
+    { "name": "page", "label": "Página", "kind": "node", "type": "ui-page" },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 1,
+      "max": 100,
+      "step": 1,
+      "text": true
+    },
+    {
+      "name": "height",
+      "label": "Alto mínimo en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true
+    },
+    { "name": "showTitle", "label": "Enseñar el nombre", "kind": "bool" },
+    { "name": "visible", "label": "Visible", "kind": "bool" },
+    {
+      "name": "disabled",
+      "label": "Deshabilitado: se ve, pero no se puede mandar",
+      "kind": "bool"
+    }
+  ]
+}

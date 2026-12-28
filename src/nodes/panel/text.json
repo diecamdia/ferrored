@@ -1,0 +1,114 @@
+{
+  "type": "ui-text",
+  "category": "paneles",
+  "caption": "label",
+  "inputs": 1,
+  "outputs": 0,
+  "help": "Una etiqueta y el último valor que ha llegado.",
+  "defaults": {
+    "group": "",
+    "name": "",
+    "label": "texto",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "format": "{{msg.payload}}",
+    "layout": "row-spread",
+    "style": false,
+    "font": "Helvetica",
+    "fontSize": 16,
+    "color": "#717171",
+    "wrapText": false,
+    "className": "",
+    "value": "payload",
+    "valueType": "msg"
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    { "name": "label", "label": "Texto", "kind": "text" },
+    {
+      "name": "value",
+      "label": "Valor",
+      "kind": "typed",
+      "typeName": "valueType",
+      "types": ["msg", "flow", "global", "str"]
+    },
+    {
+      "name": "layout",
+      "label": "Colocación",
+      "kind": "select",
+      "options": [
+        ["row-spread", "Texto a la izquierda y valor a la derecha"],
+        ["row-left", "Los dos a la izquierda"],
+        ["row-center", "Los dos en el centro"],
+        ["row-right", "Los dos a la derecha"],
+        ["col-center", "Uno encima del otro"]
+      ]
+    },
+    { "name": "wrapText", "label": "Partir en varias líneas si no cabe", "kind": "bool" },
+    { "name": "style", "label": "Cambiar la letra", "kind": "bool", "more": true },
+    {
+      "name": "font",
+      "label": "Letra",
+      "kind": "select",
+      "options": [
+        ["Helvetica", "Helvetica"],
+        ["Arial", "Arial"],
+        ["Arial Black", "Arial Black"],
+        ["Courier New", "Courier New"],
+        ["Georgia", "Georgia"],
+        ["Impact", "Impact"],
+        ["Lucida Console", "Lucida Console"],
+        ["Tahoma", "Tahoma"],
+        ["Times New Roman", "Times New Roman"],
+        ["Trebuchet MS", "Trebuchet MS"],
+        ["Verdana", "Verdana"]
+      ],
+      "when": { "style": [true] },
+      "more": true
+    },
+    {
+      "name": "fontSize",
+      "label": "Tamaño en píxeles",
+      "kind": "number",
+      "min": 1,
+      "when": { "style": [true] },
+      "more": true
+    },
+    {
+      "name": "color",
+      "label": "Color",
+      "kind": "color",
+      "when": { "style": [true] },
+      "more": true
+    },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}

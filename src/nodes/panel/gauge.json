@@ -1,0 +1,148 @@
+{
+  "type": "ui-gauge",
+  "category": "paneles",
+  "caption": "title",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Un número en una escala: medidor, ficha, batería o depósito.",
+  "defaults": {
+    "name": "",
+    "group": "",
+    "order": 0,
+    "value": "payload",
+    "valueType": "msg",
+    "width": 3,
+    "height": 3,
+    "gtype": "gauge-half",
+    "gstyle": "needle",
+    "title": "medidor",
+    "alwaysShowTitle": false,
+    "floatingTitlePosition": "top-left",
+    "units": "",
+    "icon": "",
+    "prefix": "",
+    "suffix": "",
+    "segments": [
+      { "from": "0", "color": "#5CD65C", "text": "", "textType": "label" },
+      { "from": "4", "color": "#FFC800", "text": "", "textType": "label" },
+      { "from": "7", "color": "#EA5353", "text": "", "textType": "label" }
+    ],
+    "min": 0,
+    "max": 10,
+    "sizeThickness": 16,
+    "sizeGap": 4,
+    "sizeKeyThickness": 8,
+    "styleRounded": true,
+    "styleGlow": false,
+    "className": ""
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    { "name": "title", "label": "Texto", "kind": "text" },
+    {
+      "name": "gtype",
+      "label": "Forma",
+      "kind": "select",
+      "options": [
+        ["gauge-half", "Medio arco"],
+        ["gauge-34", "Tres cuartos de arco"],
+        ["gauge-tile", "Ficha"],
+        ["gauge-battery", "Batería"],
+        ["gauge-tank", "Depósito"]
+      ]
+    },
+    {
+      "name": "gstyle",
+      "label": "Indicador",
+      "kind": "select",
+      "options": [["needle", "Aguja"], ["rounded", "Relleno"]],
+      "when": { "gtype": ["gauge-half", "gauge-34"] }
+    },
+    {
+      "name": "value",
+      "label": "Valor",
+      "kind": "typed",
+      "typeName": "valueType",
+      "types": ["msg", "flow", "global"]
+    },
+    { "name": "min", "label": "Mínimo", "kind": "number" },
+    { "name": "max", "label": "Máximo", "kind": "number" },
+    { "name": "units", "label": "Unidades", "kind": "text" },
+    {
+      "name": "segments",
+      "label": "Tramos",
+      "kind": "list",
+      "item": { "from": "0", "color": "#0D74CE", "text": "", "textType": "label" },
+      "fields": [
+        { "name": "from", "label": "Desde", "kind": "number", "text": true },
+        { "name": "color", "label": "Color", "kind": "color" },
+        { "name": "text", "label": "Nombre", "kind": "text" }
+      ]
+    },
+    { "name": "prefix", "label": "Delante del valor", "kind": "text", "more": true },
+    { "name": "suffix", "label": "Detrás del valor", "kind": "text", "more": true },
+    { "name": "icon", "label": "Icono", "kind": "icon", "more": true },
+    {
+      "name": "sizeThickness",
+      "label": "Grosor del arco",
+      "kind": "number",
+      "min": 2,
+      "max": 60,
+      "when": { "gtype": ["gauge-half", "gauge-34"] },
+      "more": true
+    },
+    {
+      "name": "sizeGap",
+      "label": "Hueco hasta los tramos",
+      "kind": "number",
+      "min": 0,
+      "max": 30,
+      "when": { "gtype": ["gauge-half", "gauge-34"] },
+      "more": true
+    },
+    {
+      "name": "sizeKeyThickness",
+      "label": "Grosor de los tramos",
+      "kind": "number",
+      "min": 0,
+      "max": 40,
+      "when": { "gtype": ["gauge-half", "gauge-34"] },
+      "more": true
+    },
+    {
+      "name": "styleRounded",
+      "label": "Puntas redondeadas",
+      "kind": "bool",
+      "when": { "gtype": ["gauge-half", "gauge-34"] },
+      "more": true
+    },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}

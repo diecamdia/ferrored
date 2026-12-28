@@ -1,0 +1,28 @@
+{
+  "type": "ui-base",
+  "config": true,
+  "help": "Un panel: las páginas que se abren en su ruta.",
+  "defaults": {
+    "name": "Panel",
+    "path": "/dashboard",
+    "appIcon": "",
+    "includeClientData": true,
+    "acceptsClientConfig": ["ui-notification", "ui-control"],
+    "showPathInSidebar": false,
+    "headerContent": "page",
+    "navigationStyle": "default",
+    "titleBarStyle": "default",
+    "showReconnectNotification": true,
+    "notificationDisplayTime": 1,
+    "showDisconnectNotification": true,
+    "allowInstall": false
+  },
+  "fields": [
+    { "name": "path", "label": "Ruta", "kind": "text", "placeholder": "/dashboard" },
+    {
+      "name": "includeClientData",
+      "label": "Decir en msg._client quién da cada orden",
+      "kind": "bool"
+    }
+  ]
+}

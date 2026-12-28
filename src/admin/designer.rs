@@ -35,6 +35,7 @@ const ASSETS: &[Asset] = assets![
     "js/main.js" => "disenador/js/main.js",
     "js/model.js" => "disenador/js/model.js",
     "js/palette.js" => "disenador/js/palette.js",
+    "js/panels.js" => "disenador/js/panels.js",
 ];
 
 /// De `/` al diseñador.
@@ -48,7 +49,9 @@ pub fn redirect() -> HttpResponse {
 
 /// `GET /disenador/nodos`: la descripción de cada tipo de nodo que tiene este
 /// binario y la lista de todos, también de los que aún no tienen descripción.
-pub fn nodes(registry: &Registry) -> Value {
+/// `mounted` dice si las páginas de los flujos (los paneles) se sirven en este
+/// mismo puerto.
+pub fn nodes(registry: &Registry, mounted: bool) -> Value {
     let kinds = registry.kinds();
     let described: Vec<Value> = descriptions::all()
         .into_iter()
@@ -58,7 +61,7 @@ pub fn nodes(registry: &Registry) -> Value {
                 .is_some_and(|kind| kinds.contains(&kind))
         })
         .collect();
-    json!({"nodes": described, "types": kinds})
+    json!({"nodes": described, "types": kinds, "mounted": mounted})
 }
 
 /// Un fichero de la página, o 404.

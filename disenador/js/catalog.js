@@ -1,12 +1,14 @@
 // Lo que se sabe de cada tipo de nodo: su descripción, si la tiene, y cómo se
 // dibuja. Los que no tienen descripción también se ven y se cablean.
 
-export const CATEGORIES = { comunes: 'Comunes', proceso: 'Proceso' };
+export const CATEGORIES = { comunes: 'Comunes', proceso: 'Proceso', paneles: 'Paneles' };
 
 export class Catalog {
-  constructor({ nodes, types }) {
+  constructor({ nodes, types, mounted = false }) {
     this.descriptions = new Map(nodes.map((description) => [description.type, description]));
     this.types = new Set(types);
+    /** Si las páginas de los flujos están en el mismo puerto que el diseñador. */
+    this.mounted = mounted;
   }
 
   get(type) {
@@ -28,6 +30,11 @@ export class Catalog {
     const { defaults } = this.get(type);
     const node = { id, type, z: tab, ...structuredClone(defaults), x, y };
     return { ...node, wires: Array.from({ length: this.outputs(node) }, () => []) };
+  }
+
+  /** Un nodo de configuración: ni está en una pestaña ni se dibuja. */
+  createConfig(type, id, patch) {
+    return { id, type, ...structuredClone(this.get(type).defaults), ...patch };
   }
 
   /** ¿Tiene entrada? De los nodos sin descripción se supone que sí. */
@@ -53,6 +60,6 @@ export class Catalog {
 
   label(node, model) {
     if (node.type.startsWith('subflow:')) return node.name || model?.get(node.type.slice(8))?.name || 'subflujo';
-    return node.name || node.type;
+    return node.name || node[this.get(node.type)?.caption] || node.type;
   }
 }

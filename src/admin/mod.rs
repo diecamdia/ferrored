@@ -487,7 +487,8 @@ impl Inner {
             [""] if get && self.designer => designer::redirect(),
             #[cfg(feature = "disenador")]
             ["disenador", "nodos"] if get => {
-                json_response(StatusCode::OK, designer::nodes(&self.registry))
+                let nodes = designer::nodes(&self.registry, self.mount.is_some());
+                json_response(StatusCode::OK, nodes)
             }
             #[cfg(feature = "disenador")]
             ["disenador", rest @ ..] if get => designer::file(&rest.join("/")).await,
