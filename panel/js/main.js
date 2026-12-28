@@ -1,0 +1,141 @@
+// La página de un panel: une la conexión, la navegación y los widgets.
+
+import { connection, login, logout } from './connection.js';
+import { h } from './dom.js';
+import { applyTheme, renderPage } from './layout.js';
+
+const $ = (id) => document.getElementById(id);
+const container = $('pagina');
+const nav = $('paginas');
+const menu = $('menu');
+
+/** El panel, como lo describe ferrored; `null` hasta que llega. */
+let panel = null;
+/** Lo último que se sabe de cada widget. */
+let values = {};
+let page = null;
+let view = null;
+
+const link = connection({ onMessage, onLost, onLogin });
+
+function onMessage(message) {
+  if (message.layout) {
+    const same = JSON.stringify(message.layout) === JSON.stringify(panel);
+    panel = message.layout;
+    // Un corte breve no borra lo que se estaba viendo, salvo lo que ferrored
+    // ya no sabe (se ha reiniciado).
+    values = message.values;
+    $('usuario').textContent = message.user ?? '';
+    $('salir').hidden = !message.user;
+    $('conexion').hidden = true;
+    document.body.classList.remove('sin-conexion');
+    if (same && view) for (const [id, widget] of view.widgets) widget.update(values[id] ?? {});
+    else show();
+    return;
+  }
+  for (const [id, state] of Object.entries(message.values)) {
+    values[id] = state;
+    view?.widgets.get(id)?.update(state);
+  }
+}
+
+function onLost() {
+  if (container.querySelector('.acceso')) return;
+  const notice = $('conexion');
+  if (!notice.hidden) return;
+  const time = new Date().toLocaleTimeString('es');
+  notice.textContent = `Sin conexión con ferrored desde las ${time}. Lo que se ve es de antes.`;
+  notice.hidden = false;
+  document.body.classList.add('sin-conexion');
+}
+
+const clean = (path) => decodeURIComponent(path).toLowerCase().replace(/\/+/g, '/').replace(/\/$/, '');
+
+/** Pinta la página de la dirección actual o, si no es ninguna, la primera. */
+function show() {
+  page = panel.pages.find((p) => clean(p.path) === clean(location.pathname))
+    ?? panel.pages.find((p) => p.visible && !p.disabled)
+    ?? panel.pages[0];
+  document.title = page ? `${page.name} · ${panel.name}` : panel.name;
+  document.querySelector('header h1').textContent = page?.name || panel.name;
+  const shown = panel.pages.filter((p) => p.visible);
+  menu.hidden = shown.length < 2;
+  nav.replaceChildren(...shown.map((p) => h('a', {
+    href: p.path || '/',
+    'aria-current': p === page ? 'page' : null,
+    'aria-disabled': p.disabled ? 'true' : null,
+    tabIndex: p.disabled ? -1 : 0,
+    onclick: (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      closeMenu();
+      if (p.disabled || p === page) return;
+      history.pushState(null, '', p.path || '/');
+      show();
+      scrollTo(0, 0);
+    },
+  }, p.name)));
+  if (!page) {
+    view = null;
+    container.replaceChildren(h('p', { className: 'vacio' }, 'Este panel no tiene ninguna página.'));
+    return;
+  }
+  applyTheme(page.theme);
+  view = renderPage(page, container, {});
+  for (const [id, widget] of view.widgets) if (values[id]) widget.update(values[id]);
+}
+
+function closeMenu() {
+  nav.hidden = true;
+  menu.setAttribute('aria-expanded', 'false');
+}
+
+/** Pide usuario y contraseña en lugar del panel, y conecta al acertar. */
+function onLogin() {
+  panel = null;
+  view = null;
+  values = {};
+  closeMenu();
+  menu.hidden = true;
+  $('usuario').textContent = '';
+  $('salir').hidden = true;
+  $('conexion').hidden = true;
+  document.body.classList.remove('sin-conexion');
+  const error = h('p', { className: 'error', role: 'alert', hidden: true });
+  const username = h('input', { name: 'username', autocomplete: 'username', autocapitalize: 'none', required: true });
+  const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
+  const enter = h('button', { type: 'submit' }, 'Entrar');
+  container.replaceChildren(h('form', {
+    className: 'acceso',
+    onsubmit: async (event) => {
+      event.preventDefault();
+      enter.disabled = true;
+      error.hidden = true;
+      try {
+        await login(username.value, password.value);
+        link.connect();
+      } catch (failure) {
+        error.textContent = failure instanceof TypeError ? 'No se puede llegar a ferrored.' : failure.message;
+        error.hidden = false;
+        enter.disabled = false;
+        password.select();
+      }
+    },
+  },
+  h('h2', {}, 'Entra para ver el panel'),
+  h('label', {}, 'Usuario', username),
+  h('label', {}, 'Contraseña', password),
+  error, enter));
+  username.focus();
+}
+
+menu.addEventListener('click', () => {
+  nav.hidden = !nav.hidden;
+  menu.setAttribute('aria-expanded', String(!nav.hidden));
+});
+// Al revocar la sesión, ferrored corta y se vuelve a pedir la contraseña.
+$('salir').addEventListener('click', () => logout().catch(() => {}));
+addEventListener('popstate', () => { if (panel) show(); });
+new ResizeObserver(() => view?.resize()).observe(container);
+
+link.connect();

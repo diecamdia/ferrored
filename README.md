@@ -38,6 +38,7 @@ cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
+cargo run --features panel -- examples/panel.json   # un panel web con los valores de una bomba simulada en http://localhost:1880/dashboard
 cargo run --features disenador -- --disenador mis-flujos.json   # el diseñador de ferrored en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
@@ -113,6 +114,8 @@ la vez, varios hilos.
 | `websocket out` | con la feature `websocket`: a todas las conexiones o solo a la de `msg._session`; bytes como binario y lo demás como texto, o el mensaje entero como JSON | |
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
+| `ui-base`, `ui-page`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija y cuaderno; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, pestañas, grupos como diálogo, clases CSS, `msg` a la página (`ui-control`) |
+| `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata, `msg.ui_update`, `msg.enabled`, `msg.visible` |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
@@ -1438,6 +1441,75 @@ Añade dos cosas a la API: `GET /disenador/nodos`, con las descripciones de los
 nodos de ese binario, y el campo `node` (el id del nodo culpable) en la
 respuesta a un despliegue rechazado. `GET /flows/state` dice `stop` cuando los
 flujos no han podido arrancar, con el motivo (`message`) y el nodo (`node`).
+
+## Los paneles
+
+Con la feature `panel` (que incluye `http`), ferrored sirve páginas para ver lo
+que hacen los flujos desde un navegador, también el del móvil:
+
+```sh
+cargo run --features panel -- examples/panel.json   # http://localhost:1880/dashboard
+```
+
+Son los nodos `ui-*` de Dashboard 2 de FlowFuse
+(`@flowfuse/node-red-dashboard` 1.41.0), con sus mismos campos: un panel hecho
+en Node-RED se abre en ferrored sin tocar su JSON, y al revés. La página es
+propia (carpeta `panel/`, JavaScript sin compilación ni dependencias, dentro
+del binario). No hay ninguna opción para encenderlos: si el flujo tiene un
+`ui-base`, el panel se abre en su ruta, en el mismo servidor que los `http in`.
+
+Para dibujar un panel, de momento, hace falta el editor de Node-RED
+([`--editor`](#el-editor-de-node-red)) con `@flowfuse/node-red-dashboard`
+instalado en su carpeta.
+
+### Quién puede entrar
+
+Sin más, los paneles **solo responden a la propia máquina**, aunque el servidor
+escuche en toda la red, y rechazan lo que llegue a través de un proxy. Para
+abrirlos a la red hace falta un fichero de usuarios, con el mismo formato que
+el de [`--admin-usuarios`](#usuarios-y-contraseñas) (puede ser el mismo):
+
+```sh
+ferrored --panel-usuarios usuarios.json mis-flujos.json
+```
+
+Con el permiso `read` solo se puede mirar; con `*`, también mandar. Los nombres
+de host con los que se llega, si no son una IP, `localhost` o `.local`, se
+indican con `--admin-host`, como en la API de administración. ferrored no tiene
+HTTPS: fuera de una red de confianza, ponle delante un proxy que lo tenga.
+
+Un panel no es un sistema de seguridad: una parada de emergencia no puede
+depender de un navegador ni de la red.
+
+### Cómo se comportan
+
+- Cada navegador recibe, como mucho cada 100 ms, lo último de cada widget. Un
+  dato muy rápido o una pantalla lenta no acumulan mensajes.
+- Los valores se conservan de un despliegue a otro, pero no al reiniciar
+  ferrored: hasta que llega un mensaje, el widget dice «sin datos todavía».
+- Si se corta la conexión, la página lo dice arriba, atenúa los valores, que son
+  de antes, y vuelve a conectar sola. Un corte sin cierre (un cable suelto) se
+  nota en unos 12 segundos.
+
+### Diferencias con Dashboard 2
+
+- El texto se enseña siempre como texto. Dashboard 2 interpreta el HTML de los
+  mensajes, así que quien publique en un tema MQTT puede cambiar la página.
+- `ui-template` y los widgets de terceros no están: su sitio lo ocupa un
+  recuadro que dice qué nodo falta, y el resto del panel funciona.
+- Las opciones que solo cambian el aspecto y no están soportadas (iconos, clases
+  CSS, estilos de navegación, pestañas) no impiden el despliegue: avisan en el
+  registro y el panel se pinta lo más parecido posible.
+- Un widget sin grupo, o en un grupo sin página, es un error al desplegar; en
+  Dashboard 2 no se ve.
+- `ui-text` enseña los objetos como JSON y corta los textos de más de 10 000
+  caracteres. `format` no se usa (Dashboard 2 tampoco lo usa).
+
+Las pruebas de la página:
+
+```sh
+cargo build --features panel && node --test panel/pruebas/*.test.mjs   # con Chromium y playwright
+```
 
 ## Cómo está hecho
 

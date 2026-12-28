@@ -5,6 +5,8 @@
 
 #[cfg(feature = "http")]
 pub mod admin;
+#[cfg(any(feature = "disenador", feature = "panel"))]
+mod assets;
 pub mod context;
 pub mod flow;
 pub mod jsonata;
@@ -17,6 +19,8 @@ pub mod runtime;
 mod tls;
 pub mod value;
 pub mod variant;
+#[cfg(feature = "http")]
+mod ws;
 
 pub use flow::{Flow, NodeConfig};
 pub use msg::Msg;

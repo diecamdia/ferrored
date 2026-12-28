@@ -20,6 +20,9 @@ http = ["dep:bcrypt", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:http-
 # Diseñador de flujos propio (`--disenador`): la página y las descripciones de
 # los nodos van dentro del binario: `cargo build --features disenador`.
 disenador = ["http"]
+# Paneles para ver y mandar desde el navegador (nodos `ui-*` de Dashboard 2 de
+# FlowFuse), con la página dentro del binario: `cargo build --features panel`.
+panel = ["http"]
 # Además, URL https en el nodo http request (rustls): `cargo build --features https`.
 https = ["http", "reqwest/rustls"]
 # Nodos WebSocket (websocket in, websocket out, websocket-listener y
