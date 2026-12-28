@@ -1,0 +1,82 @@
+{
+  "type": "ui-page",
+  "config": true,
+  "help": "Una página del panel.",
+  "defaults": {
+    "name": "Página",
+    "ui": "",
+    "path": "/pagina1",
+    "icon": "home",
+    "layout": "grid",
+    "theme": "",
+    "breakpoints": [
+      { "name": "Móvil", "px": "0", "cols": "3" },
+      { "name": "Tableta", "px": "576", "cols": "6" },
+      { "name": "Pantalla pequeña", "px": "768", "cols": "9" },
+      { "name": "Pantalla", "px": "1024", "cols": "12" }
+    ],
+    "order": 0,
+    "className": "",
+    "visible": true,
+    "disabled": false
+  },
+  "fields": [
+    { "name": "ui", "label": "Panel", "kind": "node", "type": "ui-base" },
+    {
+      "name": "path",
+      "label": "Ruta",
+      "kind": "text",
+      "placeholder": "/pagina1",
+      "help": "Detrás de la del panel."
+    },
+    {
+      "name": "layout",
+      "label": "Disposición",
+      "kind": "select",
+      "options": [
+        ["grid", "Rejilla"],
+        ["flex", "Fija: los grupos no cambian de ancho"],
+        ["notebook", "Cuaderno: una sola columna"]
+      ]
+    },
+    {
+      "name": "theme",
+      "label": "Tema",
+      "kind": "node",
+      "type": "ui-theme",
+      "optional": "El de serie"
+    },
+    { "name": "visible", "label": "En el menú", "kind": "bool" },
+    {
+      "name": "disabled",
+      "label": "Deshabilitada: se ve, pero no se puede mandar",
+      "kind": "bool"
+    },
+    {
+      "name": "breakpoints",
+      "label": "Columnas según el ancho",
+      "kind": "list",
+      "item": { "name": "", "px": "0", "cols": "3" },
+      "fields": [
+        {
+          "name": "px",
+          "label": "Desde (píxeles)",
+          "kind": "number",
+          "min": 0,
+          "step": 1,
+          "text": true
+        },
+        {
+          "name": "cols",
+          "label": "Columnas",
+          "kind": "number",
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "text": true
+        }
+      ],
+      "more": true
+    }
+  ]
+}

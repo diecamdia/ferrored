@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="es" data-panel="{{panel}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{nombre}}</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{panel}}/vendor/uPlot.min.css">
+  <link rel="stylesheet" href="{{panel}}/estilo.css">
+  <script defer src="{{panel}}/vendor/uPlot.min.js"></script>
+  <script type="module" src="{{panel}}/js/main.js"></script>
+</head>
+<body>
+  <header>
+    <button type="button" id="menu" aria-expanded="false" aria-controls="paginas" hidden>Páginas</button>
+    <h1>{{nombre}}</h1>
+    <span id="usuario"></span>
+    <button type="button" id="salir" hidden>Salir</button>
+  </header>
+  <p id="conexion" role="status">Conectando con ferrored…</p>
+  <nav id="paginas" aria-label="Páginas" hidden></nav>
+  <main id="pagina"></main>
+  <noscript>Este panel necesita JavaScript.</noscript>
+</body>
+</html>

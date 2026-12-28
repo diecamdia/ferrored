@@ -193,6 +193,9 @@ struct Server {
     /// Rutas de los `websocket-listener`: atienden las peticiones de upgrade.
     #[cfg(feature = "websocket")]
     upgrades: Mutex<HashMap<String, super::UpgradeHandler>>,
+    /// Las páginas de los paneles.
+    #[cfg(feature = "panel")]
+    pages: Mutex<Vec<super::Pages>>,
     /// Se abre una sola vez, con el primer `http in` que arranca.
     listening: OnceCell<std::result::Result<SocketAddr, String>>,
 }
@@ -206,6 +209,8 @@ impl Server {
             pending,
             #[cfg(feature = "websocket")]
             upgrades: Mutex::new(HashMap::new()),
+            #[cfg(feature = "panel")]
+            pages: Mutex::new(Vec::new()),
             listening: OnceCell::new(),
         })
     }
@@ -299,6 +304,10 @@ impl Server {
         #[cfg(feature = "websocket")]
         if let Some(handler) = self.upgrade_for(&req) {
             return handler(req, peer);
+        }
+        #[cfg(feature = "panel")]
+        if let Some(handler) = self.pages_for(req.uri().path()) {
+            return handler(req, peer).await;
         }
         let method = req.method().clone();
         let path = req.uri().path().to_string();
@@ -413,6 +422,34 @@ pub(crate) async fn mount_websocket(
         }
         upgrades.insert(path.to_string(), handler);
     }
+    server.listen(ctx).await
+}
+
+#[cfg(feature = "panel")]
+impl Server {
+    fn pages_for(&self, path: &str) -> Option<super::Handler> {
+        let pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+        pages
+            .iter()
+            .find(|p| (p.owns)(path))
+            .map(|p| p.handler.clone())
+    }
+}
+
+/// Monta las páginas de un panel en el servidor HTTP del despliegue (y lo abre
+/// si aún no lo estaba). Van antes que los `http in`.
+#[cfg(feature = "panel")]
+pub(crate) async fn mount_pages(
+    ctx: &NodeContext,
+    settings: &HttpSettings,
+    pages: super::Pages,
+) -> Result<SocketAddr> {
+    let server = Server::of(ctx, settings);
+    server
+        .pages
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(pages);
     server.listen(ctx).await
 }
 

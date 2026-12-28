@@ -6,18 +6,12 @@
 //! depuración se leen del código fuente en cada petición, si está ahí, para
 //! ver los cambios con solo recargar la página.
 
-use std::path::Path;
-
-use bytes::Bytes;
-use http_body_util::Full;
-use hyper::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, HeaderValue, LOCATION,
-    X_CONTENT_TYPE_OPTIONS,
-};
-use hyper::{Response, StatusCode};
+use hyper::StatusCode;
+use hyper::header::{HeaderValue, LOCATION};
 use serde_json::{Value, json};
 
-use super::{editor, empty_response};
+use super::empty_response;
+use crate::assets::{Asset, assets};
 use crate::nodes::descriptions;
 use crate::nodes::http::HttpResponse;
 use crate::runtime::Registry;
@@ -28,25 +22,20 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
     frame-ancestors 'none'";
 
-macro_rules! assets {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, include_bytes!(concat!("../../disenador/", $name)))),*]
-    };
-}
-
 /// Los ficheros de la página, por su ruta dentro de `/disenador/`.
-const ASSETS: &[(&str, &[u8])] = assets![
-    "index.html",
-    "estilo.css",
-    "js/api.js",
-    "js/canvas.js",
-    "js/catalog.js",
-    "js/debug.js",
-    "js/dom.js",
-    "js/form.js",
-    "js/main.js",
-    "js/model.js",
-    "js/palette.js",
+const ASSETS: &[Asset] = assets![
+    "index.html" => "disenador/index.html",
+    "estilo.css" => "disenador/estilo.css",
+    "js/api.js" => "disenador/js/api.js",
+    "js/canvas.js" => "disenador/js/canvas.js",
+    "js/catalog.js" => "disenador/js/catalog.js",
+    "js/debug.js" => "disenador/js/debug.js",
+    "js/dom.js" => "disenador/js/dom.js",
+    "js/form.js" => "disenador/js/form.js",
+    "js/main.js" => "disenador/js/main.js",
+    "js/model.js" => "disenador/js/model.js",
+    "js/palette.js" => "disenador/js/palette.js",
+    "js/panels.js" => "disenador/js/panels.js",
 ];
 
 /// De `/` al diseñador.
@@ -60,7 +49,9 @@ pub fn redirect() -> HttpResponse {
 
 /// `GET /disenador/nodos`: la descripción de cada tipo de nodo que tiene este
 /// binario y la lista de todos, también de los que aún no tienen descripción.
-pub fn nodes(registry: &Registry) -> Value {
+/// `mounted` dice si las páginas de los flujos (los paneles) se sirven en este
+/// mismo puerto.
+pub fn nodes(registry: &Registry, mounted: bool) -> Value {
     let kinds = registry.kinds();
     let described: Vec<Value> = descriptions::all()
         .into_iter()
@@ -70,73 +61,24 @@ pub fn nodes(registry: &Registry) -> Value {
                 .is_some_and(|kind| kinds.contains(&kind))
         })
         .collect();
-    json!({"nodes": described, "types": kinds})
+    json!({"nodes": described, "types": kinds, "mounted": mounted})
 }
 
 /// Un fichero de la página, o 404.
 pub async fn file(path: &str) -> HttpResponse {
     let path = if path.is_empty() { "index.html" } else { path };
-    let Some((name, embedded)) = ASSETS.iter().find(|(name, _)| *name == path) else {
-        return empty_response(StatusCode::NOT_FOUND);
-    };
-    let data = match from_source(name).await {
-        Some(data) => Bytes::from(data),
-        None => Bytes::from_static(embedded),
-    };
-    let mut response = Response::new(Full::new(data));
-    let headers = response.headers_mut();
-    let mut set = |name: HeaderName, value: &'static str| {
-        headers.insert(name, HeaderValue::from_static(value));
-    };
-    set(CONTENT_TYPE, editor::content_type(Path::new(name)));
-    set(CONTENT_SECURITY_POLICY, POLICY);
-    set(X_CONTENT_TYPE_OPTIONS, "nosniff");
-    // Al cambiar de versión de ferrored no puede quedar una página a medias.
-    set(CACHE_CONTROL, "no-cache");
-    response
-}
-
-/// El fichero tal como está ahora en el código fuente, solo al desarrollar.
-async fn from_source(name: &'static str) -> Option<Vec<u8>> {
-    if !cfg!(debug_assertions) {
-        return None;
+    match Asset::find(ASSETS, path) {
+        Some(asset) => asset.response(asset.data().await, POLICY),
+        None => empty_response(StatusCode::NOT_FOUND),
     }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("disenador")
-        .join(name);
-    tokio::fs::read(path).await.ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Los ficheros de una carpeta de `disenador/`, con su ruta relativa.
-    fn on_disk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-            if entry.path().is_dir() {
-                if name != "pruebas" {
-                    on_disk(&entry.path(), &format!("{name}/"), out);
-                }
-            } else {
-                out.push(name);
-            }
-        }
-    }
-
     #[test]
     fn every_file_of_the_page_is_embedded() {
-        let mut files = Vec::new();
-        on_disk(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("disenador"),
-            "",
-            &mut files,
-        );
-        files.sort();
-        let mut embedded: Vec<&str> = ASSETS.iter().map(|(name, _)| *name).collect();
-        embedded.sort_unstable();
-        assert_eq!(files, embedded);
+        crate::assets::assert_all_embedded(ASSETS, "disenador");
     }
 }

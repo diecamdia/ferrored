@@ -6,6 +6,8 @@ import { test } from 'node:test';
 
 import { Model } from '../js/model.js';
 import { decode, summary } from '../js/debug.js';
+import { Catalog } from '../js/catalog.js';
+import { ICONS, build, children, choices, descendants, place, reorder, title } from '../js/panels.js';
 
 const node = (id, wires = [], extra = {}) => ({ id, type: 'function', z: 't', x: 100, y: 100, wires, ...extra });
 
@@ -125,4 +127,49 @@ test('los valores de la depuración', () => {
   assert.deepEqual(decode({ msg: '{"a":[1]}', format: 'Object' }), { a: [1] });
   assert.equal(summary({ a: [1, 'x'], b: null }), '{a: [1, "x"], b: null}');
   assert.equal(summary({ __enc__: true, type: 'Buffer', data: [1], length: 9 }), 'buffer[9]');
+});
+
+const read = (name) => JSON.parse(readFileSync(new URL(`../../src/nodes/panel/${name}.json`, import.meta.url), 'utf8'));
+const catalog = new Catalog({ nodes: ['base', 'page', 'group', 'theme', 'text', 'gauge'].map(read), types: [] });
+
+test('el primer widget crea su panel, y los siguientes van detrás', () => {
+  const it = model();
+  const first = place(it, catalog, catalog.create('ui-text', 'uno', 't', 0, 0));
+  assert.deepEqual(first.created.map(({ type }) => type), ['ui-base', 'ui-theme', 'ui-page', 'ui-group']);
+  it.add([...first.created, first.widget]);
+  const second = place(it, catalog, catalog.create('ui-gauge', 'dos', 't', 0, 0));
+  assert.deepEqual(second.created, []);
+  assert.equal(second.widget.group, first.widget.group);
+  assert.deepEqual([first.widget.order, second.widget.order], [1, 2]);
+  it.add([second.widget]);
+  const [base] = first.created;
+  assert.deepEqual(descendants(it, base).map(({ type }) => type), ['ui-page', 'ui-group', 'ui-text', 'ui-gauge']);
+  assert.deepEqual(choices(it, 'ui-group').map((group) => title(it, group)), ['Página › Grupo']);
+
+  // Otra página no repite nombre, ruta ni tema.
+  const page = build(it, catalog, 'ui-page');
+  assert.equal(page.length, 1);
+  assert.deepEqual([page[0].name, page[0].path, page[0].order, page[0].theme], ['Página 2', '/pagina2', 2, first.created[1].id]);
+
+  reorder(it, it.get('dos'), -1);
+  assert.deepEqual(children(it, it.get(first.widget.group)).map(({ id }) => id), ['dos', 'uno']);
+  it.undo();
+  assert.deepEqual(children(it, it.get(first.widget.group)).map(({ id }) => id), ['uno', 'dos']);
+
+  // Con dos paneles, el nombre dice en cuál está.
+  it.add([build(it, catalog, 'ui-base')[0]]);
+  assert.equal(it.nodes.at(-1).path, '/dashboard2');
+  assert.deepEqual(choices(it, 'ui-group').map((group) => title(it, group)), ['Panel › Página › Grupo']);
+});
+
+test('sin tema, una página vuelve al de serie', () => {
+  const it = model({ id: 'tema', type: 'ui-theme' }, { id: 'p', type: 'ui-page', theme: 'tema' });
+  it.remove(['tema']);
+  assert.equal(it.get('p').theme, '');
+});
+
+test('se ofrecen los mismos iconos que pinta el panel', () => {
+  const source = readFileSync(new URL('../../panel/js/icons.js', import.meta.url), 'utf8');
+  const painted = [...source.matchAll(/^ {2}'?([a-z-]+)'?: 'M/gm)].map(([, name]) => name);
+  assert.deepEqual(ICONS.map(([name]) => name).sort(), painted.sort());
 });

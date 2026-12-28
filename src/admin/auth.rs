@@ -65,6 +65,8 @@ const CLIENT_SECRET: &str = "not_available";
 
 /// Quién puede entrar en la API de administración y las sesiones abiertas.
 pub struct AdminAuth {
+    /// A qué se entra, para el log.
+    realm: &'static str,
     users: Vec<Arc<User>>,
     session_time: Duration,
     sessions: Mutex<HashMap<String, Session>>,
@@ -170,6 +172,15 @@ pub fn access(method: &Method, parts: &[&str]) -> Option<Access> {
     })
 }
 
+impl std::fmt::Debug for AdminAuth {
+    /// Sin usuarios, contraseñas ni sesiones.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminAuth")
+            .field("realm", &self.realm)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AdminAuth {
     /// Lee los usuarios de un fichero JSON: `{"type": "credentials", "users":
     /// [{"username", "password", "permissions"}], "sessionExpiryTime": s}`.
@@ -232,6 +243,7 @@ impl AdminAuth {
             bail!("«users» está vacío: nadie podría entrar");
         }
         Ok(AdminAuth {
+            realm: "API de administración",
             users,
             session_time,
             sessions: Mutex::default(),
@@ -239,6 +251,13 @@ impl AdminAuth {
             hashing: Arc::new(Semaphore::new(MAX_HASHING)),
             decoy: RandomState::new(),
         })
+    }
+
+    /// Los mismos usuarios, pero para entrar en otro sitio: cambia lo que dice
+    /// el log.
+    pub fn for_realm(mut self, realm: &'static str) -> AdminAuth {
+        self.realm = realm;
+        self
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<String, Session>> {
@@ -282,7 +301,8 @@ impl AdminAuth {
         };
         if !session.can(permission) {
             debug!(
-                "API de administración: «{}» no tiene el permiso {permission}",
+                "{}: «{}» no tiene el permiso {permission}",
+                self.realm,
                 session.username()
             );
             return Err(Box::new(empty_response(StatusCode::UNAUTHORIZED)));
@@ -359,7 +379,7 @@ impl AdminAuth {
                 "usuario o contraseña incorrectos",
             ),
             Err(LoginError::Internal(e)) => {
-                error!("API de administración: no se pudo comprobar un acceso: {e:#}");
+                error!("{}: no se pudo comprobar un acceso: {e:#}", self.realm);
                 oauth_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "server_error",
@@ -380,7 +400,8 @@ impl AdminAuth {
         if let Some(session) = session {
             session.revoked.cancel();
             info!(
-                "API de administración: «{}» ha cerrado su sesión",
+                "{}: «{}» ha cerrado su sesión",
+                self.realm,
                 session.username()
             );
         }
@@ -398,7 +419,10 @@ impl AdminAuth {
         // Se cuenta antes de comprobar: si no, muchas peticiones a la vez
         // pasarían todas antes de que fallara la primera.
         if !self.attempts().record(ip, username, Instant::now()) {
-            debug!("API de administración: acceso bloqueado desde {ip} por demasiados intentos");
+            debug!(
+                "{}: acceso bloqueado desde {ip} por demasiados intentos",
+                self.realm
+            );
             return Err(LoginError::TooMany);
         }
 
@@ -422,7 +446,10 @@ impl AdminAuth {
 
         let Some(user) = user else {
             // Sin el nombre: hay quien escribe ahí la contraseña.
-            warn!("API de administración: acceso fallido desde {ip} con un usuario que no existe");
+            warn!(
+                "{}: acceso fallido desde {ip} con un usuario que no existe",
+                self.realm
+            );
             return Err(LoginError::Denied);
         };
         let scope: Vec<String> = match scope.trim() {
@@ -432,7 +459,8 @@ impl AdminAuth {
         let within = |s: &String| user.permissions.iter().any(|p| allows(p, s));
         if !matches || !scope.iter().all(within) {
             warn!(
-                "API de administración: acceso fallido de «{}» desde {ip}",
+                "{}: acceso fallido de «{}» desde {ip}",
+                self.realm,
                 user.name
             );
             return Err(LoginError::Denied);
@@ -440,7 +468,8 @@ impl AdminAuth {
         let token = self.open_session(user, scope)?;
         self.attempts().succeeded(ip, username);
         info!(
-            "API de administración: ha entrado «{}» desde {ip}",
+            "{}: ha entrado «{}» desde {ip}",
+            self.realm,
             user.name
         );
         Ok(token)
@@ -658,7 +687,7 @@ mod tests {
     fn error(text: &str) -> String {
         format!(
             "{:#}",
-            AdminAuth::from_json(text).err().expect("debería fallar")
+            AdminAuth::from_json(text).expect_err("debería fallar")
         )
     }
 

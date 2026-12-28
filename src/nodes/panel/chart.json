@@ -1,0 +1,247 @@
+{
+  "type": "ui-chart",
+  "category": "paneles",
+  "caption": "label",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Una gráfica de lo que va llegando: líneas, áreas, barras o puntos.",
+  "defaults": {
+    "group": "",
+    "name": "",
+    "label": "gráfica",
+    "order": 0,
+    "width": 6,
+    "height": 8,
+    "chartType": "line",
+    "category": "topic",
+    "categoryType": "msg",
+    "xAxisLabel": "",
+    "xAxisProperty": "",
+    "xAxisPropertyType": "timestamp",
+    "xAxisType": "time",
+    "xAxisFormat": "",
+    "xAxisFormatType": "auto",
+    "xmin": "",
+    "xmax": "",
+    "yAxisLabel": "",
+    "yAxisProperty": "payload",
+    "yAxisPropertyType": "msg",
+    "ymin": "",
+    "ymax": "",
+    "bins": 10,
+    "action": "append",
+    "stackSeries": false,
+    "pointShape": "circle",
+    "pointRadius": 4,
+    "showLegend": true,
+    "removeOlder": 1,
+    "removeOlderUnit": "3600",
+    "removeOlderPoints": "",
+    "colors": [
+      "#0095FF",
+      "#FF0000",
+      "#FF7F0E",
+      "#2CA02C",
+      "#A347E1",
+      "#D62728",
+      "#FF9896",
+      "#9467BD",
+      "#C5B0D5"
+    ],
+    "textColor": ["#666666"],
+    "textColorDefault": true,
+    "gridColor": ["#e5e5e5"],
+    "gridColorDefault": true,
+    "className": "",
+    "interpolation": "linear"
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    { "name": "label", "label": "Texto", "kind": "text" },
+    {
+      "name": "chartType",
+      "label": "Tipo",
+      "kind": "select",
+      "options": [["line", "Líneas"], ["area", "Áreas apiladas"], ["bar", "Barras"], ["scatter", "Puntos"]]
+    },
+    {
+      "name": "xAxisType",
+      "label": "Eje X",
+      "kind": "select",
+      "options": [["time", "Tiempo"], ["linear", "Números"], ["category", "Categorías"]]
+    },
+    {
+      "name": "xAxisProperty",
+      "label": "Valor de X",
+      "kind": "typed",
+      "typeName": "xAxisPropertyType",
+      "types": [
+        { "type": "timestamp", "label": "al llegar", "value": "" },
+        "msg",
+        { "type": "property", "label": "payload." },
+        "str"
+      ],
+      "help": "«payload.» lo toma de cada punto cuando payload es un objeto o un array de ellos."
+    },
+    {
+      "name": "yAxisProperty",
+      "label": "Valor de Y",
+      "kind": "typed",
+      "typeName": "yAxisPropertyType",
+      "types": ["msg", {"type": "property", "label": "payload."}]
+    },
+    {
+      "name": "category",
+      "label": "Una serie por cada",
+      "kind": "typed",
+      "typeName": "categoryType",
+      "types": [
+        "msg",
+        { "type": "property", "label": "payload." },
+        { "type": "str", "label": "texto" },
+        { "type": "json", "label": "claves" }
+      ],
+      "help": "Las claves son las propiedades que se dibujan, en JSON: [\"presion\", \"caudal\"]."
+    },
+    {
+      "name": "action",
+      "label": "Lo que llega",
+      "kind": "select",
+      "options": [["append", "Se añade a lo que hay"], ["replace", "Lo sustituye"]]
+    },
+    {
+      "name": "removeOlder",
+      "label": "Guardar los últimos",
+      "kind": "number",
+      "min": 0,
+      "text": true
+    },
+    {
+      "name": "removeOlderUnit",
+      "label": "Unidad",
+      "kind": "select",
+      "options": [
+        ["1", "segundos"],
+        ["60", "minutos"],
+        ["3600", "horas"],
+        ["86400", "días"],
+        ["604800", "semanas"]
+      ]
+    },
+    {
+      "name": "removeOlderPoints",
+      "label": "Puntos por serie, como mucho",
+      "kind": "number",
+      "min": 0,
+      "step": 1,
+      "text": true
+    },
+    {
+      "name": "stackSeries",
+      "label": "Apilar las series",
+      "kind": "bool",
+      "when": { "chartType": ["bar"] }
+    },
+    {
+      "name": "interpolation",
+      "label": "Unir los puntos",
+      "kind": "select",
+      "options": [["linear", "Con rectas"], ["step", "En escalón"], ["smooth", "Con curvas"]],
+      "when": { "chartType": ["line", "area"] },
+      "more": true
+    },
+    {
+      "name": "pointShape",
+      "label": "Puntos",
+      "kind": "select",
+      "options": [["circle", "Con círculos"], ["false", "Sin marcar"]],
+      "when": { "chartType": ["line", "area", "scatter"] },
+      "more": true
+    },
+    {
+      "name": "pointRadius",
+      "label": "Radio de los puntos",
+      "kind": "number",
+      "min": 0,
+      "max": 30,
+      "when": { "pointShape": ["circle"] },
+      "more": true
+    },
+    { "name": "showLegend", "label": "Enseñar la leyenda", "kind": "bool", "more": true },
+    { "name": "ymin", "label": "Mínimo de Y", "kind": "number", "text": true, "more": true },
+    { "name": "ymax", "label": "Máximo de Y", "kind": "number", "text": true, "more": true },
+    {
+      "name": "xmin",
+      "label": "Mínimo de X",
+      "kind": "number",
+      "text": true,
+      "when": { "xAxisType": ["linear"] },
+      "more": true
+    },
+    {
+      "name": "xmax",
+      "label": "Máximo de X",
+      "kind": "number",
+      "text": true,
+      "when": { "xAxisType": ["linear"] },
+      "more": true
+    },
+    { "name": "xAxisLabel", "label": "Nombre del eje X", "kind": "text", "more": true },
+    { "name": "yAxisLabel", "label": "Nombre del eje Y", "kind": "text", "more": true },
+    { "name": "colors", "label": "Colores de las series", "kind": "colors", "more": true },
+    {
+      "name": "textColorDefault",
+      "label": "Color de serie para los textos",
+      "kind": "bool",
+      "more": true
+    },
+    {
+      "name": "textColor",
+      "label": "Color de los textos",
+      "kind": "colors",
+      "when": { "textColorDefault": [false] },
+      "more": true
+    },
+    {
+      "name": "gridColorDefault",
+      "label": "Color de serie para la cuadrícula",
+      "kind": "bool",
+      "more": true
+    },
+    {
+      "name": "gridColor",
+      "label": "Color de la cuadrícula",
+      "kind": "colors",
+      "when": { "gridColorDefault": [false] },
+      "more": true
+    },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}

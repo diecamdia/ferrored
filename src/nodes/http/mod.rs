@@ -43,6 +43,9 @@ pub struct HttpSettings {
     /// Si está, los `http in` no abren su propio puerto: atienden sus rutas
     /// desde el servidor que monta este punto (la API de administración).
     pub mount: Option<HttpMount>,
+    /// Los paneles (nodos `ui-*`), que se sirven en este mismo servidor.
+    #[cfg(feature = "panel")]
+    pub panel: super::panel::PanelSettings,
 }
 
 impl Default for HttpSettings {
@@ -53,6 +56,8 @@ impl Default for HttpSettings {
             response_timeout: Duration::from_secs(120),
             request_timeout: Duration::from_secs(120),
             mount: None,
+            #[cfg(feature = "panel")]
+            panel: Default::default(),
         }
     }
 }
@@ -68,8 +73,19 @@ pub(crate) type UpgradeHandler = Arc<dyn Fn(Request<Incoming>, SocketAddr) -> Ht
 #[cfg(feature = "websocket")]
 pub(crate) use server::mount_websocket;
 
+#[cfg(feature = "panel")]
+pub(crate) use server::mount_pages;
+
 type BoxedResponse = Pin<Box<dyn Future<Output = HttpResponse> + Send>>;
 type Handler = Arc<dyn Fn(Request<Incoming>, SocketAddr) -> BoxedResponse + Send + Sync>;
+
+/// Las rutas de un panel dentro del servidor de los `http in`.
+#[cfg(feature = "panel")]
+pub(crate) struct Pages {
+    /// Si una ruta es suya; las demás siguen su camino hacia los `http in`.
+    pub owns: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    pub handler: Handler,
+}
 
 /// Punto donde un servidor de fuera del despliegue deja que los `http in`
 /// del despliegue en marcha atiendan las peticiones que él no atiende.
@@ -127,6 +143,8 @@ impl std::fmt::Debug for HttpMount {
 pub fn register(registry: &mut Registry, settings: HttpSettings) {
     #[cfg(feature = "websocket")]
     super::websocket::register(registry, &settings);
+    #[cfg(feature = "panel")]
+    super::panel::register(registry, &settings);
     let settings = Arc::new(settings);
     let for_in = settings.clone();
     registry.register("http in", move |cfg| server::build_in(cfg, &for_in));

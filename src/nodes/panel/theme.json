@@ -1,0 +1,53 @@
+{
+  "type": "ui-theme",
+  "config": true,
+  "help": "Los colores y los tamaños de una página.",
+  "defaults": {
+    "name": "Tema",
+    "colors": {
+      "surface": "#ffffff",
+      "primary": "#0d74ce",
+      "bgPage": "#f4f4f6",
+      "groupBg": "#ffffff",
+      "groupOutline": "#d9d9e0"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "12px",
+      "groupGap": "12px",
+      "groupBorderRadius": "4px",
+      "widgetGap": "12px"
+    }
+  },
+  "fields": [
+    {
+      "name": "colors",
+      "label": "Colores",
+      "kind": "object",
+      "fields": [
+        { "name": "primary", "label": "Principal", "kind": "color" },
+        { "name": "surface", "label": "Barra de arriba", "kind": "color" },
+        { "name": "bgPage", "label": "Fondo de la página", "kind": "color" },
+        { "name": "groupBg", "label": "Fondo de los grupos", "kind": "color" },
+        { "name": "groupOutline", "label": "Borde de los grupos", "kind": "color" }
+      ]
+    },
+    {
+      "name": "sizes",
+      "label": "Tamaños",
+      "kind": "object",
+      "fields": [
+        {
+          "name": "density",
+          "label": "Separación entre líneas",
+          "kind": "select",
+          "options": [["default", "Normal"], ["comfortable", "Menos"], ["compact", "La mínima"]]
+        },
+        { "name": "pagePadding", "label": "Margen de la página", "kind": "text" },
+        { "name": "groupGap", "label": "Hueco entre grupos", "kind": "text" },
+        { "name": "widgetGap", "label": "Hueco entre widgets", "kind": "text" },
+        { "name": "groupBorderRadius", "label": "Esquinas de los grupos", "kind": "text" }
+      ]
+    }
+  ]
+}

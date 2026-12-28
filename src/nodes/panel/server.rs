@@ -1,0 +1,550 @@
+//! El servidor de un panel: la página, el acceso con usuario y el WebSocket
+//! por el que cada navegador recibe cómo es el panel y los valores.
+//!
+//! Lo suyo cuelga de `<ruta del panel>/_panel/`, para no quitarle sitio a los
+//! `http in`: `ws`, `auth/token`, `auth/revoke` y los ficheros de la página.
+//!
+//! Por el WebSocket todo es JSON. Al conectar, ferrored dice `{"hello":
+//! {"name", "auth"}}`. Si `auth` es cierto, espera `{"auth": token}` y contesta
+//! `{"auth": "ok"}`, o `{"auth": "fail"}` y cierra. Después manda `{"layout",
+//! "values", "user", "operate"}` y, con cada cambio, `{"values": {id: estado}}`.
+//!
+//! Una orden va en dos pasos, para que una red que se atasca no la entregue
+//! tarde: la página manda `{"order": n, "widget": id, "args"}`, ferrored
+//! contesta `{"confirm": n}` y la página, si no han pasado 2 s desde el clic,
+//! `{"go": n}`. Solo entonces sale, y ferrored dice `{"done": n}` o
+//! `{"failed": n, "reason"}`.
+//!
+//! Cada [`HEARTBEAT`] va un `{"hb"}` que la página devuelve: así los dos lados
+//! notan enseguida una conexión muerta.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::header::{ALLOW, CONTENT_TYPE, HOST, HeaderMap, HeaderValue, ORIGIN};
+use hyper::upgrade::{OnUpgrade, Upgraded};
+use hyper::{Method, Request, Response, StatusCode, Version};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tokio::io::AsyncWrite;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until, timeout};
+use tracing::{info, warn};
+
+use super::PanelSettings;
+use super::control::{Controls, ORDER_TIMEOUT, Order};
+use super::layout::Layout;
+use crate::admin::{Session, guard};
+use crate::assets::{Asset, assets};
+use crate::nodes::http::{HttpResponse, HttpSettings, Pages, mount_pages};
+use crate::runtime::NodeContext;
+use crate::variant;
+use crate::variant::{Object, Variant};
+use crate::ws::{self, Frame, read_frame, write_frame};
+
+/// Solo scripts y estilos del propio ferrored, como en el diseñador: aunque un
+/// mensaje colara HTML en la página, no podría ejecutar nada.
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+    img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+    frame-ancestors 'none'";
+
+/// Los ficheros de la página, por su ruta dentro de `_panel/`.
+const ASSETS: &[Asset] = assets![
+    "index.html" => "panel/index.html",
+    "estilo.css" => "panel/estilo.css",
+    "js/chart.js" => "panel/js/chart.js",
+    "js/connection.js" => "panel/js/connection.js",
+    "js/controls.js" => "panel/js/controls.js",
+    "js/dom.js" => "disenador/js/dom.js",
+    "js/gauge.js" => "panel/js/gauge.js",
+    "js/icons.js" => "panel/js/icons.js",
+    "js/layout.js" => "panel/js/layout.js",
+    "js/main.js" => "panel/js/main.js",
+    "js/style.js" => "panel/js/style.js",
+    "js/widgets.js" => "panel/js/widgets.js",
+    // uPlot 1.6.32 (MIT), tal como viene en npm.
+    "vendor/uPlot.LICENSE" => "panel/vendor/uPlot.LICENSE",
+    "vendor/uPlot.min.css" => "panel/vendor/uPlot.min.css",
+    "vendor/uPlot.min.js" => "panel/vendor/uPlot.min.js",
+];
+
+/// Navegadores conectados a la vez a un panel.
+const MAX_CLIENTS: usize = 500;
+/// Lo menos que pasa entre dos envíos de valores a un navegador.
+const PACE: Duration = Duration::from_millis(100);
+/// Cada cuánto se comprueba que la conexión sigue viva.
+const HEARTBEAT: Duration = Duration::from_secs(5);
+/// Sin noticias del navegador este tiempo, se da por ido.
+const SILENCE: Duration = Duration::from_secs(20);
+/// Para entrar con usuario antes de cerrar la conexión.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Para que un navegador atascado acepte un envío.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Órdenes de un navegador a la vez, sin terminar.
+const MAX_ORDERS: usize = 32;
+
+/// Un navegador que acaba de conectar.
+struct Client {
+    upgrade: OnUpgrade,
+    addr: SocketAddr,
+    permit: OwnedSemaphorePermit,
+}
+
+struct Panel {
+    layout: Layout,
+    controls: Arc<Controls>,
+    settings: PanelSettings,
+    clients: Arc<Semaphore>,
+    /// Los WebSocket recién abiertos, hacia la tarea que los atiende.
+    accepted: mpsc::Sender<Client>,
+}
+
+/// Monta el panel en el servidor HTTP y atiende a sus navegadores hasta que se
+/// para el despliegue.
+pub async fn start(layout: Layout, http: &HttpSettings, ctx: &NodeContext) -> Result<()> {
+    let settings = http.panel.clone();
+    settings.store.retain(|id| layout.knows(id));
+    let (accepted, mut incoming) = mpsc::channel(16);
+    let panel = Arc::new(Panel {
+        layout,
+        controls: Controls::of(ctx),
+        settings,
+        clients: Arc::new(Semaphore::new(MAX_CLIENTS)),
+        accepted,
+    });
+    let serving = panel.clone();
+    // Las conexiones van en esta tarea: al cancelarla se cortan todas, y las
+    // páginas vuelven a conectar con el despliegue nuevo.
+    ctx.spawn(async move {
+        let mut clients = JoinSet::new();
+        loop {
+            tokio::select! {
+                Some(Client { upgrade, addr, permit }) = incoming.recv() => {
+                    let panel = serving.clone();
+                    clients.spawn(async move {
+                        let _permit = permit;
+                        if let Ok(Ok(upgraded)) = timeout(LOGIN_TIMEOUT, upgrade).await {
+                            let _ = panel.attend(upgraded, addr).await;
+                        }
+                    });
+                }
+                Some(_) = clients.join_next() => {}
+            }
+        }
+    });
+
+    let owner = panel.clone();
+    let handling = panel.clone();
+    let pages = Pages {
+        owns: Box::new(move |path| owner.owns(path)),
+        handler: Arc::new(move |req, peer| {
+            let panel = handling.clone();
+            Box::pin(async move { panel.handle(req, peer).await })
+        }),
+    };
+    let addr = mount_pages(ctx, http, pages).await?;
+    let access = match panel.settings.users {
+        Some(_) => "con usuario y contraseña",
+        None => "solo desde esta máquina; para abrirlo a la red, --panel-usuarios",
+    };
+    info!(
+        "panel «{}» en http://{addr}{}/ ({access})",
+        panel.layout.name, panel.layout.root
+    );
+    Ok(())
+}
+
+impl Panel {
+    /// Lo que viene detrás de `<ruta del panel>/_panel/`.
+    fn inside<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let rest = path.get(self.layout.root.len()..)?;
+        path[..self.layout.root.len()]
+            .eq_ignore_ascii_case(&self.layout.root)
+            .then_some(rest)?
+            .strip_prefix("/_panel/")
+    }
+
+    fn owns(&self, path: &str) -> bool {
+        self.inside(path).is_some() || self.layout.is_page(path)
+    }
+
+    async fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> HttpResponse {
+        if let Err(response) = self.check(&req, peer) {
+            return *response;
+        }
+        let path = req.uri().path().to_string();
+        let get = req.method() == Method::GET || req.method() == Method::HEAD;
+        let inside = self.inside(&path);
+        match (inside, &self.settings.users) {
+            (Some("auth/token"), Some(users)) if req.method() == Method::POST => {
+                users.token(req, peer.ip()).await
+            }
+            (Some("auth/revoke"), Some(users)) if req.method() == Method::POST => {
+                users.revoke(req).await
+            }
+            _ if !get => {
+                let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "método no permitido");
+                response
+                    .headers_mut()
+                    .insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
+                response
+            }
+            (Some("ws"), _) => self.open(req, peer),
+            (Some("index.html"), _) => plain(StatusCode::NOT_FOUND, "no existe"),
+            (Some(name), _) => match Asset::find(ASSETS, name) {
+                Some(asset) => asset.response(asset.data().await, POLICY),
+                None => plain(StatusCode::NOT_FOUND, "no existe"),
+            },
+            (None, _) => self.index().await,
+        }
+    }
+
+    /// Rechaza a quien no puede llegar al panel: sin usuarios, cualquiera que
+    /// no esté en esta máquina; y siempre, las páginas de otros sitios (ver
+    /// [`guard`]).
+    fn check(&self, req: &Request<Incoming>, peer: SocketAddr) -> Result<(), Box<HttpResponse>> {
+        let headers = req.headers();
+        let reject = |text: &str| Err(Box::new(plain(StatusCode::FORBIDDEN, text)));
+        if self.settings.users.is_none() && !is_local(req, peer) {
+            warn!(
+                "panel: rechazada una petición de {peer}: sin --panel-usuarios solo se abre desde esta máquina"
+            );
+            return reject(
+                "Este panel no tiene usuarios, así que solo se abre desde la propia máquina. \
+                 Para usarlo desde otras, arranca ferrored con --panel-usuarios <fichero.json>.",
+            );
+        }
+        let allowed = &self.settings.allowed_hosts;
+        let host =
+            header(headers, HOST.as_str()).or_else(|| req.uri().authority().map(|a| a.as_str()));
+        if !host.is_some_and(|h| guard::host_allowed(h, allowed)) {
+            warn!("panel: rechazada una petición con Host {host:?}");
+            return reject("Nombre de host no permitido; añádelo con --admin-host.");
+        }
+        let changes = req.method() != Method::GET && req.method() != Method::HEAD;
+        let origin = header(headers, ORIGIN.as_str());
+        if (changes || self.inside(req.uri().path()) == Some("ws"))
+            && !guard::origin_allowed(origin, host, allowed)
+        {
+            warn!("panel: rechazada una petición desde el origen {origin:?}");
+            return reject("Petición desde otro sitio web.");
+        }
+        Ok(())
+    }
+
+    /// La página, que es la misma para todas las rutas: solo cambia dónde
+    /// están sus ficheros.
+    async fn index(&self) -> HttpResponse {
+        let Some(asset) = Asset::find(ASSETS, "index.html") else {
+            return plain(StatusCode::NOT_FOUND, "no existe");
+        };
+        let page = String::from_utf8_lossy(&asset.data().await)
+            .replace(
+                "{{panel}}",
+                &escape(&format!("{}/_panel", self.layout.root)),
+            )
+            .replace("{{nombre}}", &escape(&self.layout.name));
+        asset.response(Bytes::from(page), POLICY)
+    }
+
+    fn open(&self, req: Request<Incoming>, addr: SocketAddr) -> HttpResponse {
+        let Ok(permit) = self.clients.clone().try_acquire_owned() else {
+            warn!("panel: hay {MAX_CLIENTS} navegadores conectados y no se admiten más");
+            return plain(StatusCode::SERVICE_UNAVAILABLE, "demasiadas conexiones");
+        };
+        let Some((response, upgrade)) = ws::upgrade(req) else {
+            return plain(StatusCode::BAD_REQUEST, "se esperaba un WebSocket");
+        };
+        match self.accepted.try_send(Client {
+            upgrade,
+            addr,
+            permit,
+        }) {
+            Ok(()) => response,
+            Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "vuelve a intentarlo"),
+        }
+    }
+
+    /// Atiende a un navegador hasta que se va.
+    async fn attend(&self, upgraded: Upgraded, addr: SocketAddr) -> Result<()> {
+        let (mut reader, mut writer) = tokio::io::split(TokioIo::new(upgraded));
+        // Leer un mensaje no se puede interrumpir a medias: va en su propia
+        // tarea, que termina con esta.
+        let (frames_tx, mut frames) = mpsc::channel(16);
+        let mut reading = JoinSet::new();
+        reading.spawn(async move {
+            while let Ok(frame) = read_frame(&mut reader).await {
+                if frames_tx.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let users = self.settings.users.as_ref();
+        let hello = json!({"name": self.layout.name, "auth": users.is_some()});
+        send(&mut writer, json!({"hello": hello})).await?;
+
+        let session = match users {
+            None => None,
+            Some(users) => {
+                let token = timeout(LOGIN_TIMEOUT, async {
+                    loop {
+                        if let Frame::Text(text) = frames.recv().await? {
+                            break field(&text, "auth")?.as_str().map(str::to_string);
+                        }
+                    }
+                });
+                let token = token.await.ok().flatten();
+                let session = token
+                    .and_then(|token| users.session(&token))
+                    .filter(|session| session.can("panel.read"));
+                let result = if session.is_some() { "ok" } else { "fail" };
+                send(&mut writer, json!({"auth": result})).await?;
+                let Some(session) = session else {
+                    let _ = write_frame(&mut writer, 0x8, &[]).await;
+                    return Ok(());
+                };
+                Some(session)
+            }
+        };
+
+        let user = session.as_ref().map(Session::username);
+        let operate = session.as_ref().is_none_or(|s| s.can("panel.write"));
+        let from = match user {
+            Some(user) => format!("«{user}» ({})", addr.ip()),
+            None => format!("alguien desde {}", addr.ip()),
+        };
+        let client = self.client_data(user, addr);
+        // Las que esperan a que la página confirme, y las que ya han salido.
+        let mut waiting: HashMap<u64, (Instant, String, Value)> = HashMap::new();
+        let mut running: JoinSet<(u64, Result<(), String>)> = JoinSet::new();
+
+        // Antes de mirar los valores, para no perder ningún cambio.
+        let mut changes = self.settings.store.watch();
+        changes.mark_unchanged();
+        let (values, mut seen) = self.changes(0);
+        send(
+            &mut writer,
+            json!({
+                "layout": self.layout.json,
+                "values": values,
+                "user": user,
+                "operate": operate,
+            }),
+        )
+        .await?;
+
+        let mut next_send = Instant::now() + PACE;
+        let mut pending = false;
+        let mut heard = Instant::now();
+        let mut heartbeat = tokio::time::interval(HEARTBEAT);
+        loop {
+            tokio::select! {
+                frame = frames.recv() => {
+                    heard = Instant::now();
+                    match frame {
+                        Some(Frame::Ping(data)) => write(&mut writer, 0xA, &data).await?,
+                        Some(Frame::Text(text)) => {
+                            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                                bail!("mensaje no válido");
+                            };
+                            if let Some(n) = message["order"].as_u64() {
+                                let widget = message["widget"].as_str().unwrap_or_default();
+                                let refused = if !operate {
+                                    Some("tu usuario solo puede mirar")
+                                } else if waiting.len() + running.len() >= MAX_ORDERS {
+                                    Some("hay demasiadas órdenes en espera")
+                                } else {
+                                    self.refuses(widget)
+                                };
+                                if let Some(reason) = refused {
+                                    warn!("panel: rechazada una orden de {from} en «{widget}»: {reason}");
+                                    send(&mut writer, json!({"failed": n, "reason": reason})).await?;
+                                } else {
+                                    let args = message["args"].clone();
+                                    waiting.insert(n, (Instant::now(), widget.to_string(), args));
+                                    send(&mut writer, json!({"confirm": n})).await?;
+                                }
+                            } else if let Some(n) = message["go"].as_u64()
+                                && let Some((asked, widget, args)) = waiting.remove(&n)
+                            {
+                                let (done, result) = oneshot::channel();
+                                let order = Order {
+                                    args,
+                                    from: from.clone(),
+                                    client: client.clone(),
+                                    expires: asked + ORDER_TIMEOUT,
+                                    done,
+                                };
+                                let given = match self.refuses(&widget) {
+                                    Some(reason) => Err(reason.to_string()),
+                                    None => self.controls.give(&widget, order),
+                                };
+                                running.spawn(async move {
+                                    let result = match given {
+                                        Ok(()) => result.await.unwrap_or_else(|_| Err("ferrored se está parando".into())),
+                                        Err(reason) => Err(reason),
+                                    };
+                                    (n, result)
+                                });
+                            }
+                        }
+                        Some(Frame::Other) => {}
+                        Some(Frame::Close) | None => return Ok(()),
+                    }
+                }
+                Some(Ok((n, result))) = running.join_next() => {
+                    // Lo que ha cambiado la orden, antes que su confirmación:
+                    // así el mando no vuelve atrás un momento.
+                    let (values, version) = self.changes(seen);
+                    seen = version;
+                    if !values.is_empty() {
+                        send(&mut writer, json!({"values": values})).await?;
+                    }
+                    let answer = match result {
+                        Ok(()) => json!({"done": n}),
+                        Err(reason) => json!({"failed": n, "reason": reason}),
+                    };
+                    send(&mut writer, answer).await?;
+                }
+                _ = ended(session.as_ref()) => {
+                    return send(&mut writer, json!({"auth": "fail"})).await;
+                }
+                changed = changes.changed(), if !pending => {
+                    changed?;
+                    pending = true;
+                }
+                _ = sleep_until(next_send), if pending => {
+                    pending = false;
+                    let (values, version) = self.changes(seen);
+                    seen = version;
+                    if !values.is_empty() {
+                        send(&mut writer, json!({"values": values})).await?;
+                        next_send = Instant::now() + PACE;
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if heard.elapsed() > SILENCE {
+                        bail!("el navegador no contesta");
+                    }
+                    waiting.retain(|_, (asked, ..)| asked.elapsed() < ORDER_TIMEOUT);
+                    send(&mut writer, json!({"hb": 1})).await?;
+                }
+            }
+        }
+    }
+
+    /// Por qué no se puede mandar ahora en un widget.
+    fn refuses(&self, widget: &str) -> Option<&'static str> {
+        let off = |key| self.settings.store.get(widget, key) == Some(Value::Bool(false));
+        if !self.layout.widgets.iter().any(|id| id == widget) {
+            Some("ese widget no está en el panel")
+        } else if self.layout.blocked.contains(widget) || off("enabled") || off("visible") {
+            Some("está deshabilitado")
+        } else {
+            None
+        }
+    }
+
+    /// Lo que va en `msg._client` de las órdenes de un navegador.
+    fn client_data(&self, user: Option<&str>, addr: SocketAddr) -> Variant {
+        if !self.layout.client_data {
+            return Variant::Null;
+        }
+        let mut data = Object::new();
+        data.insert(
+            "socketId".into(),
+            format!("{:016x}", fastrand::u64(..)).into(),
+        );
+        data.insert(
+            "socketIp".into(),
+            addr.ip().to_canonical().to_string().into(),
+        );
+        if let Some(user) = user {
+            data.insert("user".into(), variant!({"username": user}));
+        }
+        Variant::Object(data)
+    }
+
+    fn changes(&self, since: u64) -> (serde_json::Map<String, Value>, u64) {
+        let widgets = self.layout.widgets.iter();
+        self.settings.store.changes(widgets, since)
+    }
+}
+
+/// Espera a que se acabe la sesión; sin usuarios, nunca.
+async fn ended(session: Option<&Session>) {
+    match session {
+        Some(session) => session.ended().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn send<W: AsyncWrite + Unpin>(writer: &mut W, message: Value) -> Result<()> {
+    write(writer, 0x1, message.to_string().as_bytes()).await
+}
+
+async fn write<W: AsyncWrite + Unpin>(writer: &mut W, opcode: u8, data: &[u8]) -> Result<()> {
+    timeout(WRITE_TIMEOUT, write_frame(writer, opcode, data)).await?
+}
+
+fn field(text: &str, name: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(text)
+        .ok()?
+        .get_mut(name)
+        .map(Value::take)
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// La petición sale de esta misma máquina, y no de un proxy que la trae de
+/// fuera: los proxys se delatan con sus cabeceras o hablando HTTP/1.0.
+fn is_local(req: &Request<Incoming>, peer: SocketAddr) -> bool {
+    const PROXY: &[&str] = &[
+        "forwarded",
+        "via",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-real-ip",
+    ];
+    peer.ip().to_canonical().is_loopback()
+        && req.version() != Version::HTTP_10
+        && !PROXY.iter().any(|name| req.headers().contains_key(*name))
+}
+
+fn plain(status: StatusCode, text: &str) -> HttpResponse {
+    let mut response = Response::new(Full::new(Bytes::from(text.to_string())));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_file_of_the_page_is_embedded() {
+        crate::assets::assert_all_embedded(ASSETS, "panel");
+    }
+}

@@ -38,6 +38,7 @@ cargo run -- examples/contexto.json  # contexto flow/global e inject con cron
 MSSQL_SA_PASSWORD=… cargo run --features mssql -- examples/mssql.json   # SQL Server (necesita un servidor en localhost:1433)
 cargo run -- --contexto contexto.json examples/contexto.json   # contexto guardado en fichero
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
+cargo run --features panel -- examples/panel.json   # un panel web para ver y mandar una bomba simulada en http://localhost:1880/dashboard
 cargo run --features disenador -- --disenador mis-flujos.json   # el diseñador de ferrored en http://localhost:1880
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
@@ -113,6 +114,13 @@ la vez, varios hilos.
 | `websocket out` | con la feature `websocket`: a todas las conexiones o solo a la de `msg._session`; bytes como binario y lo demás como texto, o el mensaje entero como JSON | |
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
+| `ui-base`, `ui-page`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija y cuaderno; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, pestañas, grupos como diálogo, clases CSS, `msg` a la página (`ui-control`) |
+| `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata, `msg.ui_update` |
+| `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos, `msg.ui_update` |
+| `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | `msg.ui_update` |
+| `ui-slider` | con la feature `panel`: mínimo, máximo, paso, al soltar o mientras se mueve (`outs`), `passthru`, campo de texto, colores | vertical, mínimo mayor que el máximo, `msg.ui_update` |
+| `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante, `msg.ui_update` |
+| `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
@@ -217,16 +225,28 @@ Diferencias con Node-RED:
 - **`clone: false` no cambia nada**: el mensaje siempre se copia, y el de quien
   llama queda como estaba. En Node-RED ese mismo objeto es el que recorre el
   flujo llamado, que lo modifica; aquí los cambios se leen en la respuesta.
-- **Sin `await`, `return` ni `.catch`**, el error de una llamada no se ve en
-  ningún sitio y el flujo sigue; en Node.js, una promesa rechazada que nadie
-  captura termina el proceso. Si la devuelve la función de un temporizador, va
-  al log, como los demás errores de temporizadores.
+- **Sin `await`, `return` ni `.catch`**, el error de una llamada va al log, no
+  a `catch`, y el flujo sigue: ver
+  [promesas rechazadas](#promesas-rechazadas-sin-capturar).
 - El tiempo máximo cuenta también lo que el mensaje tarda en entrar en el
   destino, si tiene la cola llena.
 - Un array como mensaje es un error.
 - Al parar, las llamadas pendientes se rechazan, para que «Al parar» no se
   quede esperándolas. Si el motor se rehace por
   [falta de memoria](#límite-de-memoria), se olvidan.
+
+### Promesas rechazadas sin capturar
+
+Si el código deja una promesa rechazada sin `await`, `return` ni `.catch` (un
+`node.linkcall(...)` suelto que falla, una función `async` que lanza), es un
+error del nodo: `promesa rechazada sin capturar: …`, en el log y en la barra de
+depuración, con la línea si se conoce. No llega a `catch`, porque no se sabe de
+qué mensaje es, y el mensaje sigue su camino. En Node-RED también queda en el
+log, pero termina el proceso.
+
+Como en Node.js, el aviso sale cuando acaban las microtareas: poner el `.catch`
+más tarde, por ejemplo tras esperar a otra llamada, no lo evita. Para lanzar
+varias a la vez, `Promise.all` o `Promise.allSettled`.
 
 ### Límite de memoria
 
@@ -1134,6 +1154,14 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
 
 - `tcp request` abre una conexión por petición (salvo en «mantener
   conectado») y atiende las peticiones a un mismo destino de una en una.
+- Con «mantener conectado», si el otro extremo cierra la conexión (o solo su
+  mitad de escritura), se acaba de enviar lo pendiente y la petición siguiente
+  abre otra, como en Node-RED. TCP no avisa de los datos que el otro extremo ya
+  no llega a leer: una petición que sale antes de que el nodo haya visto el
+  cierre se puede perder. En Node-RED pasa igual, pero si el otro extremo
+  responde con un corte (RST) allí hay un error y aquí no. Si no se puede
+  perder ninguna, hace falta que el protocolo las confirme, o una conexión por
+  petición.
 - Lo que se escribe en un socket o se publica: los bytes van tal cual, el
   texto en UTF-8 y los objetos como JSON (en `tcp out` Node-RED escribiría
   `[object Object]`).
@@ -1143,7 +1171,8 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
 - `tcp in` tiene un tope de lo que acumula por conexión mientras espera el
   separador (por líneas) o el cierre (un mensaje al cerrar): 64 MiB, o lo que
   se diga con `--tcp-limite <MiB>`. Si un mensaje lo supera, se descarta, se
-  cierra la conexión y el error llega a los `catch` (sin `payload`, con la
+  cierra la conexión en el acto (sin acabar de enviar las respuestas que un
+  `tcp out` tuviera pendientes en ella) y el error llega a los `catch` (sin `payload`, con la
   `ip`, el `port` y la `_session` de la conexión); en modo cliente, se vuelve a
   conectar a los 10 s. Node-RED acumula sin límite, así que una sola conexión
   puede agotar la memoria.
@@ -1400,8 +1429,9 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
   puerto hasta un hueco ofrece los nodos que se pueden conectar ahí.
 - **Configurar**: al elegir un nodo se abre su formulario, y lo que se escribe
   se guarda en el acto. Tienen formulario `inject`, `debug`, `function`,
-  `change`, `switch`, `delay`, `template`, `json`, `catch` y `status`; los demás
-  se editan como JSON.
+  `change`, `switch`, `delay`, `template`, `json`, `catch`, `status` y, con la
+  feature `panel`, los `ui-*`; los demás se editan como JSON.
+- **Paneles**: ver [más abajo](#dibujar-un-panel).
 - **Teclado**: Ctrl+Z y Ctrl+Mayús+Z deshacen y rehacen, Ctrl+C, Ctrl+X y
   Ctrl+V copian, cortan y pegan (el mismo JSON que exporta e importa Node-RED),
   Supr borra, Ctrl+A lo elige todo y las flechas mueven lo elegido.
@@ -1431,13 +1461,140 @@ Las pruebas de la página van aparte de `cargo test`:
 ```sh
 node --test disenador/pruebas/modelo.test.mjs      # el modelo, sin navegador
 npm install --no-save playwright && npx playwright install chromium
-cargo build --features disenador && node --test disenador/pruebas/*.test.mjs
+cargo build --features disenador,panel && node --test disenador/pruebas/*.test.mjs
 ```
 
 Añade dos cosas a la API: `GET /disenador/nodos`, con las descripciones de los
-nodos de ese binario, y el campo `node` (el id del nodo culpable) en la
+nodos de ese binario y si las páginas de los flujos están en su mismo puerto
+(`mounted`), y el campo `node` (el id del nodo culpable) en la
 respuesta a un despliegue rechazado. `GET /flows/state` dice `stop` cuando los
 flujos no han podido arrancar, con el motivo (`message`) y el nodo (`node`).
+
+## Los paneles
+
+Con la feature `panel` (que incluye `http`), ferrored sirve páginas para ver lo
+que hacen los flujos desde un navegador, también el del móvil:
+
+```sh
+cargo run --features panel -- examples/panel.json   # http://localhost:1880/dashboard
+```
+
+Son los nodos `ui-*` de Dashboard 2 de FlowFuse
+(`@flowfuse/node-red-dashboard` 1.41.0), con sus mismos campos: un panel hecho
+en Node-RED se abre en ferrored sin tocar su JSON, y al revés. La página es
+propia (carpeta `panel/`, JavaScript sin compilación, dentro del binario). Su
+única dependencia es [uPlot](https://github.com/leeoniya/uPlot) 1.6.32 (MIT),
+para las gráficas, que va tal cual en `panel/vendor/`. No hay ninguna opción
+para encenderlos: si el flujo tiene un `ui-base`, el panel se abre en su ruta,
+en el mismo servidor que los `http in`.
+
+### Dibujar un panel
+
+Con [el diseñador de ferrored](#el-diseñador-de-ferrored):
+
+```sh
+cargo run --features disenador,panel -- --disenador examples/panel.json
+```
+
+Los widgets están en la paleta, en «Paneles». Al poner el primero se crean su
+panel, una página, un grupo y un tema. El botón «Paneles», arriba, enseña qué
+hay en cada página y en qué orden sale: ahí se añaden páginas y grupos, se
+ordenan, se cambian sus nombres, rutas, columnas y colores, y se abren en el
+navegador (si no se sirven en otro puerto con `--http`). El formulario de cada
+widget ofrece solo lo que ferrored soporta; lo demás que traiga un panel de
+Dashboard 2 se conserva. Borrar una página o un grupo borra también los widgets
+que tenga, después de preguntar.
+
+También sirve el editor de Node-RED ([`--editor`](#el-editor-de-node-red)) con
+`@flowfuse/node-red-dashboard` instalado en su carpeta.
+
+### Quién puede entrar
+
+Sin más, los paneles **solo responden a la propia máquina**, aunque el servidor
+escuche en toda la red, y rechazan lo que llegue a través de un proxy. Para
+abrirlos a la red hace falta un fichero de usuarios, con el mismo formato que
+el de [`--admin-usuarios`](#usuarios-y-contraseñas) (puede ser el mismo):
+
+```sh
+ferrored --panel-usuarios usuarios.json mis-flujos.json
+```
+
+Con el permiso `read` solo se puede mirar; con `*`, también mandar. Los nombres
+de host con los que se llega, si no son una IP, `localhost` o `.local`, se
+indican con `--admin-host`, como en la API de administración. ferrored no tiene
+HTTPS: fuera de una red de confianza, ponle delante un proxy que lo tenga.
+
+Un panel no es un sistema de seguridad: una parada de emergencia no puede
+depender de un navegador ni de la red.
+
+### Cómo se comportan
+
+- Cada navegador recibe, como mucho cada 100 ms, lo último de cada widget. Un
+  dato muy rápido o una pantalla lenta no acumulan mensajes.
+- Los valores se conservan de un despliegue a otro, pero no al reiniciar
+  ferrored: hasta que llega un mensaje, el widget dice «sin datos todavía».
+- Si se corta la conexión, la página lo dice arriba, atenúa los valores, que son
+  de antes, y vuelve a conectar sola. Un corte sin cierre (un cable suelto) se
+  nota en unos 12 segundos, o en 2 si se intenta mandar algo.
+- `msg.enabled` y `msg.visible` deshabilitan y esconden cualquier widget.
+
+### Las órdenes
+
+Un botón, un interruptor o un deslizador no se quedan donde los pone el dedo:
+enseñan lo que ferrored confirma. Una orden vale 2 segundos. Si en ese tiempo
+no se confirma, el mando vuelve atrás y la página dice si la orden no ha salido
+o si no se sabe. Sin conexión los mandos se bloquean y **no se guarda nada para
+después**: tres clics con la red cortada no mandan nada al volver.
+
+Al pulsar, la página pide permiso y solo manda la orden si la respuesta llega a
+tiempo, así que tampoco sale tarde una que se haya quedado atascada en la red.
+
+ferrored comprueba cada orden (permiso, widget habilitado, valor dentro de los
+límites) sin fiarse de la página, y la apunta en el registro con quién la ha
+dado. Al flujo le llega en `msg._client`: `socketId`, `socketIp` y, si hay
+usuarios, `user.username`.
+
+Un botón que manda algo al apretar y otra cosa al soltar no sirve para mantener
+una máquina en marcha mientras se pulsa: si se corta la red con el botón
+apretado, la orden de soltar no llega.
+
+### Diferencias con Dashboard 2
+
+- El texto se enseña siempre como texto. Dashboard 2 interpreta el HTML de los
+  mensajes, así que quien publique en un tema MQTT puede cambiar la página.
+- `ui-template` y los widgets de terceros no están: su sitio lo ocupa un
+  recuadro que dice qué nodo falta, y el resto del panel funciona.
+- Las opciones que solo cambian el aspecto y no están soportadas (iconos, clases
+  CSS, estilos de navegación, pestañas) no impiden el despliegue: avisan en el
+  registro y el panel se pinta lo más parecido posible.
+- Un widget sin grupo, o en un grupo sin página, es un error al desplegar; en
+  Dashboard 2 no se ve.
+- Dashboard 2 guarda los clics hechos sin red y los envía al volver; ferrored no.
+- Tras arrancar, un interruptor o un deslizador sin valor dicen «sin datos
+  todavía» en vez de aparecer apagados o a cero. Al pulsar un interruptor así se
+  manda el valor de encendido.
+- Solo hay unos pocos iconos (`alert`, `arrow-*`, `bell`, `check`, `close`,
+  `fire`, `home`, `lightbulb`, `lock`, `minus`, `pause`, `play`, `plus`, `power`,
+  `refresh`, `stop`, `thermometer`, `water`); los demás no se pintan.
+- Los valores de un interruptor o un botón que salen del contexto se leen al
+  mandar, no al desplegar. `msg.payload` no numérico en un deslizador da un aviso.
+- `msg._client` no lleva `clientId`.
+- Las gráficas usan uPlot y no ECharts, así que `chartOptions` no vale. Las de
+  tarta, rosquilla e histograma dejan un recuadro que lo dice; el mensaje sigue
+  saliendo por su salida.
+- Una gráfica guarda como mucho 5000 puntos por serie, 50 series y 500
+  categorías. Si una serie de tiempo se pasa, se aclara: queda el mínimo y el
+  máximo de cada trozo, así que un pico no se pierde. En los demás ejes se van
+  los puntos más viejos.
+- Un punto o un valor sin número da un aviso; Dashboard 2 lo ignora.
+- `ui-text` enseña los objetos como JSON y corta los textos de más de 10 000
+  caracteres. `format` no se usa (Dashboard 2 tampoco lo usa).
+
+Las pruebas de la página:
+
+```sh
+cargo build --features panel && node --test panel/pruebas/*.test.mjs   # con Chromium y playwright
+```
 
 ## Cómo está hecho
 

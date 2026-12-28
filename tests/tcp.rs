@@ -413,6 +413,65 @@ async fn tcp_in_client_waits_before_reconnecting_over_the_limit() {
     assert!(again.is_err(), "ha vuelto a conectar enseguida");
 }
 
+/// Una respuesta que el otro extremo no lee no retrasa el cierre por pasarse
+/// del tope: se queda a medias.
+#[tokio::test]
+async fn tcp_in_closes_over_the_limit_while_writing() {
+    const BIG: usize = 64 * 1024 * 1024;
+    for server in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = if server { free_port() } else { listener.local_addr().unwrap().port() };
+        let mut flow = limited_server(port, "stream", "utf8", "\\n");
+        flow[0]["server"] = json!(if server { "server" } else { "client" });
+        flow[0]["host"] = json!("127.0.0.1");
+        let reply = json!({"id": "reply", "type": "tcp out", "beserver": "reply", "host": "", "port": "",
+                           "base64": false, "end": false, "tls": "", "wires": []});
+        flow.as_array_mut().unwrap().push(reply);
+        let (rt, mut rx) = deploy_with_limit(1000, flow);
+        let mut socket =
+            if server { connect(port).await } else { timeout(WAIT, listener.accept()).await.unwrap().unwrap().0 };
+
+        socket.write_all(b"hola\n").await.unwrap();
+        let (id, mut msg) = next_with_id(&mut rx).await;
+        assert_eq!(id, "out", "{msg:?}");
+        msg.set("payload", "g".repeat(BIG)).unwrap();
+        rt.send("reply", msg).await.unwrap();
+        // Ya se está escribiendo la respuesta.
+        assert_eq!(read_exact(&mut socket, 1).await, b"g");
+
+        socket.write_all(&[b'x'; 1001]).await.unwrap();
+        let (id, msg) = next_with_id(&mut rx).await;
+        assert_eq!(id, "err", "{msg:?}");
+        let mut buf = vec![0; 64 * 1024];
+        let mut received = 1;
+        while let Ok(n @ 1..) = timeout(WAIT, socket.read(&mut buf)).await.expect("la conexión sigue abierta") {
+            received += n;
+        }
+        assert!(received < BIG, "ha escrito la respuesta entera (server: {server})");
+    }
+}
+
+/// Si el otro extremo cierra su mitad sin pasarse del tope, la respuesta que
+/// quede por escribir llega entera.
+#[tokio::test]
+async fn tcp_in_finishes_writing_after_a_half_close() {
+    const BIG: usize = 16 * 1024 * 1024;
+    let port = free_port();
+    let mut flow = limited_server(port, "stream", "utf8", "\\n");
+    flow.as_array_mut().unwrap().push(json!({"id": "reply", "type": "tcp out", "beserver": "reply", "wires": []}));
+    let (rt, mut rx) = deploy_with_limit(1000, flow);
+    let mut client = connect(port).await;
+    client.write_all(b"hola\n").await.unwrap();
+    let (_, mut msg) = next_with_id(&mut rx).await;
+    msg.set("payload", "g".repeat(BIG)).unwrap();
+    rt.send("reply", msg).await.unwrap();
+    assert_eq!(read_exact(&mut client, 1).await, b"g");
+    client.shutdown().await.unwrap();
+    let mut received = Vec::new();
+    timeout(WAIT, client.read_to_end(&mut received)).await.expect("la conexión sigue abierta").unwrap();
+    assert_eq!(received.len(), BIG - 1);
+}
+
 /// `tcp out` en modo respuesta no acumula: puede escribir más que el tope.
 #[tokio::test]
 async fn the_limit_does_not_affect_replies() {
@@ -609,4 +668,42 @@ async fn tcp_request_stay_splits_by_bytes() {
     node.assert_reply("una", "a").await;
     socket.write_all(second).await.unwrap();
     node.assert_reply("una", "ñ").await;
+}
+
+/// Si el otro extremo cierra la conexión permanente, el nodo cierra su lado y
+/// la petición siguiente abre otra. Vale también si solo cierra su mitad
+/// (`shutdown`), que además deja ver cuándo se ha enterado el nodo.
+#[tokio::test]
+async fn tcp_request_stay_reconnects_after_the_peer_closes() {
+    let mut node = LimitedRequest::new("sit", "0", "string", "\\n").await;
+    for request in ["una", "dos", "tres"] {
+        let mut socket = node.request(request).await;
+        // Lo recibido antes del cierre se entrega; el registro a medias, no.
+        socket.write_all(b"a\nb\nmedio").await.unwrap();
+        socket.shutdown().await.unwrap();
+        assert_closed(&mut socket).await;
+        node.assert_reply(request, "a").await;
+        node.assert_reply(request, "b").await;
+    }
+    // Tampoco estorba a `msg.reset`, que sin payload no envía nada.
+    let mut msg = Msg::new();
+    msg.set("reset", true).unwrap();
+    node.rt.send("req", msg).await.unwrap();
+    node.request("cuatro").await;
+    quiet(&mut node.rx).await;
+}
+
+/// Lo que quedaba por escribir cuando el otro extremo cierra su mitad se
+/// entrega entero antes de cerrar.
+#[tokio::test]
+async fn tcp_request_stay_finishes_writing_after_a_half_close() {
+    const BIG: usize = 16 * 1024 * 1024;
+    let node = LimitedRequest::new("sit", "0", "string", "").await;
+    node.send(&"g".repeat(BIG)).await;
+    let mut socket = node.accept().await;
+    socket.shutdown().await.unwrap();
+    let mut received = Vec::new();
+    timeout(WAIT, socket.read_to_end(&mut received)).await.expect("la conexión sigue abierta").unwrap();
+    assert_eq!(received.len(), BIG);
+    node.request("dos").await;
 }

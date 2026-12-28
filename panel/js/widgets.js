@@ -1,0 +1,51 @@
+// Los widgets. Cada uno es `(props, contexto) => { element, update(estado),
+// online(hayConexion) }`, donde el estado es lo último que ferrored sabe de él.
+// `online` solo la tienen los mandos. Lo que viene de un
+// flujo se pinta siempre como texto, nunca como HTML.
+
+import { chart } from './chart.js';
+import { button, slider, toggle } from './controls.js';
+import { h } from './dom.js';
+import { gauge } from './gauge.js';
+import { style } from './style.js';
+
+const LAYOUTS = ['row-left', 'row-center', 'row-right', 'row-spread', 'col-center'];
+
+function text(props) {
+  const value = h('span', { className: 'valor' });
+  const layout = LAYOUTS.includes(props.layout) ? props.layout : 'row-spread';
+  const element = h('div', { className: `texto ${layout}${props.wrap ? ' partido' : ''}` },
+    props.label ? h('span', { className: 'etiqueta' }, props.label) : null, value);
+  style(element, 'color', props.color);
+  style(element, 'font-size', props.fontSize ? `${props.fontSize}px` : '');
+  style(element, 'font-family', props.font);
+  return {
+    element,
+    update(state) {
+      const known = state.value !== undefined;
+      value.classList.toggle('sin-dato', !known);
+      value.textContent = known ? state.value : 'sin datos todavía';
+      value.title = known ? state.value : '';
+    },
+  };
+}
+
+function spacer() {
+  return { element: h('div', {}), update() {} };
+}
+
+function missing(spec) {
+  return {
+    element: h('div', { className: 'aviso-widget' }, `«${spec.name}»: ferrored no tiene el nodo ${spec.type}.`),
+    update() {},
+  };
+}
+
+const WIDGETS = { 'ui-text': text, 'ui-button': button, 'ui-switch': toggle, 'ui-slider': slider, 'ui-gauge': gauge, 'ui-chart': chart };
+
+export function createWidget(spec, context) {
+  if (spec.type === 'ui-spacer') return spacer();
+  const create = spec.props && WIDGETS[spec.type];
+  const widget = create ? create(spec.props, { ...context, id: spec.id, name: spec.name }) : missing(spec);
+  return widget;
+}

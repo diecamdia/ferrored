@@ -79,7 +79,9 @@ llegar con la CI en verde.
   `src/lenient.rs`; úsalos en vez de escribir otros.
 - **R2.4** Una opción que el nodo todavía no soporta **falla al desplegar**
   con un error claro (`bail!("… no está soportado todavía")`), nunca se ignora
-  en silencio.
+  en silencio. Excepción: en los paneles (nodos `ui-*`), una opción que solo
+  cambia el aspecto **avisa en el registro** y se pinta lo más parecido posible;
+  las que cambian lo que recibe el flujo fallan como las demás.
 - **R2.5** El comportamiento (qué sale por cada salida, en qué orden, qué
   propiedades del mensaje se leen y escriben, qué estado se publica) es el de
   Node-RED. Si no se puede o no conviene igualarlo, la diferencia se documenta
@@ -217,6 +219,7 @@ llegar con la CI en verde.
   orden de salida de delay».
 - **R8.5** El PR parte de `main` actualizado y no incluye commits de otras
   ramas ni ficheros generados (`target/`, binarios, ficheros del editor).
+  Excepción: `panel/vendor/`, con uPlot tal como viene en npm y su licencia.
 
 ## Lista de comprobación
 

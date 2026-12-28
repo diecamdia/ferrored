@@ -10,6 +10,7 @@ import { ask, h, s, toast } from './dom.js';
 import { Form } from './form.js';
 import { Model, newId } from './model.js';
 import { Palette, quickAdd } from './palette.js';
+import { isPanelConfig, place } from './panels.js';
 
 const DRAFT = 'ferrored-borrador';
 const $ = (selector) => document.querySelector(selector);
@@ -116,10 +117,10 @@ function setStopped(failure) {
   box.hidden = !failure;
   canvas.fail(failure?.node ?? null);
   if (failure) {
-    const drawn = typeof model.get(failure.node)?.x === 'number';
+    const drawn = typeof model.get(failure.node)?.x === 'number' || isPanelConfig(model.get(failure.node));
     box.replaceChildren(...[
       h('span', {}, h('strong', {}, 'Los flujos están parados: '), failure.message, model.readOnly ? '' : '. Corrígelo y despliega.'),
-      drawn && h('button', { type: 'button', onclick: () => { canvas.reveal(failure.node); refresh(); } }, 'Ver el nodo'),
+      drawn && h('button', { type: 'button', onclick: () => reveal(failure.node) }, 'Ver el nodo'),
     ].filter(Boolean));
   }
   refresh();
@@ -144,7 +145,7 @@ async function deploy(overwrite = false) {
       // Con los flujos parados no hay nada anterior en marcha: el motivo pasa a ser este.
       if (stopped && error.status === 400) setStopped({ message: error.message, node: error.node });
       else await checkState().catch(() => {});
-      if (error.node) { canvas.fail(error.node); canvas.reveal(error.node); }
+      if (error.node) { canvas.fail(error.node); reveal(error.node); }
       toast(`No se ha desplegado: ${error.message}`, { error: true });
     }
   } finally {
@@ -204,15 +205,31 @@ function renderTabs() {
 
 function addNode(type, x, y, wire = null) {
   if (!canvas.tab || model.readOnly) return;
-  const node = catalog.create(type, newId(), canvas.tab, Math.round(x / GRID) * GRID, Math.round(y / GRID) * GRID);
+  let node = catalog.create(type, newId(), canvas.tab, Math.round(x / GRID) * GRID, Math.round(y / GRID) * GRID);
+  const steps = model.undoStack.length;
+  if (catalog.category(node) === 'paneles') {
+    const { widget, created } = place(model, catalog, node);
+    node = widget;
+    if (created.length) {
+      model.add(created);
+      toast('Se ha creado un panel con una página y un grupo. Se cambian en «Paneles», arriba.');
+    }
+  }
   if (wire?.to && wire.from) model.splice(node, wire);
   else {
     if (wire?.to) node.wires[0] = [wire.to];
     model.add([node]);
-    // Se deshace a la vez que el nodo: los dos pasos cuentan como uno.
-    if (wire?.from) { model.connect(wire.from, wire.port, node.id); model.undoStack.pop(); }
+    if (wire?.from) model.connect(wire.from, wire.port, node.id);
   }
+  // Todo se deshace a la vez.
+  model.undoStack.length = Math.min(model.undoStack.length, steps + 1);
   canvas.select([node.id]);
+}
+
+/** Lleva a un nodo: a su pestaña o, si es de un panel, a su formulario. */
+function reveal(id) {
+  if (canvas.reveal(id)) refresh();
+  else if (isPanelConfig(model.get(id))) form.openPanels(id);
 }
 
 /** Pone un nodo en el centro, bajando si el sitio ya está ocupado. */
@@ -327,14 +344,14 @@ async function main() {
   model.readOnly = Boolean(user) && ![user.permissions].flat().includes('*');
 
   canvas = new Canvas($('#lienzo'), model, catalog, {
-    select: () => form?.refresh(),
+    select: () => form?.onSelect(),
     decorate,
     add: (event, wire) => {
       const { x, y } = canvas.point(event);
       quickAdd(event, catalog, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0), (type) => addNode(type, x, y, wire));
     },
   });
-  form = new Form($('#formulario'), model, catalog, canvas, { removeTab: (tab) => model.remove([tab.id]) });
+  form = new Form($('#formulario'), model, catalog, canvas, { removeTab: (tab) => model.remove([tab.id]), reveal });
   debug = new DebugPanel($('#depuracion'), {
     reveal: (id) => { if (canvas.reveal(id)) refresh(); },
     tab: () => canvas.tab,
@@ -352,6 +369,8 @@ async function main() {
   $('#desplegar').onclick = () => deploy();
   $('#deshacer').onclick = () => model.undo();
   $('#rehacer').onclick = () => model.redo();
+  $('#paneles').hidden = !catalog.get('ui-base');
+  $('#paneles').onclick = () => (form.panel ? form.closePanels() : form.openPanels());
   $('#desplegar').hidden = $('#deshacer').hidden = $('#rehacer').hidden = model.readOnly;
   $('#salir').hidden = !token();
   $('#salir').onclick = async () => { await logout().catch(() => {}); location.reload(); };

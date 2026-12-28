@@ -138,6 +138,15 @@ export class Model {
     }, key);
   }
 
+  /** Cambia campos de varios nodos a la vez: `patches` va de id a cambios. */
+  updateAll(patches) {
+    this.#map((node) => {
+      const patch = patches.get(node.id);
+      if (!patch || Object.entries(patch).every(([k, v]) => k in node && same(node[k], v))) return node;
+      return { ...node, ...patch };
+    });
+  }
+
   /** Sustituye un nodo entero (la edición como JSON); el id no cambia. */
   replace(id, node, key = null) {
     this.#map((old) => (old.id === id && !same(old, node) ? { ...node, id } : old), key);
@@ -145,6 +154,11 @@ export class Model {
 
   add(nodes) {
     this.commit([...this.nodes, ...nodes]);
+  }
+
+  /** Añade nodos y cambia, en el mismo paso, el que los va a usar. */
+  addFor(id, nodes, patch) {
+    this.commit([...this.nodes.map((node) => (node.id === id ? { ...node, ...patch } : node)), ...nodes]);
   }
 
   move(ids, dx, dy, key = null) {
@@ -173,6 +187,7 @@ export class Model {
           next = { ...next, [field]: node[field].filter((id) => !gone.has(id)) };
         }
       }
+      if (gone.has(node.theme)) next = { ...next, theme: '' };
       if (gone.has(node.g)) { next = { ...next }; delete next.g; }
       nodes.push(next);
     }

@@ -9,15 +9,22 @@
 //! - `outputs`: cuántas salidas tiene; un número, `{"field": campo}` si lo dice
 //!   un campo o `{"list": campo, "field": campo}` si hay una por elemento de
 //!   una lista (y el número se guarda en `field`).
+//! - `caption`: el campo que da nombre al nodo en el lienzo si `name` está vacío.
+//! - `config`: es un nodo de configuración; no va en la paleta ni en el lienzo
+//!   y no tiene `category`, `inputs` ni `outputs`.
 //! - `defaults`: los campos de un nodo recién creado, los de Node-RED.
 //! - `fields`: los controles del formulario, en orden: `name` (el campo de
 //!   flows.json), `label`, `kind` y, si solo se enseña a veces, `when` (los
-//!   valores que tienen que tener otros campos).
+//!   valores que tienen que tener otros campos). Con `more`, va plegado en
+//!   «Más opciones».
 //!
 //! Las clases (`kind`) son `text`, `number` (con `text`, se guarda como
 //! cadena), `bool`, `select`, `code`, `typed` (un valor y, en `typeName`, su
 //! tipo), `list` (elementos con sus propios `fields`), `nodes` (el ámbito de
-//! `catch` y `status`) y las propias de `inject`, `props` y `schedule`.
+//! `catch` y `status`), `node` (un nodo de configuración de tipo `type`; con
+//! `optional`, el texto de no elegir ninguno), `object` (un objeto con sus
+//! propios `fields`), `color`, `colors` (un array de colores), `icon` (uno de
+//! los de los paneles) y las propias de `inject`, `props` y `schedule`.
 //!
 //! Una opción que el nodo no soporta no se ofrece: `tests/disenador.rs`
 //! comprueba que el nodo acepta todo lo que hay en su descripción.
@@ -35,6 +42,26 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("delay.json"),
     include_str!("template/template.json"),
     include_str!("json.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/base.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/page.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/group.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/theme.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/text.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/gauge.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/chart.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/button.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/switch.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/slider.json"),
 ];
 
 /// Todas las descripciones, en el orden de la paleta.

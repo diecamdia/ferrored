@@ -1,0 +1,129 @@
+//! Paneles: páginas web para ver y mandar sobre lo que hacen los flujos. Son
+//! los nodos `ui-*` de Dashboard 2 de FlowFuse
+//! (`@flowfuse/node-red-dashboard` 1.41.0), con sus mismos campos, y una
+//! página propia (carpeta `panel/`).
+//!
+//! De configuración: `ui-base` (el panel y su ruta), `ui-page`, `ui-group` y
+//! `ui-theme`. Los widgets: `ui-text`, `ui-gauge`, `ui-chart` (que guarda sus
+//! puntos en `history`) y los que mandan (ver `control`),
+//! `ui-button`, `ui-switch` y `ui-slider`. Los que no están
+//! soportados dejan un recuadro que lo dice, sin impedir el despliegue.
+//!
+//! Cada widget apunta lo que tiene que enseñar en un [`Store`] que sobrevive a
+//! los despliegues, y el `ui-base` sirve la página y manda los cambios a los
+//! navegadores conectados (ver `server`), en el mismo servidor que los
+//! `http in`.
+
+mod button;
+mod chart;
+mod control;
+mod gauge;
+mod history;
+mod layout;
+mod server;
+mod slider;
+mod store;
+mod switch;
+mod text;
+
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, bail};
+use async_trait::async_trait;
+
+use super::config;
+use super::http::HttpSettings;
+use crate::admin::AdminAuth;
+use crate::flow::NodeConfig;
+use crate::msg::Msg;
+use crate::runtime::{Node, NodeContext, Registry};
+use layout::Layout;
+pub use store::Store;
+
+/// Ajustes de los paneles.
+#[derive(Debug, Clone, Default)]
+pub struct PanelSettings {
+    /// Quién puede entrar (`--panel-usuarios`): con el permiso `read` solo se
+    /// ve; con `*`, también se manda. Sin usuarios, los paneles solo responden
+    /// a la propia máquina.
+    pub users: Option<Arc<AdminAuth>>,
+    /// Nombres de host, además de IP, `localhost` y `.local`, con los que se
+    /// puede llegar a los paneles (`--admin-host`).
+    pub allowed_hosts: Vec<String>,
+    /// Lo que enseñan los widgets, que se conserva de un despliegue a otro.
+    pub store: Arc<Store>,
+}
+
+/// Registra los nodos de los paneles, que se sirven en el servidor HTTP de
+/// estos ajustes.
+pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
+    let settings = http.clone();
+    registry.register("ui-base", move |cfg| {
+        Ok(Box::new(Base {
+            layout: Some(Layout::build(cfg)?),
+            settings: settings.clone(),
+        }))
+    });
+    for kind in ["ui-page", "ui-group", "ui-theme"] {
+        registry.register(kind, config::build);
+    }
+    type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
+    let widgets: [(&str, Build); 6] = [
+        ("ui-text", text::build),
+        ("ui-button", button::build),
+        ("ui-switch", switch::build),
+        ("ui-slider", slider::build),
+        ("ui-gauge", gauge::build),
+        ("ui-chart", chart::build),
+    ];
+    for (kind, build) in widgets {
+        let store = http.panel.store.clone();
+        registry.register(kind, move |cfg| build(cfg, &store));
+    }
+}
+
+/// El `ui-base`: el panel entero.
+struct Base {
+    /// Hasta que arranca.
+    layout: Option<Layout>,
+    settings: HttpSettings,
+}
+
+#[async_trait]
+impl Node for Base {
+    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        match self.layout.take() {
+            Some(layout) => server::start(layout, &self.settings, ctx).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn on_msg(&mut self, _msg: Msg, _ctx: &NodeContext) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Comprueba que un widget está en un grupo de una página de un panel: si no,
+/// no saldría en ningún sitio.
+fn check_place(cfg: &NodeConfig) -> Result<()> {
+    let mut node = cfg;
+    for (field, kind) in [
+        ("group", "ui-group"),
+        ("page", "ui-page"),
+        ("ui", "ui-base"),
+    ] {
+        let id = node
+            .props
+            .get(field)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if id.is_empty() {
+            bail!("falta elegir el {kind} («{field}» de «{}»)", node.label());
+        }
+        node = cfg
+            .config_node(id)
+            .filter(|n| n.kind == kind)
+            .with_context(|| format!("no existe el {kind} «{id}» de «{}»", node.label()))?;
+    }
+    Ok(())
+}

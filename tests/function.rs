@@ -2,9 +2,11 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Arrivals, assert_quiet, deploy, next, registry, try_deploy};
+use ferrored::context::ContextStores;
 use ferrored::nodes::function::{self, FunctionSettings};
 use ferrored::{Flow, Msg, Runtime, Variant, variant};
 use serde_json::{Value, json};
@@ -454,4 +456,114 @@ async fn a_timer_that_fills_the_memory_does_not_break_the_node() {
         assert_eq!((sink.as_str(), payload(&msg)), ("a", variant!(n)));
     }
     assert_quiet(&mut rx).await;
+}
+
+/// Los errores que el nodo ha dado hasta ahora, estén o no en un `catch`: son
+/// los que salen en la barra de depuración.
+type Errors = Arc<Mutex<Vec<String>>>;
+
+/// Despliega con un `catch` hacia el sink `c` y apunta los errores del nodo.
+fn deploy_watching_errors(func: &str, extra: Value) -> (Runtime, Arrivals, Errors) {
+    let mut flow = function_flow(func, extra);
+    flow.as_array_mut().unwrap().push(
+        json!({"id": "catch", "type": "catch", "z": "tab", "scope": null, "uncaught": false, "wires": [["c"]]}),
+    );
+    let errors = Errors::default();
+    let seen = errors.clone();
+    let events = move |topic: &str, data: Variant| {
+        if topic == "debug" {
+            assert_eq!(data.get("id"), Some(&variant!("fn")));
+            let text = data.get("msg").and_then(Variant::as_str).unwrap().to_string();
+            seen.lock().unwrap().push(text);
+        }
+    };
+    let (registry, rx) = registry();
+    let flow = Flow::from_json(&flow.to_string()).unwrap();
+    let rt = Runtime::start_with_events(&flow, &registry, ContextStores::default(), Some(Arc::new(events)));
+    (rt.unwrap(), rx, errors)
+}
+
+/// Una promesa rechazada que nadie captura es un error del nodo; el mensaje
+/// sigue su camino y no llega nada a `catch`. En Node-RED 5.0.12 va al log y
+/// termina el proceso (`uncaughtException` en `red.js`).
+#[tokio::test(start_paused = true)]
+async fn reports_uncaught_rejections() {
+    for (code, error) in [
+        ("Promise.reject(new Error('uy'));", "Error: uy (línea 2)"),
+        ("(async () => { throw new TypeError('uy'); })();", "TypeError: uy (línea 2)"),
+        ("(async () => { null.x; })(); await 0;", "TypeError: cannot read property 'x' of null (línea 2)"),
+        ("Promise.reject('texto');", "Error: texto"),
+        ("Promise.reject({a: 1});", "Error: {\"a\":1}"),
+        ("Promise.reject();", "Error: undefined"),
+        // Solo avisa la última de la cadena.
+        ("Promise.reject(new Error('uy')).then(() => 1).finally(() => 2);", "Error: uy (línea 2)"),
+        // Capturarla cuando ya se ha avisado no lo retira.
+        ("const p = Promise.reject('tarde'); setTimeout(() => p.catch(() => {}), 10);", "Error: tarde"),
+        // Fuera de la llamada, desde un temporizador.
+        ("setTimeout(() => { Promise.reject('luego'); }, 10);", "Error: luego"),
+        ("node.linkcall('nadie', msg);", "Error: no se encuentra"),
+    ] {
+        let (rt, mut rx, errors) = deploy_watching_errors(&format!("\n{code} return msg;"), json!({}));
+        for n in 0..2 {
+            rt.send("fn", Msg::with_payload(n)).await.unwrap();
+            let (sink, msg) = next(&mut rx).await;
+            assert_eq!((sink.as_str(), payload(&msg)), ("a", variant!(n)), "{code}");
+        }
+        assert_quiet(&mut rx).await;
+        let errors = errors.lock().unwrap();
+        assert_eq!(errors.len(), 2, "{code}: {errors:?}");
+        let expected = format!("promesa rechazada sin capturar: {error}");
+        assert!(errors.iter().all(|e| e.starts_with(&expected)), "{code}: {errors:?}");
+    }
+}
+
+/// Las que se capturan antes de que acabe la vuelta no dan aviso, ni tampoco
+/// las que ya son el error del mensaje o del temporizador.
+#[tokio::test(start_paused = true)]
+async fn does_not_report_caught_rejections() {
+    let (rt, mut rx, errors) = deploy_watching_errors(
+        "const falla = async () => { throw new Error('uy'); };
+         falla().catch(() => {});
+         try { await falla(); } catch {}
+         await Promise.allSettled([falla(), falla()]);
+         const luego = falla();
+         await null; await null;
+         luego.catch(() => {});
+         try { await node.linkcall('nadie', msg); } catch {}
+         setTimeout(falla, 10);
+         if (msg.payload === 'devuelve') return falla();
+         if (msg.payload === 'espera') await falla();
+         if (msg.payload === 'lanza') throw new Error('uy');
+         return msg;",
+        json!({}),
+    );
+    rt.send("fn", Msg::with_payload("bien")).await.unwrap();
+    assert_eq!(next(&mut rx).await.0, "a");
+    assert_quiet(&mut rx).await;
+    // El del temporizador, una sola vez y sin contar como promesa.
+    assert_eq!(*errors.lock().unwrap(), ["Error: uy"]);
+
+    for payload in ["devuelve", "espera", "lanza"] {
+        errors.lock().unwrap().clear();
+        rt.send("fn", Msg::with_payload(payload)).await.unwrap();
+        assert_eq!(next(&mut rx).await.0, "c");
+        assert_quiet(&mut rx).await;
+        let errors = errors.lock().unwrap();
+        assert_eq!(errors.len(), 2, "{payload}: {errors:?}");
+        assert!(errors.iter().all(|e| e.starts_with("Error: uy")), "{payload}: {errors:?}");
+    }
+}
+
+/// También en el código de arranque y en el de parada, que no espera a nadie.
+#[tokio::test(start_paused = true)]
+async fn reports_uncaught_rejections_when_starting_and_stopping() {
+    let (rt, mut rx, errors) = deploy_watching_errors(
+        "return msg;",
+        json!({"initialize": "Promise.reject('al iniciar');", "finalize": "Promise.reject('al parar');"}),
+    );
+    rt.send("fn", Msg::with_payload(1)).await.unwrap();
+    assert_eq!(next(&mut rx).await.0, "a");
+    rt.shutdown().await;
+    let prefix = "promesa rechazada sin capturar: Error:";
+    assert_eq!(*errors.lock().unwrap(), [format!("{prefix} al iniciar"), format!("{prefix} al parar")]);
 }
