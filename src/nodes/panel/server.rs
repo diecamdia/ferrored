@@ -8,9 +8,17 @@
 //! {"name", "auth"}}`. Si `auth` es cierto, espera `{"auth": token}` y contesta
 //! `{"auth": "ok"}`, o `{"auth": "fail"}` y cierra. Después manda `{"layout",
 //! "values", "user", "operate"}` y, con cada cambio, `{"values": {id: estado}}`.
+//!
+//! Una orden va en dos pasos, para que una red que se atasca no la entregue
+//! tarde: la página manda `{"order": n, "widget": id, "args"}`, ferrored
+//! contesta `{"confirm": n}` y la página, si no han pasado 2 s desde el clic,
+//! `{"go": n}`. Solo entonces sale, y ferrored dice `{"done": n}` o
+//! `{"failed": n, "reason"}`.
+//!
 //! Cada [`HEARTBEAT`] va un `{"hb"}` que la página devuelve: así los dos lados
 //! notan enseguida una conexión muerta.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,17 +33,20 @@ use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::io::AsyncWrite;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{info, warn};
 
 use super::PanelSettings;
+use super::control::{Controls, ORDER_TIMEOUT, Order};
 use super::layout::Layout;
 use crate::admin::{Session, guard};
 use crate::assets::{Asset, assets};
 use crate::nodes::http::{HttpResponse, HttpSettings, Pages, mount_pages};
 use crate::runtime::NodeContext;
+use crate::variant;
+use crate::variant::{Object, Variant};
 use crate::ws::{self, Frame, read_frame, write_frame};
 
 /// Solo scripts y estilos del propio ferrored, como en el diseñador: aunque un
@@ -49,9 +60,12 @@ const ASSETS: &[Asset] = assets![
     "index.html" => "panel/index.html",
     "estilo.css" => "panel/estilo.css",
     "js/connection.js" => "panel/js/connection.js",
+    "js/controls.js" => "panel/js/controls.js",
     "js/dom.js" => "disenador/js/dom.js",
+    "js/icons.js" => "panel/js/icons.js",
     "js/layout.js" => "panel/js/layout.js",
     "js/main.js" => "panel/js/main.js",
+    "js/style.js" => "panel/js/style.js",
     "js/widgets.js" => "panel/js/widgets.js",
 ];
 
@@ -68,12 +82,23 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Para que un navegador atascado acepte un envío.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Órdenes de un navegador a la vez, sin terminar.
+const MAX_ORDERS: usize = 32;
+
+/// Un navegador que acaba de conectar.
+struct Client {
+    upgrade: OnUpgrade,
+    addr: SocketAddr,
+    permit: OwnedSemaphorePermit,
+}
+
 struct Panel {
     layout: Layout,
+    controls: Arc<Controls>,
     settings: PanelSettings,
     clients: Arc<Semaphore>,
     /// Los WebSocket recién abiertos, hacia la tarea que los atiende.
-    accepted: mpsc::Sender<(OnUpgrade, OwnedSemaphorePermit)>,
+    accepted: mpsc::Sender<Client>,
 }
 
 /// Monta el panel en el servidor HTTP y atiende a sus navegadores hasta que se
@@ -84,6 +109,7 @@ pub async fn start(layout: Layout, http: &HttpSettings, ctx: &NodeContext) -> Re
     let (accepted, mut incoming) = mpsc::channel(16);
     let panel = Arc::new(Panel {
         layout,
+        controls: Controls::of(ctx),
         settings,
         clients: Arc::new(Semaphore::new(MAX_CLIENTS)),
         accepted,
@@ -95,12 +121,12 @@ pub async fn start(layout: Layout, http: &HttpSettings, ctx: &NodeContext) -> Re
         let mut clients = JoinSet::new();
         loop {
             tokio::select! {
-                Some((upgrade, permit)) = incoming.recv() => {
+                Some(Client { upgrade, addr, permit }) = incoming.recv() => {
                     let panel = serving.clone();
                     clients.spawn(async move {
                         let _permit = permit;
                         if let Ok(Ok(upgraded)) = timeout(LOGIN_TIMEOUT, upgrade).await {
-                            let _ = panel.attend(upgraded).await;
+                            let _ = panel.attend(upgraded, addr).await;
                         }
                     });
                 }
@@ -165,7 +191,7 @@ impl Panel {
                     .insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
                 response
             }
-            (Some("ws"), _) => self.open(req),
+            (Some("ws"), _) => self.open(req, peer),
             (Some("index.html"), _) => plain(StatusCode::NOT_FOUND, "no existe"),
             (Some(name), _) => match Asset::find(ASSETS, name) {
                 Some(asset) => asset.response(asset.data().await, POLICY),
@@ -223,7 +249,7 @@ impl Panel {
         asset.response(Bytes::from(page), POLICY)
     }
 
-    fn open(&self, req: Request<Incoming>) -> HttpResponse {
+    fn open(&self, req: Request<Incoming>, addr: SocketAddr) -> HttpResponse {
         let Ok(permit) = self.clients.clone().try_acquire_owned() else {
             warn!("panel: hay {MAX_CLIENTS} navegadores conectados y no se admiten más");
             return plain(StatusCode::SERVICE_UNAVAILABLE, "demasiadas conexiones");
@@ -231,14 +257,18 @@ impl Panel {
         let Some((response, upgrade)) = ws::upgrade(req) else {
             return plain(StatusCode::BAD_REQUEST, "se esperaba un WebSocket");
         };
-        match self.accepted.try_send((upgrade, permit)) {
+        match self.accepted.try_send(Client {
+            upgrade,
+            addr,
+            permit,
+        }) {
             Ok(()) => response,
             Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "vuelve a intentarlo"),
         }
     }
 
     /// Atiende a un navegador hasta que se va.
-    async fn attend(&self, upgraded: Upgraded) -> Result<()> {
+    async fn attend(&self, upgraded: Upgraded, addr: SocketAddr) -> Result<()> {
         let (mut reader, mut writer) = tokio::io::split(TokioIo::new(upgraded));
         // Leer un mensaje no se puede interrumpir a medias: va en su propia
         // tarea, que termina con esta.
@@ -280,6 +310,17 @@ impl Panel {
             }
         };
 
+        let user = session.as_ref().map(Session::username);
+        let operate = session.as_ref().is_none_or(|s| s.can("panel.write"));
+        let from = match user {
+            Some(user) => format!("«{user}» ({})", addr.ip()),
+            None => format!("alguien desde {}", addr.ip()),
+        };
+        let client = self.client_data(user, addr);
+        // Las que esperan a que la página confirme, y las que ya han salido.
+        let mut waiting: HashMap<u64, (Instant, String, Value)> = HashMap::new();
+        let mut running: JoinSet<(u64, Result<(), String>)> = JoinSet::new();
+
         // Antes de mirar los valores, para no perder ningún cambio.
         let mut changes = self.settings.store.watch();
         changes.mark_unchanged();
@@ -289,8 +330,8 @@ impl Panel {
             json!({
                 "layout": self.layout.json,
                 "values": values,
-                "user": session.as_ref().map(Session::username),
-                "operate": session.as_ref().is_none_or(|s| s.can("panel.write")),
+                "user": user,
+                "operate": operate,
             }),
         )
         .await?;
@@ -305,9 +346,68 @@ impl Panel {
                     heard = Instant::now();
                     match frame {
                         Some(Frame::Ping(data)) => write(&mut writer, 0xA, &data).await?,
-                        Some(Frame::Text(_) | Frame::Other) => {}
+                        Some(Frame::Text(text)) => {
+                            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                                bail!("mensaje no válido");
+                            };
+                            if let Some(n) = message["order"].as_u64() {
+                                let widget = message["widget"].as_str().unwrap_or_default();
+                                let refused = if !operate {
+                                    Some("tu usuario solo puede mirar")
+                                } else if waiting.len() + running.len() >= MAX_ORDERS {
+                                    Some("hay demasiadas órdenes en espera")
+                                } else {
+                                    self.refuses(widget)
+                                };
+                                if let Some(reason) = refused {
+                                    warn!("panel: rechazada una orden de {from} en «{widget}»: {reason}");
+                                    send(&mut writer, json!({"failed": n, "reason": reason})).await?;
+                                } else {
+                                    let args = message["args"].clone();
+                                    waiting.insert(n, (Instant::now(), widget.to_string(), args));
+                                    send(&mut writer, json!({"confirm": n})).await?;
+                                }
+                            } else if let Some(n) = message["go"].as_u64()
+                                && let Some((asked, widget, args)) = waiting.remove(&n)
+                            {
+                                let (done, result) = oneshot::channel();
+                                let order = Order {
+                                    args,
+                                    from: from.clone(),
+                                    client: client.clone(),
+                                    expires: asked + ORDER_TIMEOUT,
+                                    done,
+                                };
+                                let given = match self.refuses(&widget) {
+                                    Some(reason) => Err(reason.to_string()),
+                                    None => self.controls.give(&widget, order),
+                                };
+                                running.spawn(async move {
+                                    let result = match given {
+                                        Ok(()) => result.await.unwrap_or_else(|_| Err("ferrored se está parando".into())),
+                                        Err(reason) => Err(reason),
+                                    };
+                                    (n, result)
+                                });
+                            }
+                        }
+                        Some(Frame::Other) => {}
                         Some(Frame::Close) | None => return Ok(()),
                     }
+                }
+                Some(Ok((n, result))) = running.join_next() => {
+                    // Lo que ha cambiado la orden, antes que su confirmación:
+                    // así el mando no vuelve atrás un momento.
+                    let (values, version) = self.changes(seen);
+                    seen = version;
+                    if !values.is_empty() {
+                        send(&mut writer, json!({"values": values})).await?;
+                    }
+                    let answer = match result {
+                        Ok(()) => json!({"done": n}),
+                        Err(reason) => json!({"failed": n, "reason": reason}),
+                    };
+                    send(&mut writer, answer).await?;
                 }
                 _ = ended(session.as_ref()) => {
                     return send(&mut writer, json!({"auth": "fail"})).await;
@@ -329,10 +429,43 @@ impl Panel {
                     if heard.elapsed() > SILENCE {
                         bail!("el navegador no contesta");
                     }
+                    waiting.retain(|_, (asked, ..)| asked.elapsed() < ORDER_TIMEOUT);
                     send(&mut writer, json!({"hb": 1})).await?;
                 }
             }
         }
+    }
+
+    /// Por qué no se puede mandar ahora en un widget.
+    fn refuses(&self, widget: &str) -> Option<&'static str> {
+        let off = |key| self.settings.store.get(widget, key) == Some(Value::Bool(false));
+        if !self.layout.widgets.iter().any(|id| id == widget) {
+            Some("ese widget no está en el panel")
+        } else if self.layout.blocked.contains(widget) || off("enabled") || off("visible") {
+            Some("está deshabilitado")
+        } else {
+            None
+        }
+    }
+
+    /// Lo que va en `msg._client` de las órdenes de un navegador.
+    fn client_data(&self, user: Option<&str>, addr: SocketAddr) -> Variant {
+        if !self.layout.client_data {
+            return Variant::Null;
+        }
+        let mut data = Object::new();
+        data.insert(
+            "socketId".into(),
+            format!("{:016x}", fastrand::u64(..)).into(),
+        );
+        data.insert(
+            "socketIp".into(),
+            addr.ip().to_canonical().to_string().into(),
+        );
+        if let Some(user) = user {
+            data.insert("user".into(), variant!({"username": user}));
+        }
+        Variant::Object(data)
     }
 
     fn changes(&self, since: u64) -> (serde_json::Map<String, Value>, u64) {

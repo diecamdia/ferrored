@@ -4,7 +4,8 @@
 //! página propia (carpeta `panel/`).
 //!
 //! De configuración: `ui-base` (el panel y su ruta), `ui-page`, `ui-group` y
-//! `ui-theme`. De momento hay un widget: `ui-text`. Los que no están
+//! `ui-theme`. Los widgets: `ui-text`, y los que mandan (ver `control`),
+//! `ui-button`, `ui-switch` y `ui-slider`. Los que no están
 //! soportados dejan un recuadro que lo dice, sin impedir el despliegue.
 //!
 //! Cada widget apunta lo que tiene que enseñar en un [`Store`] que sobrevive a
@@ -12,9 +13,13 @@
 //! navegadores conectados (ver `server`), en el mismo servidor que los
 //! `http in`.
 
+mod button;
+mod control;
 mod layout;
 mod server;
+mod slider;
 mod store;
+mod switch;
 mod text;
 
 use std::sync::Arc;
@@ -58,8 +63,17 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
     for kind in ["ui-page", "ui-group", "ui-theme"] {
         registry.register(kind, config::build);
     }
-    let store = http.panel.store.clone();
-    registry.register("ui-text", move |cfg| text::build(cfg, &store));
+    type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
+    let widgets: [(&str, Build); 4] = [
+        ("ui-text", text::build),
+        ("ui-button", button::build),
+        ("ui-switch", switch::build),
+        ("ui-slider", slider::build),
+    ];
+    for (kind, build) in widgets {
+        let store = http.panel.store.clone();
+        registry.register(kind, move |cfg| build(cfg, &store));
+    }
 }
 
 /// El `ui-base`: el panel entero.

@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::check_place;
+use super::control::receive;
 use super::layout::{flag, number, text};
 use super::store::Store;
 use crate::flow::NodeConfig;
@@ -81,7 +82,8 @@ impl Node for Text {
         Ok(())
     }
 
-    async fn on_msg(&mut self, msg: Msg, ctx: &NodeContext) -> Result<()> {
+    async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
+        receive(&mut msg, &self.store, ctx);
         if let TypedValue::MsgProp(path) = &self.value
             && msg.get(path).is_none()
         {

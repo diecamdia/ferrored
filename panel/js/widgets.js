@@ -1,13 +1,11 @@
-// Los widgets. Cada uno es `(props, contexto) => { element, update(estado) }`,
-// donde el estado es lo último que ferrored sabe de él. Lo que viene de un
+// Los widgets. Cada uno es `(props, contexto) => { element, update(estado),
+// online(hayConexion) }`, donde el estado es lo último que ferrored sabe de él.
+// `online` solo la tienen los mandos. Lo que viene de un
 // flujo se pinta siempre como texto, nunca como HTML.
 
+import { button, slider, toggle } from './controls.js';
 import { h } from './dom.js';
-
-/** Pone un estilo si el valor es válido; si no, lo deja como estaba. */
-function style(element, property, value) {
-  if (value && CSS.supports(property, value)) element.style.setProperty(property, value);
-}
+import { style } from './style.js';
 
 const LAYOUTS = ['row-left', 'row-center', 'row-right', 'row-spread', 'col-center'];
 
@@ -41,12 +39,11 @@ function missing(spec) {
   };
 }
 
-const WIDGETS = { 'ui-text': text };
+const WIDGETS = { 'ui-text': text, 'ui-button': button, 'ui-switch': toggle, 'ui-slider': slider };
 
 export function createWidget(spec, context) {
   if (spec.type === 'ui-spacer') return spacer();
   const create = spec.props && WIDGETS[spec.type];
-  const widget = create ? create(spec.props, { ...context, id: spec.id }) : missing(spec);
-  widget.update({});
+  const widget = create ? create(spec.props, { ...context, id: spec.id, name: spec.name }) : missing(spec);
   return widget;
 }
