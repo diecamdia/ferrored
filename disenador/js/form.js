@@ -2,7 +2,8 @@
 // descripción, o el de la pestaña si no hay ninguno. Los cambios se aplican al
 // escribir; deshacerlos es cosa del modelo.
 
-import { h } from './dom.js';
+import { ask, h } from './dom.js';
+import { ICONS, build, choices, descendants, isPanelConfig, isPanelNode, lastOrder, reorder, title, tree } from './panels.js';
 
 const TYPES = {
   str: 'texto', num: 'número', bool: 'booleano', json: 'JSON', bin: 'bytes', date: 'fecha y hora',
@@ -28,6 +29,10 @@ function isVisible(field, values) {
     allowed.some((value) => value === (values[name] ?? null) || (value !== null && String(value) === String(values[name]))));
 }
 
+function isJson(text) {
+  try { JSON.parse(text); return true; } catch { return false; }
+}
+
 const typeOf = (option) => (typeof option === 'string' ? { type: option } : option);
 
 /** Al cambiar una opción, lo que queda a la vista tiene que poder elegirse. */
@@ -48,19 +53,45 @@ function normalize(values, fields) {
 }
 
 export class Form {
-  constructor(element, model, catalog, canvas, { removeTab }) {
+  constructor(element, model, catalog, canvas, { removeTab, reveal }) {
     this.element = element;
     this.model = model;
     this.catalog = catalog;
     this.canvas = canvas;
     this.removeTab = removeTab;
+    this.reveal = reveal;
     this.shown = null;
     this.before = '';
     this.asJson = false;
+    /** Con los paneles a la vista: el id del nodo abierto, o `tree` para el árbol. */
+    this.panel = null;
+    /** El widget desde el que se ha abierto un nodo de configuración. */
+    this.origin = null;
+    this.more = false;
+  }
+
+  /** Enseña el árbol de los paneles o, con un id, uno de sus nodos. */
+  openPanels(id = 'tree', origin = null) {
+    this.canvas.select([]);
+    this.panel = id;
+    this.origin = origin;
+    this.refresh();
+  }
+
+  closePanels() {
+    this.panel = null;
+    this.refresh();
+  }
+
+  /** Al elegir algo en el lienzo, lo de los paneles deja su sitio. */
+  onSelect() {
+    this.panel = null;
+    this.refresh();
   }
 
   /** El nodo del que se enseña el formulario: el elegido o, si no, la pestaña. */
   #target() {
+    if (this.panel) return this.model.get(this.panel) ?? null;
     if (this.canvas.selected.size > 1) return null;
     const [id] = this.canvas.selected;
     return this.model.get(id ?? this.canvas.tab) ?? null;
@@ -69,9 +100,12 @@ export class Form {
   /** Se pone al día si ha cambiado algo que no ha escrito él mismo. */
   refresh() {
     const node = this.#target();
-    const id = node?.id ?? `varios:${this.canvas.selected.size}`;
-    if (this.shown === id && (this.writing || this.before === settings(node ?? {}))) {
-      this.before = settings(node ?? {});
+    // El nodo que se estaba viendo ya no está (deshacer, otro despliegue).
+    if (this.panel && !node) this.panel = 'tree';
+    const id = this.panel ?? node?.id ?? `varios:${this.canvas.selected.size}`;
+    const state = this.#state(node);
+    if (this.shown === id && (this.writing || this.before === state)) {
+      this.before = state;
       return;
     }
     if (this.shown !== id) this.asJson = false;
@@ -79,15 +113,26 @@ export class Form {
     this.render();
   }
 
+  /** De lo que depende lo que se enseña: el nodo o, en el árbol, todos los suyos. */
+  #state(node) {
+    if (this.panel !== 'tree') return settings(node ?? {});
+    return JSON.stringify(this.model.nodes.filter(isPanelNode).map(settings));
+  }
+
   render() {
     const node = this.#target();
+    if (this.panel === 'tree') {
+      this.before = this.#state(null);
+      this.element.replaceChildren(h('div', {}, this.#tree()));
+      return;
+    }
     const focused = this.element.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    this.before = settings(node ?? {});
+    this.before = this.#state(node);
     let content;
     if (!node) content = this.#several();
     else if (node.type === 'tab') content = this.#tab(node);
     else content = this.#node(node);
-    this.element.replaceChildren(h('fieldset', { disabled: this.model.readOnly }, content));
+    this.element.replaceChildren(...[this.panel && this.#back(), h('fieldset', { disabled: this.model.readOnly }, content)].filter(Boolean));
     if (focused) this.element.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
   }
 
@@ -100,6 +145,53 @@ export class Form {
       this.writing = false;
     }
     if (rebuild) this.render();
+  }
+
+  // ------------------------------------------------------------- Paneles
+
+  #tree() {
+    return tree(this.model, this.catalog, {
+      open: (id) => this.#open(id),
+      add: (type, parent) => this.#create(type, parent),
+      move: (node, step) => reorder(this.model, node, step),
+    });
+  }
+
+  /** Un nodo del árbol: los de configuración, aquí; los widgets, en su pestaña. */
+  #open(id) {
+    if (isPanelConfig(this.model.get(id))) this.openPanels(id);
+    else this.reveal(id);
+  }
+
+  #create(type, parent = null) {
+    const nodes = build(this.model, this.catalog, type, parent);
+    this.model.add(nodes);
+    this.openPanels(nodes.at(-1).id);
+    this.element.querySelector('[data-key="name"]')?.select();
+  }
+
+  #back() {
+    const origin = this.model.get(this.origin);
+    return h('button', { type: 'button', className: 'volver', onclick: () => (origin ? this.reveal(origin.id) : this.openPanels()) },
+      `‹ ${origin ? this.catalog.label(origin, this.model) : 'Paneles'}`);
+  }
+
+  /** Borra un panel, una página o un grupo con lo que tenga dentro. */
+  async #removeConfig(node) {
+    const inside = descendants(this.model, node);
+    if (inside.length) {
+      const widgets = inside.filter((other) => !isPanelConfig(other)).length;
+      const parts = [
+        [inside.filter((other) => other.type === 'ui-page').length, 'página', 'páginas'],
+        [inside.filter((other) => other.type === 'ui-group').length, 'grupo', 'grupos'],
+        [widgets, 'widget, con sus cables', 'widgets, con sus cables'],
+      ].filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
+      const list = new Intl.ListFormat('es').format(parts);
+      const answer = await ask(`¿Borrar «${title(this.model, node)}»?`, `También se borra lo que tiene dentro: ${list}. Se puede deshacer.`, [['yes', 'Borrar'], ['', 'Cancelar']]);
+      if (answer !== 'yes') return;
+    }
+    this.panel = 'tree';
+    this.model.remove([node.id, ...inside.map(({ id }) => id)]);
   }
 
   #several() {
@@ -129,17 +221,23 @@ export class Form {
     const description = node.type === 'comment' ? COMMENT : this.catalog.get(node.type);
     const json = this.asJson || !description;
     const known = this.catalog.runs(node) || node.type.startsWith('subflow:');
-    const values = { ...node };
+    // A los widgets de versiones viejas de Dashboard 2 les faltan campos.
+    const values = { ...(isPanelNode(node) ? description?.defaults : {}), ...node };
+    const store = (patch, rebuild) => this.#save(node.id, patch, rebuild);
+    const controls = (more) => description.fields.filter((field) => Boolean(field.more) === more)
+      .map((field) => this.#field(field, values, 'n', store, description, node));
+    const folded = json ? [] : controls(true).filter(Boolean);
     return [
       h('h2', {}, node.type === 'comment' ? 'comentario' : node.type),
       description ? h('p', { className: 'ayuda' }, description.help) : null,
       known ? null : h('p', { className: 'ayuda' }, 'ferrored no tiene este tipo de nodo: lo conserva, pero no lo ejecuta.'),
       this.#labelled('Nombre', this.#text('name', node.name ?? '', (name) => this.#save(node.id, { name }))),
-      ...(json ? [this.#json(node)] : description.fields.map((field) => this.#field(field, values, 'n', (patch, rebuild) => this.#save(node.id, patch, rebuild), description, node))),
-      this.#check('d', 'Desactivado', node.d === true, (d) => this.#save(node.id, { d })),
+      ...(json ? [this.#json(node)] : controls(false)),
+      folded.length ? h('details', { open: this.more, ontoggle: (event) => { this.more = event.target.open; } }, h('summary', {}, 'Más opciones'), folded) : null,
+      this.panel ? null : this.#check('d', 'Desactivado', node.d === true, (d) => this.#save(node.id, { d })),
       h('div', { className: 'botones' },
         description ? h('button', { type: 'button', onclick: () => { this.asJson = !this.asJson; this.render(); } }, json ? 'Ver el formulario' : 'Editar como JSON') : null,
-        this.#deleteButton('Borrar', () => this.model.remove([node.id]))),
+        this.#deleteButton('Borrar', () => (this.panel ? this.#removeConfig(node) : this.model.remove([node.id])))),
     ];
   }
 
@@ -159,10 +257,10 @@ export class Form {
     return input;
   }
 
-  #check(key, label, checked, save) {
+  #check(key, label, checked, save, help) {
     const input = h('input', { type: 'checkbox', checked, onchange: () => save(input.checked) });
     input.dataset.key = key;
-    return h('label', { className: 'marca' }, input, label);
+    return h('label', { className: 'marca' }, input, help ? h('span', {}, label, h('small', {}, help)) : label);
   }
 
   #select(key, value, options, save) {
@@ -208,6 +306,7 @@ export class Form {
       let text = String(values[field.name] ?? '');
       if (fixed !== undefined) text = fixed;
       else if (type === 'bool') text = text === 'false' ? 'false' : 'true';
+      else if (type === 'json' && text && !isJson(text)) text = JSON.stringify(text);
       else if (wasFixed || kind === 'bool') text = ['msg', 'flow', 'global'].includes(type) ? 'payload' : '';
       save({ [field.typeName]: type, [field.name]: text }, true);
     });
@@ -260,7 +359,8 @@ export class Form {
         return this.#labelled(field.label, input, field.help);
       }
       case 'bool':
-        return this.#check(key, field.label, value === true || value === 'true', (checked) => save({ [field.name]: checked }, controls));
+        // Los paneles tienen además `always`, que aquí es lo mismo que sí.
+        return this.#check(key, field.label, value === true || value === 'true' || value === 'always', (checked) => save({ [field.name]: checked }, controls), field.help);
       case 'select':
         return this.#labelled(field.label, this.#select(key, String(value ?? ''), field.options, (text) => {
           const patch = { [field.name]: text, ...(field.mirror ? { [field.mirror]: text } : {}) };
@@ -271,12 +371,70 @@ export class Form {
         return this.#labelled(field.label, this.#code(key, value ?? '', field.rows, (text) => save({ [field.name]: text })), field.help);
       case 'typed':
         return this.#labelled(field.label, this.#typed(key, field, values, save), field.help);
+      case 'color': return this.#labelled(field.label, this.#color(key, value ?? '', (color) => save({ [field.name]: color })), field.help);
+      case 'colors': return this.#colors(key, field, Array.isArray(value) ? value : [value ?? ''], save);
+      case 'icon': return this.#labelled(field.label, this.#select(key, String(value ?? '').replace(/^mdi-/, ''), [['', 'Ninguno'], ...ICONS], (icon) => save({ [field.name]: icon })), field.help);
+      case 'object': {
+        const inner = { ...value };
+        return h('div', { className: 'objeto' }, h('span', { className: 'titulo' }, field.label), field.fields.map((part) =>
+          this.#field(part, inner, key, (patch, rebuild) => save({ [field.name]: { ...values[field.name], ...patch } }, rebuild), field, node)));
+      }
+      case 'node': return this.#reference(key, field, value ?? '', save, node);
       case 'list': return this.#list(field, node);
       case 'nodes': return this.#scope(field, node, save);
       case 'props': return this.#props(field, node, save);
       case 'schedule': return this.#schedule(field, node, save);
       default: return null;
     }
+  }
+
+  /** Un color: la muestra para elegirlo y el texto, que puede quedar vacío. */
+  #color(key, value, save) {
+    const hex = (text) => (/^#[\da-f]{6}$/i.test(text) ? text : '#808080');
+    const text = this.#text(key, value, (color) => { swatch.value = hex(color); save(color); }, { placeholder: 'el de serie' });
+    const swatch = h('input', { type: 'color', value: hex(value), ariaLabel: 'Elegir el color', oninput: () => { text.value = swatch.value; save(swatch.value); } });
+    swatch.classList.toggle('sin', !value);
+    text.addEventListener('input', () => swatch.classList.toggle('sin', !text.value));
+    swatch.addEventListener('input', () => swatch.classList.remove('sin'));
+    return h('div', { className: 'color' }, text, swatch);
+  }
+
+  /** Un array de colores, como los de las series de una gráfica. */
+  #colors(key, field, colors, save) {
+    let now = colors;
+    return h('div', { className: 'campo' }, h('span', { className: 'titulo' }, field.label),
+      h('div', { className: 'muestras' }, colors.map((color, i) => {
+        const input = h('input', { type: 'color', value: color, ariaLabel: colors.length > 1 ? `${field.label}: ${i + 1}` : field.label,
+          oninput: () => { now = now.with(i, input.value); save({ [field.name]: now }); } });
+        input.dataset.key = `${key}.${i}`;
+        return input;
+      })));
+  }
+
+  /** Un nodo de configuración, que se puede abrir o crear desde aquí. */
+  #reference(key, field, value, save, node) {
+    const found = choices(this.model, field.type);
+    const missing = value && !found.some(({ id }) => id === value);
+    const options = [
+      ...(field.optional || !value ? [['', field.optional ?? 'Elige uno']] : []),
+      ...(missing ? [[value, 'Uno que ya no existe']] : []),
+      ...found.map((other) => [other.id, title(this.model, other)]),
+    ];
+    // Lo que cambia de sitio pasa a ser lo último de donde llega.
+    const move = (id) => ({ [field.name]: id, ...('order' in node && !field.optional && this.model.get(id) ? { order: lastOrder(this.model, this.model.get(id)) } : {}) });
+    const select = this.#select(key, value, options, (id) => save(move(id), true));
+    const create = () => {
+      const current = this.model.get(value);
+      const parent = field.type === 'ui-group' ? this.model.get(current?.page) : null;
+      const nodes = build(this.model, this.catalog, field.type, parent?.type === 'ui-page' ? parent : null);
+      const { id } = nodes.at(-1);
+      this.model.addFor(node.id, nodes, { [field.name]: id, ...(field.optional ? {} : { order: 1 }) });
+      this.openPanels(id, this.panel ? null : node.id);
+      this.element.querySelector('[data-key="name"]')?.select();
+    };
+    return h('div', {}, this.#labelled(field.label, select, field.help), h('div', { className: 'enlaces' },
+      value && !missing ? h('button', { type: 'button', className: 'anadir', onclick: () => this.openPanels(value, this.panel ? null : node.id) }, 'Editar') : null,
+      h('button', { type: 'button', className: 'anadir', onclick: create }, '+ Nuevo')));
   }
 
   /**

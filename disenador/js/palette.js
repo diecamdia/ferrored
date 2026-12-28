@@ -9,6 +9,7 @@ const plain = (text) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '
 export function search(catalog, text) {
   const wanted = plain(text.trim());
   return [...catalog.descriptions.values()]
+    .filter((node) => !node.config)
     .filter((node) => plain(node.type).includes(wanted) || (wanted.length > 2 && plain(node.help).includes(wanted)))
     .sort((a, b) => plain(b.type).startsWith(wanted) - plain(a.type).startsWith(wanted));
 }

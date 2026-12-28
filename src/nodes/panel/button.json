@@ -1,0 +1,130 @@
+{
+  "type": "ui-button",
+  "category": "paneles",
+  "caption": "label",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Un botón: al pulsarlo sale un mensaje.",
+  "defaults": {
+    "group": "",
+    "name": "",
+    "label": "botón",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "emulateClick": false,
+    "tooltip": "",
+    "color": "",
+    "bgcolor": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "",
+    "payloadType": "str",
+    "topic": "topic",
+    "topicType": "msg",
+    "buttonColor": "",
+    "textColor": "",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "pointerdownPayload": "",
+    "pointerdownPayloadType": "str",
+    "enablePointerup": false,
+    "pointerupPayload": "",
+    "pointerupPayloadType": "str"
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    { "name": "label", "label": "Texto", "kind": "text" },
+    { "name": "enableClick", "label": "Enviar al pulsar", "kind": "bool" },
+    {
+      "name": "payload",
+      "label": "msg.payload al pulsar",
+      "kind": "typed",
+      "typeName": "payloadType",
+      "types": ["str", "num", "bool", "json", "bin", "date", "flow", "global", "env"],
+      "when": { "enableClick": [true] }
+    },
+    { "name": "buttonColor", "label": "Color", "kind": "color" },
+    { "name": "icon", "label": "Icono", "kind": "icon" },
+    {
+      "name": "iconPosition",
+      "label": "Sitio del icono",
+      "kind": "select",
+      "options": [
+        ["left", "A la izquierda"],
+        ["right", "A la derecha"],
+        ["top", "Encima"],
+        ["bottom", "Debajo"]
+      ],
+      "more": true
+    },
+    { "name": "textColor", "label": "Color del texto", "kind": "color", "more": true },
+    { "name": "iconColor", "label": "Color del icono", "kind": "color", "more": true },
+    { "name": "tooltip", "label": "Ayuda al pasar por encima", "kind": "text", "more": true },
+    {
+      "name": "topic",
+      "label": "msg.topic",
+      "kind": "typed",
+      "typeName": "topicType",
+      "types": ["msg", "str", "flow", "global"],
+      "more": true
+    },
+    { "name": "enablePointerdown", "label": "Enviar al apretar", "kind": "bool", "more": true },
+    {
+      "name": "pointerdownPayload",
+      "label": "msg.payload al apretar",
+      "kind": "typed",
+      "typeName": "pointerdownPayloadType",
+      "types": ["str", "num", "bool", "json", "bin", "date", "flow", "global", "env"],
+      "when": { "enablePointerdown": [true] },
+      "more": true
+    },
+    { "name": "enablePointerup", "label": "Enviar al soltar", "kind": "bool", "more": true },
+    {
+      "name": "pointerupPayload",
+      "label": "msg.payload al soltar",
+      "kind": "typed",
+      "typeName": "pointerupPayloadType",
+      "types": ["str", "num", "bool", "json", "bin", "date", "flow", "global", "env"],
+      "when": { "enablePointerup": [true] },
+      "help": "Si se corta la red con el botón apretado, no llega: no sirve para mantener una máquina en marcha.",
+      "more": true
+    },
+    {
+      "name": "emulateClick",
+      "label": "Un mensaje de entrada cuenta como una pulsación",
+      "kind": "bool",
+      "more": true
+    },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}

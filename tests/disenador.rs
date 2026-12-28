@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 
 use ferrored::admin::{Admin, AdminAuth, AdminOptions};
 use ferrored::context::ContextStores;
-use ferrored::nodes::descriptions;
+use ferrored::nodes::{descriptions, http};
 use ferrored::{Flow, Registry, Runtime};
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
@@ -92,7 +92,10 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                             Some(kind) => (kind, json!(sample(kind))),
                             None => (
                                 kind["type"].as_str().unwrap(),
-                                kind.get("value").cloned().unwrap_or(json!("a+")),
+                                kind.get("value").cloned().unwrap_or_else(|| {
+                                    let json = kind["type"] == "json";
+                                    json!(if json { sample("json") } else { "a+" })
+                                }),
                             ),
                         };
                         push(&[(name, value), (type_name, json!(kind))]);
@@ -104,6 +107,21 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                     push(&[(name, json!([]))]);
                     for item in variants(item, fields) {
                         push(&[(name, json!([item]))]);
+                    }
+                }
+                "object" => {
+                    let object = start[name].as_object().unwrap().clone();
+                    for object in variants(&object, field["fields"].as_array().unwrap()) {
+                        push(&[(name, json!(object))]);
+                    }
+                }
+                "color" => push(&[(name, json!("#0d74ce"))]),
+                "colors" => push(&[(name, json!(["#0d74ce"]))]),
+                "icon" => push(&[(name, json!("home"))]),
+                // Los que hay que elegir ya apuntan a uno: ver `place`.
+                "node" => {
+                    if field.get("optional").is_some() {
+                        push(&[(name, json!(""))]);
                     }
                 }
                 "nodes" => {
@@ -132,9 +150,37 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
     out
 }
 
+/// Los nodos de configuración de un panel, para los que tienen que estar en uno.
+fn surroundings() -> Vec<Value> {
+    vec![
+        json!({"id": "ui-base", "type": "ui-base", "path": "/dashboard"}),
+        json!({"id": "ui-theme", "type": "ui-theme"}),
+        json!({"id": "ui-page", "type": "ui-page", "ui": "ui-base", "path": "/uno"}),
+        json!({"id": "ui-group", "type": "ui-group", "page": "ui-page"}),
+    ]
+}
+
+/// Elige en cada campo `node` el nodo de [`surroundings`] de su tipo.
+fn place(defaults: &Map<String, Value>, fields: &[Value]) -> Map<String, Value> {
+    let mut placed = defaults.clone();
+    for field in fields.iter().filter(|f| f["kind"] == "node") {
+        placed.insert(
+            field["name"].as_str().unwrap().into(),
+            field["type"].clone(),
+        );
+    }
+    placed
+}
+
 #[tokio::test]
 async fn nodes_accept_everything_their_description_offers() {
-    let registry = Registry::with_builtins();
+    let mut registry = Registry::with_builtins();
+    // Los paneles abren el servidor de los `http in`: en un puerto libre.
+    let settings = http::HttpSettings {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        ..http::HttpSettings::default()
+    };
+    http::register(&mut registry, settings);
     let kinds = registry.kinds();
     for description in descriptions::all() {
         let kind = description["type"].as_str().unwrap();
@@ -148,14 +194,19 @@ async fn nodes_accept_everything_their_description_offers() {
                 }
             }
         }
-        let mut configs = variants(defaults, fields);
-        configs.push(defaults.clone());
+        let start = place(defaults, fields);
+        let mut configs = variants(&start, fields);
+        configs.push(start);
         for mut config in configs {
             config.insert("id".into(), json!("n1"));
             config.insert("type".into(), json!(kind));
             config.insert("z".into(), json!("t1"));
             config.insert("wires".into(), json!([]));
-            let flow = json!([{"id": "t1", "type": "tab"}, config]).to_string();
+            let mut flow = vec![json!({"id": "t1", "type": "tab"}), json!(config)];
+            if kind.starts_with("ui-") {
+                flow.extend(surroundings());
+            }
+            let flow = json!(flow).to_string();
             let flow = Flow::from_json(&flow).unwrap();
             match Runtime::start(&flow, &registry) {
                 Ok(runtime) => runtime.shutdown().await,
