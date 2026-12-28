@@ -1143,7 +1143,8 @@ dibujan allí y se exportan sin cambios. Algunas diferencias:
 - `tcp in` tiene un tope de lo que acumula por conexión mientras espera el
   separador (por líneas) o el cierre (un mensaje al cerrar): 64 MiB, o lo que
   se diga con `--tcp-limite <MiB>`. Si un mensaje lo supera, se descarta, se
-  cierra la conexión y el error llega a los `catch` (sin `payload`, con la
+  cierra la conexión en el acto (sin acabar de enviar las respuestas que un
+  `tcp out` tuviera pendientes en ella) y el error llega a los `catch` (sin `payload`, con la
   `ip`, el `port` y la `_session` de la conexión); en modo cliente, se vuelve a
   conectar a los 10 s. Node-RED acumula sin límite, así que una sola conexión
   puede agotar la memoria.

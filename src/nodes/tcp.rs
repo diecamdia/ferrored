@@ -531,6 +531,11 @@ impl Reader {
         while let Some(n) = read_chunk(&mut rd, &mut buf, &closed).await {
             got_data = true;
             too_long = framer.push(&buf[..n], &mut payloads).is_err();
+            if too_long {
+                // Ya, sin esperar a lo pendiente de escribir: si el otro
+                // extremo no lee, no acabaría nunca.
+                closed.cancel();
+            }
             for payload in payloads.drain(..) {
                 self.ctx.send(self.msg(payload, &id, peer)).await;
             }
