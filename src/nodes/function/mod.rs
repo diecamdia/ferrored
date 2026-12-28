@@ -24,7 +24,7 @@ use rquickjs::function::Async;
 use rquickjs::{
     AsyncContext, AsyncRuntime, qjs, CatchResultExt, CaughtError, Ctx, Exception, IntoJs,
     Function as JsFunction, Object as JsObject, TypedArray, Value as JsValue,
-    promise::Promised,
+    promise::Promised, runtime::RejectionTracker,
 };
 use serde::Deserialize;
 use tokio::sync::{Notify, oneshot};
@@ -348,6 +348,22 @@ fn over_limit(ctx: &Ctx<'_>, memory: &Memory) -> bool {
     memory.is_over()
 }
 
+/// Cuenta al preludio las promesas que se rechazan sin que nadie las escuche y
+/// las que alguien captura después; él decide de cuáles se avisa.
+fn rejection_tracker() -> RejectionTracker {
+    Box::new(|ctx, promise, reason, handled| {
+        let tell = || -> rquickjs::Result<()> {
+            let api: JsObject = ctx.globals().get("__ferrored")?;
+            api.get::<_, JsFunction>("rejected")?.call((promise, reason, handled))
+        };
+        // Solo falla si el motor está parando el código (tiempo o memoria), y
+        // eso ya da su propio error.
+        if tell().is_err() {
+            ctx.catch();
+        }
+    })
+}
+
 /// Registra las funciones nativas y deja en `globalThis.__ferrored` lo que
 /// devuelve el preludio.
 fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
@@ -385,6 +401,20 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     )?;
 
     let out = setup.out;
+    let memory = setup.memory.clone();
+    host.set(
+        "uncaught",
+        JsFunction::new(ctx.clone(), {
+            let out = out.clone();
+            move |error: Exception<'js>| {
+                // Pasarse del límite de memoria ya da su propio error.
+                if !memory.exceeded() {
+                    let text = describe(CaughtError::Exception(error));
+                    out.push(Out::Error(format!("promesa rechazada sin capturar: {text}"), None));
+                }
+            }
+        })?,
+    )?;
     host.set(
         "error",
         JsFunction::new(ctx.clone(), {
@@ -445,6 +475,8 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
             unsafe { qjs::JS_IsJobPending(qjs::JS_GetRuntime(ctx.as_raw().as_ptr())) }
         })?,
     )?;
+    // Encola una función como microtarea.
+    host.set("defer", JsFunction::new(ctx.clone(), |callback: JsFunction<'js>| callback.defer(()))?)?;
 
     host.set(
         "env",
@@ -598,6 +630,7 @@ impl Engine {
             .with(move |ctx| install(&ctx, setup).catch(&ctx).map_err(describe))
             .await
             .map_err(|e| anyhow!(e))?;
+        runtime.set_host_promise_rejection_tracker(Some(rejection_tracker())).await;
         // El límite empieza aquí: lo anterior depende solo del código del nodo.
         memory.set_limit(memory_limit);
 

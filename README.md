@@ -225,16 +225,28 @@ Diferencias con Node-RED:
 - **`clone: false` no cambia nada**: el mensaje siempre se copia, y el de quien
   llama queda como estaba. En Node-RED ese mismo objeto es el que recorre el
   flujo llamado, que lo modifica; aquí los cambios se leen en la respuesta.
-- **Sin `await`, `return` ni `.catch`**, el error de una llamada no se ve en
-  ningún sitio y el flujo sigue; en Node.js, una promesa rechazada que nadie
-  captura termina el proceso. Si la devuelve la función de un temporizador, va
-  al log, como los demás errores de temporizadores.
+- **Sin `await`, `return` ni `.catch`**, el error de una llamada va al log, no
+  a `catch`, y el flujo sigue: ver
+  [promesas rechazadas](#promesas-rechazadas-sin-capturar).
 - El tiempo máximo cuenta también lo que el mensaje tarda en entrar en el
   destino, si tiene la cola llena.
 - Un array como mensaje es un error.
 - Al parar, las llamadas pendientes se rechazan, para que «Al parar» no se
   quede esperándolas. Si el motor se rehace por
   [falta de memoria](#límite-de-memoria), se olvidan.
+
+### Promesas rechazadas sin capturar
+
+Si el código deja una promesa rechazada sin `await`, `return` ni `.catch` (un
+`node.linkcall(...)` suelto que falla, una función `async` que lanza), es un
+error del nodo: `promesa rechazada sin capturar: …`, en el log y en la barra de
+depuración, con la línea si se conoce. No llega a `catch`, porque no se sabe de
+qué mensaje es, y el mensaje sigue su camino. En Node-RED también queda en el
+log, pero termina el proceso.
+
+Como en Node.js, el aviso sale cuando acaban las microtareas: poner el `.catch`
+más tarde, por ejemplo tras esperar a otra llamada, no lo evita. Para lanzar
+varias a la vez, `Promise.all` o `Promise.allSettled`.
 
 ### Límite de memoria
 
