@@ -73,6 +73,26 @@ jobs:
       - name: pruebas
         run: node --test disenador/pruebas/*.test.mjs
 
+  # Los paneles, también en un Chromium de verdad.
+  panel:
+    name: paneles en el navegador
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: panel
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: build
+        run: cargo build --locked --features panel
+      - name: navegador
+        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: pruebas
+        run: node --test panel/pruebas/*.test.mjs
+
   # Los tests de tests/mssql.rs van con #[ignore] porque necesitan un SQL
   # Server de verdad; aquí se levanta uno como contenedor de servicio.
   mssql:

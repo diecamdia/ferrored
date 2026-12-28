@@ -1,0 +1,232 @@
+[
+    {
+        "id": "f1a0c0de00000028",
+        "type": "tab",
+        "label": "panel",
+        "disabled": false,
+        "info": "Una bomba simulada en un panel: http://localhost:1880/dashboard (cargo run --features panel -- examples/panel.json)."
+    },
+    {
+        "id": "9a0e1000000000b1",
+        "type": "ui-base",
+        "name": "Nave 1",
+        "path": "/dashboard",
+        "appIcon": "",
+        "includeClientData": true,
+        "acceptsClientConfig": [
+            "ui-notification",
+            "ui-control"
+        ],
+        "showPathInSidebar": false,
+        "headerContent": "page",
+        "navigationStyle": "default",
+        "titleBarStyle": "default",
+        "showReconnectNotification": true,
+        "notificationDisplayTime": 1,
+        "showDisconnectNotification": true,
+        "allowInstall": false
+    },
+    {
+        "id": "9a0e1000000000c1",
+        "type": "ui-theme",
+        "name": "Nave",
+        "colors": {
+            "surface": "#ffffff",
+            "primary": "#0b6e4f",
+            "bgPage": "#eef1f0",
+            "groupBg": "#ffffff",
+            "groupOutline": "#c9d1ce"
+        },
+        "sizes": {
+            "density": "default",
+            "pagePadding": "12px",
+            "groupGap": "12px",
+            "groupBorderRadius": "4px",
+            "widgetGap": "12px"
+        }
+    },
+    {
+        "id": "9a0e1000000000d1",
+        "type": "ui-page",
+        "name": "Bomba",
+        "ui": "9a0e1000000000b1",
+        "path": "/bomba",
+        "icon": "water-pump",
+        "layout": "grid",
+        "theme": "9a0e1000000000c1",
+        "breakpoints": [
+            {
+                "name": "Default",
+                "px": "0",
+                "cols": "3"
+            },
+            {
+                "name": "Tablet",
+                "px": "576",
+                "cols": "6"
+            },
+            {
+                "name": "Small Desktop",
+                "px": "768",
+                "cols": "9"
+            },
+            {
+                "name": "Desktop",
+                "px": "1024",
+                "cols": "12"
+            }
+        ],
+        "order": 1,
+        "className": "",
+        "visible": "true",
+        "disabled": "false"
+    },
+    {
+        "id": "9a0e1000000000e1",
+        "type": "ui-group",
+        "name": "Estado",
+        "page": "9a0e1000000000d1",
+        "width": "6",
+        "height": "1",
+        "order": 1,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default"
+    },
+    {
+        "id": "9a0e100000000001",
+        "type": "inject",
+        "z": "f1a0c0de00000028",
+        "name": "cada segundo",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 80,
+        "wires": [
+            [
+                "9a0e100000000002"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000002",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "presión simulada",
+        "func": "const t = msg.payload / 1000;\nmsg.payload = Number((4 + 1.5 * Math.sin(t / 10) + Math.random() * 0.2).toFixed(2));\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 330,
+        "y": 80,
+        "wires": [
+            [
+                "9a0e100000000003",
+                "9a0e100000000004"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000003",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "con unidad",
+        "func": "msg.payload = `${msg.payload.toFixed(2)} bar`;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 530,
+        "y": 80,
+        "wires": [
+            [
+                "9a0e100000000005"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000004",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "valoración",
+        "func": "msg.payload = msg.payload > 5 ? 'alta' : msg.payload < 3 ? 'baja' : 'normal';\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 530,
+        "y": 140,
+        "wires": [
+            [
+                "9a0e100000000006"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000005",
+        "type": "ui-text",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e1",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "name": "",
+        "label": "Presión",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "style": false,
+        "font": "",
+        "fontSize": 16,
+        "color": "#717171",
+        "wrapText": false,
+        "className": "",
+        "value": "payload",
+        "valueType": "msg",
+        "x": 720,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "9a0e100000000006",
+        "type": "ui-text",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e1",
+        "order": 2,
+        "width": 0,
+        "height": 0,
+        "name": "",
+        "label": "Valoración",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "style": false,
+        "font": "",
+        "fontSize": 16,
+        "color": "#717171",
+        "wrapText": false,
+        "className": "",
+        "value": "payload",
+        "valueType": "msg",
+        "x": 730,
+        "y": 140,
+        "wires": []
+    }
+]

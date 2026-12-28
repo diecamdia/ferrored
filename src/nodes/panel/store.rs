@@ -1,0 +1,111 @@
+//! Lo que enseña cada widget ahora mismo.
+//!
+//! Los nodos escriben al ritmo de los mensajes y cada navegador recoge, a su
+//! ritmo, los widgets que han cambiado desde la última vez. Así un dato rápido
+//! o una pantalla lenta no acumulan nada: siempre llega lo último.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
+
+use serde_json::{Map, Value};
+use tokio::sync::watch;
+
+/// El estado de los widgets de todos los paneles, por id de nodo.
+#[derive(Debug)]
+pub struct Store {
+    entries: Mutex<HashMap<String, Entry>>,
+    /// El número del último cambio, para despertar a los navegadores.
+    version: watch::Sender<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Entry {
+    state: Map<String, Value>,
+    /// El número del último cambio de este widget.
+    changed: u64,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Store {
+            entries: Mutex::default(),
+            version: watch::channel(0).0,
+        }
+    }
+}
+
+impl Store {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Cambia una parte del estado de un widget, como `value`.
+    pub(super) fn set(&self, id: &str, key: &str, value: Value) {
+        let mut entries = self.lock();
+        let entry = match entries.get_mut(id) {
+            Some(entry) => entry,
+            None => entries.entry(id.to_string()).or_default(),
+        };
+        if entry.state.get(key) == Some(&value) {
+            return;
+        }
+        entry.state.insert(key.to_string(), value);
+        // Con el candado cogido: los números salen en orden.
+        self.version.send_modify(|version| {
+            *version += 1;
+            entry.changed = *version;
+        });
+    }
+
+    /// Olvida los widgets que ya no están en los flujos.
+    pub(super) fn retain(&self, known: impl Fn(&str) -> bool) {
+        self.lock().retain(|id, _| known(id));
+    }
+
+    pub(super) fn watch(&self) -> watch::Receiver<u64> {
+        self.version.subscribe()
+    }
+
+    /// El estado de los widgets de `ids` que han cambiado después de `since`,
+    /// y el número del último cambio que se ha mirado.
+    pub(super) fn changes<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a String>,
+        since: u64,
+    ) -> (Map<String, Value>, u64) {
+        let entries = self.lock();
+        let version = *self.version.borrow();
+        let changed = ids
+            .filter_map(|id| Some((id, entries.get(id)?)))
+            .filter(|(_, entry)| entry.changed > since)
+            .map(|(id, entry)| (id.clone(), Value::Object(entry.state.clone())))
+            .collect();
+        (changed, version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_latest_change_of_each_widget() {
+        let store = Store::default();
+        let ids = ["a".to_string(), "b".to_string()];
+        store.set("a", "value", json!(1));
+        store.set("a", "value", json!(2));
+        store.set("otro", "value", json!(3));
+        let (changes, seen) = store.changes(ids.iter(), 0);
+        assert_eq!(Value::Object(changes), json!({"a": {"value": 2}}));
+
+        store.set("a", "value", json!(2));
+        assert!(store.changes(ids.iter(), seen).0.is_empty(), "sin cambios");
+        store.set("b", "value", json!("x"));
+        let (changes, _) = store.changes(ids.iter(), seen);
+        assert_eq!(Value::Object(changes), json!({"b": {"value": "x"}}));
+
+        store.retain(|id| id == "b");
+        assert_eq!(store.changes(ids.iter(), 0).0.len(), 1);
+    }
+}

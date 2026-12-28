@@ -15,7 +15,8 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
                 [--admin-usuarios <usuarios.json>]
                 [--editor <carpeta> | --disenador] [--hilos <n>] [--tcp-limite <MiB>]
-                [--memoria-function <MiB>] <flows.json>
+                [--memoria-function <MiB>] [--panel-usuarios <usuarios.json>]
+                <flows.json>
 
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
                         el predeterminado); «memory» sigue disponible
@@ -27,9 +28,10 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         su puerto si no se indica --http; necesita la feature «http».
                         Sin --admin-usuarios no pide contraseña: quien llegue al
                         puerto puede desplegar cualquier flujo. Mejor en 127.0.0.1
-  --admin-host <nombre> nombre con el que se llega a la API (además de IP,
-                        localhost y nombres .local); los demás se rechazan para
-                        que una web ajena no la alcance por DNS rebinding.
+  --admin-host <nombre> nombre con el que se llega a la API y a los paneles
+                        (además de IP, localhost y nombres .local); los demás se
+                        rechazan para que una web ajena no los alcance por DNS
+                        rebinding.
                         Se puede repetir
   --admin-usuarios <fichero>
                         pide usuario y contraseña en la API y en el editor: los
@@ -52,7 +54,13 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
   --memoria-function <MiB>
                         memoria que puede ocupar el motor de JavaScript de cada
                         nodo function; al pasarse, el mensaje da un error que
-                        llega a los nodos catch; 0, sin límite; por defecto, 256";
+                        llega a los nodos catch; 0, sin límite; por defecto, 256
+  --panel-usuarios <fichero>
+                        abre los paneles (nodos «ui-*») a la red, con usuario y
+                        contraseña: un fichero como el de --admin-usuarios, donde
+                        «read» solo puede mirar y «*» también manda. Sin esta
+                        opción solo responden a la propia máquina; necesita la
+                        feature «panel»";
 
 struct Args {
     flows: String,
@@ -63,6 +71,7 @@ struct Args {
     admin_hosts: Vec<String>,
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
     admin_users: Option<String>,
+    panel_users: Option<String>,
     editor: Option<String>,
     designer: bool,
     /// `None`: lo que elija tokio (un hilo por núcleo).
@@ -117,6 +126,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut admin_listen = None;
     let mut admin_hosts = Vec::new();
     let mut admin_users = None;
+    let mut panel_users = None;
     let mut editor = None;
     let mut designer = false;
     let mut threads = None;
@@ -142,6 +152,9 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             }
             "--admin-usuarios" => {
                 admin_users = Some(args.next().context("falta el fichero tras --admin-usuarios")?);
+            }
+            "--panel-usuarios" => {
+                panel_users = Some(args.next().context("falta el fichero tras --panel-usuarios")?);
             }
             "--editor" => {
                 editor = Some(args.next().context("falta la carpeta tras --editor")?);
@@ -179,6 +192,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
         admin_listen,
         admin_hosts,
         admin_users,
+        panel_users,
         editor,
         designer,
         threads,
@@ -233,11 +247,9 @@ async fn run(args: Args) -> Result<()> {
 
     let flow = Flow::from_file(path)?;
     let mut registry = Registry::with_builtins();
-    function::register(&mut registry, args.function);
+    function::register(&mut registry, args.function.clone());
     tcp::register(&mut registry, args.tcp.clone());
-    if let Some(listen) = args.http_listen {
-        register_http_on(&mut registry, listen)?;
-    }
+    register_http(&mut registry, &args)?;
     let runtime = Runtime::start_with_context(&flow, &registry, stores)
         .with_context(|| format!("no se pudo desplegar {path}"))?;
     info!("{} nodos en marcha desde {path}; Ctrl-C para salir", runtime.node_count());
@@ -270,17 +282,18 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
         );
     }
     // Los `http in` usan el mismo servidor salvo que se pida otro puerto.
+    let settings = http_settings(args)?;
     let mut registry = Registry::with_builtins();
     function::register(&mut registry, args.function.clone());
     tcp::register(&mut registry, args.tcp.clone());
     let mount = match args.http_listen {
         Some(http_listen) if http_listen != listen => {
-            http::register(&mut registry, HttpSettings { listen: http_listen, ..HttpSettings::default() });
+            http::register(&mut registry, HttpSettings { listen: http_listen, ..settings });
             None
         }
         _ => {
             let mount = HttpMount::new(addr);
-            http::register(&mut registry, HttpSettings { mount: Some(mount.clone()), ..HttpSettings::default() });
+            http::register(&mut registry, HttpSettings { mount: Some(mount.clone()), ..settings });
             Some(mount)
         }
     };
@@ -323,16 +336,45 @@ async fn run_admin(args: &Args, listen: SocketAddr, _stores: ContextStores) -> R
     bail!("{option} ({listen}): la API de administración necesita ferrored compilado con la feature «http»")
 }
 
-/// Pone el servidor de los `http in` en `listen`.
+/// Los ajustes del servidor de los `http in` y de los paneles.
 #[cfg(feature = "http")]
-fn register_http_on(registry: &mut Registry, listen: SocketAddr) -> Result<()> {
-    http::register(registry, HttpSettings { listen, ..HttpSettings::default() });
+fn http_settings(args: &Args) -> Result<HttpSettings> {
+    let mut settings = HttpSettings::default();
+    if let Some(listen) = args.http_listen {
+        settings.listen = listen;
+    }
+    #[cfg(feature = "panel")]
+    {
+        settings.panel.allowed_hosts = args.admin_hosts.clone();
+        settings.panel.users = args
+            .panel_users
+            .as_ref()
+            .map(|file| anyhow::Ok(std::sync::Arc::new(AdminAuth::from_file(file.as_ref())?.for_realm("panel"))))
+            .transpose()?;
+    }
+    #[cfg(not(feature = "panel"))]
+    if args.panel_users.is_some() {
+        bail!("--panel-usuarios necesita ferrored compilado con la feature «panel»");
+    }
+    Ok(settings)
+}
+
+/// Pone el servidor de los `http in` donde digan los argumentos.
+#[cfg(feature = "http")]
+fn register_http(registry: &mut Registry, args: &Args) -> Result<()> {
+    http::register(registry, http_settings(args)?);
     Ok(())
 }
 
 #[cfg(not(feature = "http"))]
-fn register_http_on(_registry: &mut Registry, listen: SocketAddr) -> Result<()> {
-    bail!("--http {listen}: los nodos HTTP necesitan ferrored compilado con la feature «http»")
+fn register_http(_registry: &mut Registry, args: &Args) -> Result<()> {
+    if let Some(listen) = args.http_listen {
+        bail!("--http {listen}: los nodos HTTP necesitan ferrored compilado con la feature «http»");
+    }
+    if args.panel_users.is_some() {
+        bail!("--panel-usuarios necesita ferrored compilado con la feature «panel»");
+    }
+    Ok(())
 }
 
 /// Ctrl-C o, en Unix, también SIGTERM (lo que envían systemd o `kill`).
@@ -390,6 +432,13 @@ mod tests {
             let err = parse(bad).err().unwrap();
             assert!(format!("{err:#}").contains("--admin-usuarios"), "{err:#}");
         }
+    }
+
+    #[test]
+    fn panel_usuarios_lleva_un_fichero() {
+        let args = parse(&["--panel-usuarios", "u.json", "f.json"]).unwrap();
+        assert_eq!(args.panel_users.as_deref(), Some("u.json"));
+        assert!(parse(&["f.json", "--panel-usuarios"]).is_err());
     }
 
     #[test]

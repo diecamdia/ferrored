@@ -24,6 +24,9 @@ mod mssql;
 #[cfg(feature = "opcua")]
 mod opcua;
 mod mqtt;
+// Los paneles se registran desde `http::register`: usan su servidor.
+#[cfg(feature = "panel")]
+pub mod panel;
 mod range;
 mod rbe;
 mod relay;

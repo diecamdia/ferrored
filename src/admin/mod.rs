@@ -24,7 +24,7 @@ mod designer;
 mod editor;
 mod encode;
 mod flows;
-mod guard;
+pub(crate) mod guard;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -37,7 +37,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{
-    ACCEPT, ACCEPT_LANGUAGE, CONNECTION, CONTENT_TYPE, HOST, HeaderValue, ORIGIN, UPGRADE,
+    ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, HOST, HeaderValue, ORIGIN,
 };
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -55,9 +55,13 @@ use crate::msg::Msg;
 use crate::nodes::http::{HttpMount, HttpResponse};
 use crate::runtime::{Events, NodeFailure, Registry, Runtime};
 use crate::variant::Variant;
+use crate::ws;
 pub use auth::AdminAuth;
-use auth::{Access, Session};
+use auth::Access;
+pub(crate) use auth::Session;
 use comms::Hub;
+#[cfg(any(feature = "disenador", feature = "panel"))]
+pub(crate) use editor::content_type;
 use editor::Install;
 
 /// Tamaño máximo de una petición a la API (unos flujos enormes).
@@ -667,48 +671,23 @@ impl Inner {
     }
 
     /// El WebSocket `/comms`.
-    fn comms(&self, mut req: Request<Incoming>) -> HttpResponse {
-        let headers = req.headers();
-        let is_upgrade = headers
-            .get(UPGRADE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
-        let Some(key) = headers
-            .get("sec-websocket-key")
-            .and_then(|v| v.to_str().ok())
-        else {
+    fn comms(&self, req: Request<Incoming>) -> HttpResponse {
+        let Some((response, upgrade)) = ws::upgrade(req) else {
             return error_response(
                 StatusCode::BAD_REQUEST,
                 "bad_request",
                 "se esperaba un WebSocket",
             );
         };
-        if !is_upgrade {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "se esperaba un WebSocket",
-            );
-        }
-        let accept = comms::accept_key(key);
         let hub = self.hub.clone();
         let cancel = self.cancel.clone();
         let auth = self.auth.clone();
-        let upgrade = hyper::upgrade::on(&mut req);
         tokio::spawn(async move {
             match upgrade.await {
                 Ok(upgraded) => comms::serve(upgraded, hub, cancel, auth).await,
                 Err(e) => warn!("comms: no se pudo abrir el WebSocket: {e}"),
             }
         });
-        let mut response = Response::new(Full::new(Bytes::new()));
-        *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-        let headers = response.headers_mut();
-        headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
-        headers.insert(CONNECTION, HeaderValue::from_static("Upgrade"));
-        if let Ok(accept) = HeaderValue::from_str(&accept) {
-            headers.insert("sec-websocket-accept", accept);
-        }
         response
     }
 
