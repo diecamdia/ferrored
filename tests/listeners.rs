@@ -182,6 +182,68 @@ async fn complete_fires_after_a_message_is_handled() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn complete_says_which_node_finished() {
+    let (rt, mut rx) = deploy(json!([
+        {"id": "t", "type": "tab"},
+        fragile("a", json!({})),
+        {"id": "sin nombre", "type": "function", "z": "t", "func": "return null;", "wires": [[]]},
+        listener("complete", "f1", "todos", json!({"scope": ["a", "sin nombre"]})),
+        listener("complete", "f2", "solo a", json!({"scope": ["a"]})),
+        sink("ok"), sink("todos"), sink("solo a")
+    ]));
+    let from_a = variant!({"source": {"id": "a", "type": "change", "name": "frágil a"}});
+
+    // Con y sin un `msg.complete` anterior: por el cable sigue el que hubiera.
+    for previous in [None, Some(variant!(true)), Some(variant!({"source": {"id": "otro"}, "x": 1}))] {
+        let mut sent = Msg::with_payload(json!({"n": 1}));
+        if let Some(previous) = &previous {
+            sent.set("complete", previous.clone()).unwrap();
+        }
+        rt.send("a", sent.clone()).await.unwrap();
+        let mut got = [next(&mut rx).await, next(&mut rx).await, next(&mut rx).await];
+        got.sort_by_key(|(at, _)| at.clone());
+        assert_eq!(got.each_ref().map(|(at, _)| at.as_str()), ["ok", "solo a", "todos"]);
+        assert_eq!(got[0].1.get("complete"), previous.as_ref());
+        for (_, msg) in &got[1..] {
+            assert_eq!(msg.get("complete"), Some(&from_a));
+            assert_eq!(msg.get("payload"), Some(&variant!({"n": 1})));
+            assert_eq!(msg.get("_msgid"), sent.get("_msgid"));
+        }
+    }
+
+    rt.send("sin nombre", Msg::with_payload(1)).await.unwrap();
+    let (at, msg) = next(&mut rx).await;
+    assert_eq!(at, "todos");
+    let source = variant!({"id": "sin nombre", "type": "function", "name": ""});
+    assert_eq!(msg.get("complete.source"), Some(&source));
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn complete_after_a_link_call_names_the_call() {
+    let (rt, mut rx) = deploy(json!([
+        {"id": "t", "type": "tab"},
+        {"id": "llama", "type": "link call", "z": "t", "name": "mi llamada", "links": ["entra"],
+         "linkType": "static", "timeout": "30", "wires": [["ok"]]},
+        {"id": "entra", "type": "link in", "z": "t", "links": [], "wires": [["fn"]]},
+        {"id": "fn", "type": "function", "z": "t", "func": "msg.complete = 'del flujo'; return msg;", "wires": [["sale"]]},
+        {"id": "sale", "type": "link out", "z": "t", "mode": "return", "links": [], "wires": []},
+        listener("complete", "f", "terminados", json!({"scope": ["llama"]})),
+        sink("ok"), sink("terminados")
+    ]));
+    rt.send("llama", Msg::with_payload(1)).await.unwrap();
+    let mut got = [next(&mut rx).await, next(&mut rx).await];
+    got.sort_by_key(|(at, _)| at.clone());
+    assert_eq!(got.each_ref().map(|(at, _)| at.as_str()), ["ok", "terminados"]);
+    assert_eq!(got[0].1.get("complete"), Some(&variant!("del flujo")));
+    assert_eq!(
+        got[1].1.get("complete"),
+        Some(&variant!({"source": {"id": "llama", "type": "link call", "name": "mi llamada"}}))
+    );
+    assert_quiet(&mut rx).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn invalid_scope_fails_the_deploy() {
     let error = try_deploy(json!([listener("catch", "c", "x", json!({"name": "mi catch", "scope": 5}))]))
         .map(|_| ())
