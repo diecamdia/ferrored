@@ -610,3 +610,41 @@ async fn tcp_request_stay_splits_by_bytes() {
     socket.write_all(second).await.unwrap();
     node.assert_reply("una", "ñ").await;
 }
+
+/// Si el otro extremo cierra la conexión permanente, el nodo cierra su lado y
+/// la petición siguiente abre otra. Vale también si solo cierra su mitad
+/// (`shutdown`), que además deja ver cuándo se ha enterado el nodo.
+#[tokio::test]
+async fn tcp_request_stay_reconnects_after_the_peer_closes() {
+    let mut node = LimitedRequest::new("sit", "0", "string", "\\n").await;
+    for request in ["una", "dos", "tres"] {
+        let mut socket = node.request(request).await;
+        // Lo recibido antes del cierre se entrega; el registro a medias, no.
+        socket.write_all(b"a\nb\nmedio").await.unwrap();
+        socket.shutdown().await.unwrap();
+        assert_closed(&mut socket).await;
+        node.assert_reply(request, "a").await;
+        node.assert_reply(request, "b").await;
+    }
+    // Tampoco estorba a `msg.reset`, que sin payload no envía nada.
+    let mut msg = Msg::new();
+    msg.set("reset", true).unwrap();
+    node.rt.send("req", msg).await.unwrap();
+    node.request("cuatro").await;
+    quiet(&mut node.rx).await;
+}
+
+/// Lo que quedaba por escribir cuando el otro extremo cierra su mitad se
+/// entrega entero antes de cerrar.
+#[tokio::test]
+async fn tcp_request_stay_finishes_writing_after_a_half_close() {
+    const BIG: usize = 16 * 1024 * 1024;
+    let node = LimitedRequest::new("sit", "0", "string", "").await;
+    node.send(&"g".repeat(BIG)).await;
+    let mut socket = node.accept().await;
+    socket.shutdown().await.unwrap();
+    let mut received = Vec::new();
+    timeout(WAIT, socket.read_to_end(&mut received)).await.expect("la conexión sigue abierta").unwrap();
+    assert_eq!(received.len(), BIG);
+    node.request("dos").await;
+}
