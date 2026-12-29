@@ -1308,8 +1308,8 @@
         "type": "function",
         "z": "f1a0c0de00000028",
         "name": "botón o fila",
-        "func": "const lote = msg.payload;\nif (msg.action === 'button_click') {\n    // Con la misma referencia, sustituye a la fila que había.\n    return [{ payload: { ...lote, hecho: Math.min(100, lote.hecho + 25) } }, null];\n}\nreturn [null, { payload: lote.hecho }];",
-        "outputs": 2,
+        "func": "const lote = msg.payload;\nif (msg.action === 'button_click') {\n    // Con la misma referencia, sustituye a la fila que había.\n    const hecho = Math.min(100, lote.hecho + 25);\n    const aviso = hecho === 100 ? { payload: `El lote ${lote.referencia} está terminado.` } : null;\n    return [{ payload: { ...lote, hecho } }, null, aviso];\n}\nreturn [null, { payload: lote.hecho }];",
+        "outputs": 3,
         "timeout": 0,
         "noerr": 0,
         "initialize": "",
@@ -1323,6 +1323,9 @@
             ],
             [
                 "9a0e100000000034"
+            ],
+            [
+                "9a0e100000000035"
             ]
         ]
     },
@@ -1341,5 +1344,32 @@
         "x": 980,
         "y": 820,
         "wires": []
+    },
+    {
+        "id": "9a0e100000000035",
+        "type": "ui-notification",
+        "z": "f1a0c0de00000028",
+        "ui": "9a0e1000000000b1",
+        "position": "top right",
+        "colorDefault": true,
+        "color": "",
+        "displayTime": "8",
+        "showCountdown": true,
+        "outputs": 1,
+        "allowDismiss": true,
+        "dismissText": "Cerrar",
+        "allowConfirm": false,
+        "confirmText": "Confirmar",
+        "showInput": false,
+        "inputType": "text",
+        "inputLabel": "",
+        "raw": false,
+        "className": "",
+        "name": "Lote terminado",
+        "x": 990,
+        "y": 860,
+        "wires": [
+            []
+        ]
     }
 ]

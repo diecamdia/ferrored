@@ -1,0 +1,111 @@
+{
+  "type": "ui-notification",
+  "category": "paneles",
+  "caption": "name",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Un aviso por encima de la página, con el texto de msg.payload. Al cerrarlo sale cómo se ha cerrado.",
+  "defaults": {
+    "name": "",
+    "ui": "",
+    "position": "top right",
+    "colorDefault": true,
+    "color": "",
+    "displayTime": "3",
+    "showCountdown": true,
+    "outputs": 1,
+    "allowDismiss": true,
+    "dismissText": "Cerrar",
+    "allowConfirm": false,
+    "confirmText": "Confirmar",
+    "showInput": false,
+    "inputType": "text",
+    "inputLabel": "",
+    "raw": false,
+    "className": ""
+  },
+  "fields": [
+    {
+      "name": "ui",
+      "label": "Panel",
+      "kind": "node",
+      "type": "ui-base",
+      "help": "Sale en todas sus páginas."
+    },
+    {
+      "name": "position",
+      "label": "Sitio",
+      "kind": "select",
+      "options": [
+        ["top right", "Arriba a la derecha"],
+        ["top center", "Arriba al centro"],
+        ["top left", "Arriba a la izquierda"],
+        ["bottom right", "Abajo a la derecha"],
+        ["bottom center", "Abajo al centro"],
+        ["bottom left", "Abajo a la izquierda"],
+        ["center center", "En el centro"]
+      ]
+    },
+    {
+      "name": "displayTime",
+      "label": "Segundos hasta cerrarse",
+      "kind": "number",
+      "min": 0,
+      "text": true,
+      "help": "0: hasta que alguien lo cierre."
+    },
+    { "name": "showCountdown", "label": "Enseñar el tiempo que le queda", "kind": "bool" },
+    { "name": "allowDismiss", "label": "Botón para cerrarlo", "kind": "bool" },
+    {
+      "name": "dismissText",
+      "label": "Texto del botón de cerrar",
+      "kind": "text",
+      "when": { "allowDismiss": [true] }
+    },
+    { "name": "allowConfirm", "label": "Botón para confirmarlo", "kind": "bool" },
+    {
+      "name": "confirmText",
+      "label": "Texto del botón de confirmar",
+      "kind": "text",
+      "when": { "allowConfirm": [true] }
+    },
+    {
+      "name": "showInput",
+      "label": "Pedir un dato",
+      "kind": "bool",
+      "help": "Al confirmar, sale en msg.payload."
+    },
+    {
+      "name": "inputType",
+      "label": "Se escribe",
+      "kind": "select",
+      "options": [
+        ["text", "Texto"],
+        ["email", "Correo"],
+        ["password", "Contraseña"],
+        ["number", "Número"],
+        ["color", "Color"],
+        ["datetime-local", "Fecha y hora"],
+        ["date", "Fecha"],
+        ["time", "Hora"],
+        ["week", "Semana"],
+        ["month", "Mes"]
+      ],
+      "when": { "showInput": [true] }
+    },
+    {
+      "name": "inputLabel",
+      "label": "Texto del campo",
+      "kind": "text",
+      "when": { "showInput": [true] }
+    },
+    { "name": "colorDefault", "label": "Borde del color del tema", "kind": "bool", "more": true },
+    {
+      "name": "color",
+      "label": "Color del borde",
+      "kind": "color",
+      "when": { "colorDefault": [false] },
+      "more": true
+    }
+  ]
+}

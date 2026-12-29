@@ -10,7 +10,8 @@
 //! (`choices`): `ui-dropdown`, `ui-radio-group` y `ui-button-group`; en los
 //! que se escribe (`inputs`), `ui-text-input` y `ui-number-input`, y `ui-form`.
 //! `ui-table` enseña filas (`rows`) y también manda; `ui-progress` es una barra,
-//! y `ui-spacer`, un hueco.
+//! y `ui-spacer`, un hueco. `ui-notification` no está en ningún grupo: es un
+//! suceso que sale por encima de la página.
 //! Los que no están soportados dejan un recuadro que lo dice, sin impedir el
 //! despliegue.
 //!
@@ -28,6 +29,7 @@ mod gauge;
 mod history;
 mod inputs;
 mod layout;
+mod notification;
 mod progress;
 mod rows;
 mod server;
@@ -79,7 +81,7 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         registry.register(kind, config::build);
     }
     type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
-    let widgets: [(&str, Build); 15] = [
+    let widgets: [(&str, Build); 16] = [
         ("ui-text", text::build),
         ("ui-button", button::build),
         ("ui-switch", switch::build),
@@ -95,6 +97,7 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         ("ui-table", table::build),
         ("ui-progress", progress::build),
         ("ui-spacer", spacer),
+        ("ui-notification", notification::build),
     ];
     for (kind, build) in widgets {
         let store = http.panel.store.clone();
@@ -133,14 +136,17 @@ impl Node for Base {
 /// no saldría en ningún sitio.
 fn check_place(cfg: &NodeConfig) -> Result<()> {
     let mut node = cfg;
-    for (field, kind) in [
+    let path = [
         ("group", "ui-group"),
         ("page", "ui-page"),
         ("ui", "ui-base"),
-    ] {
+    ];
+    // Un aviso es del panel entero.
+    let skip = if cfg.kind == "ui-notification" { 2 } else { 0 };
+    for (field, kind) in &path[skip..] {
         let id = node
             .props
-            .get(field)
+            .get(*field)
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         if id.is_empty() {
@@ -148,7 +154,7 @@ fn check_place(cfg: &NodeConfig) -> Result<()> {
         }
         node = cfg
             .config_node(id)
-            .filter(|n| n.kind == kind)
+            .filter(|n| n.kind == *kind)
             .with_context(|| format!("no existe el {kind} «{id}» de «{}»", node.label()))?;
     }
     Ok(())

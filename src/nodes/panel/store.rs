@@ -5,13 +5,33 @@
 //! o una pantalla lenta no acumulan nada: siempre llega lo último.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use super::history::History;
 use super::rows::Rows;
+
+/// Los sucesos que esperan a un navegador, como mucho.
+const MAX_EVENTS: usize = 64;
+/// Lo que se recuerda un suceso para una página que vuelve a conectar, por
+/// ejemplo tras un despliegue.
+const RECENT: Duration = Duration::from_secs(15);
+
+/// Algo que pasa una vez, como un aviso: no es parte del estado de un widget, y
+/// a quien abre la página después no le llega.
+#[derive(Debug)]
+pub struct Event {
+    pub widget: String,
+    /// La única pantalla a la que va, por su `socketId`; `None`, a todas.
+    pub screen: Option<String>,
+    /// Lo distingue de los demás, también tras reiniciar ferrored.
+    pub mark: u32,
+    pub body: Value,
+    at: Instant,
+}
 
 /// El estado de los widgets de todos los paneles, por id de nodo.
 #[derive(Debug)]
@@ -19,6 +39,9 @@ pub struct Store {
     entries: Mutex<HashMap<String, Entry>>,
     /// El número del último cambio, para despertar a los navegadores.
     version: watch::Sender<u64>,
+    events: broadcast::Sender<Arc<Event>>,
+    /// El último suceso para todos de cada widget.
+    recent: Mutex<HashMap<String, Arc<Event>>>,
 }
 
 #[derive(Debug, Default)]
@@ -37,6 +60,8 @@ impl Default for Store {
         Store {
             entries: Mutex::default(),
             version: watch::channel(0).0,
+            events: broadcast::channel(MAX_EVENTS).0,
+            recent: Mutex::default(),
         }
     }
 }
@@ -113,9 +138,42 @@ impl Store {
         }
     }
 
+    /// Manda un suceso a los navegadores conectados; devuelve su número.
+    pub(super) fn emit(&self, id: &str, screen: Option<String>, body: Value) -> u32 {
+        let event = Arc::new(Event {
+            widget: id.to_string(),
+            screen,
+            mark: fastrand::u32(..),
+            body,
+            at: Instant::now(),
+        });
+        // Con el candado, para que el último recordado sea el último mandado.
+        let mut recent = self.lock_recent();
+        if event.screen.is_none() {
+            recent.insert(id.to_string(), event.clone());
+        }
+        // Falla si no hay nadie conectado.
+        let _ = self.events.send(event.clone());
+        event.mark
+    }
+
+    fn lock_recent(&self) -> MutexGuard<'_, HashMap<String, Arc<Event>>> {
+        self.recent.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Los sucesos desde ahora, y los que acaban de pasar.
+    pub(super) fn events(&self) -> (broadcast::Receiver<Arc<Event>>, Vec<Arc<Event>>) {
+        let recent = self.lock_recent();
+        let mut found: Vec<Arc<Event>> = recent.values().cloned().collect();
+        found.retain(|event| event.at.elapsed() < RECENT);
+        found.sort_by_key(|event| event.at);
+        (self.events.subscribe(), found)
+    }
+
     /// Olvida los widgets que ya no están en los flujos.
     pub(super) fn retain(&self, known: impl Fn(&str) -> bool) {
         self.lock().retain(|id, _| known(id));
+        self.lock_recent().retain(|id, _| known(id));
     }
 
     pub(super) fn watch(&self) -> watch::Receiver<u64> {
