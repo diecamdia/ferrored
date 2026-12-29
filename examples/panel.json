@@ -124,6 +124,56 @@
         "groupType": "default"
     },
     {
+        "id": "9a0e1000000000d2",
+        "type": "ui-page",
+        "name": "Lotes",
+        "ui": "9a0e1000000000b1",
+        "path": "/lotes",
+        "icon": "",
+        "layout": "grid",
+        "theme": "9a0e1000000000c1",
+        "breakpoints": [
+            {
+                "name": "Default",
+                "px": "0",
+                "cols": "3"
+            },
+            {
+                "name": "Tablet",
+                "px": "576",
+                "cols": "6"
+            },
+            {
+                "name": "Small Desktop",
+                "px": "768",
+                "cols": "9"
+            },
+            {
+                "name": "Desktop",
+                "px": "1024",
+                "cols": "12"
+            }
+        ],
+        "order": 2,
+        "className": "",
+        "visible": "true",
+        "disabled": "false"
+    },
+    {
+        "id": "9a0e1000000000e4",
+        "type": "ui-group",
+        "name": "Preparación",
+        "page": "9a0e1000000000d2",
+        "width": "6",
+        "height": "1",
+        "order": 1,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default"
+    },
+    {
         "id": "9a0e100000000001",
         "type": "inject",
         "z": "f1a0c0de00000028",
@@ -586,5 +636,229 @@
         "wires": [
             []
         ]
+    },
+    {
+        "id": "9a0e100000000020",
+        "type": "inject",
+        "z": "f1a0c0de00000028",
+        "name": "al arrancar",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 440,
+        "wires": [
+            [
+                "9a0e100000000021"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000021",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "valores iniciales",
+        "func": "return [{payload: 'tomate'}, {payload: 'auto'}, {payload: 1}];",
+        "outputs": 3,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 330,
+        "y": 440,
+        "wires": [
+            [
+                "9a0e100000000022"
+            ],
+            [
+                "9a0e100000000023"
+            ],
+            [
+                "9a0e100000000024"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000022",
+        "type": "ui-dropdown",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e4",
+        "name": "",
+        "label": "Producto",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "tooltip": "",
+        "passthru": true,
+        "multiple": false,
+        "chips": false,
+        "clearable": false,
+        "options": [
+            {
+                "label": "Tomate triturado",
+                "value": "tomate",
+                "type": "str"
+            },
+            {
+                "label": "Pimiento asado",
+                "value": "pimiento",
+                "type": "str"
+            },
+            {
+                "label": "Caldo de verduras",
+                "value": "caldo",
+                "type": "str"
+            }
+        ],
+        "payload": "",
+        "topic": "producto",
+        "topicType": "str",
+        "typeIsComboBox": true,
+        "msgTrigger": "onChange",
+        "className": "",
+        "x": 550,
+        "y": 400,
+        "wires": [
+            [
+                "9a0e100000000025"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000023",
+        "type": "ui-radio-group",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e4",
+        "name": "",
+        "label": "Modo",
+        "order": 2,
+        "width": 0,
+        "height": 0,
+        "columns": 2,
+        "passthru": true,
+        "options": [
+            {
+                "label": "Automático",
+                "value": "auto",
+                "type": "str"
+            },
+            {
+                "label": "Manual",
+                "value": "manual",
+                "type": "str"
+            }
+        ],
+        "payload": "",
+        "topic": "modo",
+        "topicType": "str",
+        "className": "",
+        "x": 550,
+        "y": 440,
+        "wires": [
+            [
+                "9a0e100000000025"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000024",
+        "type": "ui-button-group",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e4",
+        "name": "",
+        "label": "Línea",
+        "order": 3,
+        "width": 0,
+        "height": 0,
+        "rounded": false,
+        "useThemeColors": true,
+        "passthru": true,
+        "options": [
+            {
+                "label": "1",
+                "icon": "",
+                "value": "1",
+                "valueType": "num",
+                "color": "#009933"
+            },
+            {
+                "label": "2",
+                "icon": "",
+                "value": "2",
+                "valueType": "num",
+                "color": "#009933"
+            },
+            {
+                "label": "3",
+                "icon": "",
+                "value": "3",
+                "valueType": "num",
+                "color": "#009933"
+            }
+        ],
+        "topic": "linea",
+        "topicType": "str",
+        "className": "",
+        "x": 550,
+        "y": 480,
+        "wires": [
+            [
+                "9a0e100000000025"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000025",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "resumen",
+        "func": "const lote = {...flow.get('lote'), [msg.topic]: msg.payload};\nflow.set('lote', lote);\nif (Object.keys(lote).length < 3) return null;\nmsg.payload = `${lote.producto} en la línea ${lote.linea}, ${lote.modo === 'auto' ? 'automático' : 'manual'}`;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 750,
+        "y": 440,
+        "wires": [
+            [
+                "9a0e100000000026"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000026",
+        "type": "ui-text",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e4",
+        "name": "",
+        "label": "Se va a hacer",
+        "order": 4,
+        "width": 0,
+        "height": 0,
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "style": false,
+        "font": "",
+        "fontSize": 16,
+        "color": "#717171",
+        "wrapText": true,
+        "value": "payload",
+        "valueType": "msg",
+        "className": "",
+        "x": 940,
+        "y": 440,
+        "wires": []
     }
 ]

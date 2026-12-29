@@ -128,7 +128,13 @@ test('el ejemplo se ve entero', async () => {
   const server = await start(JSON.parse(readFileSync(join(ROOT, 'examples/panel.json'), 'utf8')));
   const { page, problems, shot } = await server.open();
   await page.locator('.grupo').first().waitFor();
-  await page.waitForFunction(() => !document.querySelector('.sin-dato:not([hidden]), .aviso-widget'));
+  const complete = () => page.waitForFunction(() => !document.querySelector('.sin-dato:not([hidden]), .aviso-widget'));
+  await complete();
   await shot('ejemplo');
+  await page.getByRole('button', { name: 'Páginas' }).click();
+  await page.getByRole('link', { name: 'Lotes' }).click();
+  await page.getByText('tomate en la línea 1, automático').waitFor();
+  await complete();
+  await shot('ejemplo-lotes');
   assert.deepEqual(problems, []);
 });

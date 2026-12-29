@@ -60,6 +60,7 @@ const ASSETS: &[Asset] = assets![
     "index.html" => "panel/index.html",
     "estilo.css" => "panel/estilo.css",
     "js/chart.js" => "panel/js/chart.js",
+    "js/choices.js" => "panel/js/choices.js",
     "js/connection.js" => "panel/js/connection.js",
     "js/controls.js" => "panel/js/controls.js",
     "js/dom.js" => "disenador/js/dom.js",

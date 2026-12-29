@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { USERS, base, httpInput, start, until } from './comun.mjs';
+import { USERS, base, httpInput, recorder, start, until } from './comun.mjs';
 
 const place = { z: 'tab', group: 'group', topic: 'topic', topicType: 'msg', wires: [['count']] };
 const BUTTON = { ...place, id: 'button', type: 'ui-button', order: 1, label: 'Marcha', payload: 'marcha', payloadType: 'str', icon: 'play' };
@@ -14,11 +14,8 @@ const SLIDER = { ...place, id: 'slider', type: 'ui-slider', order: 3, label: 'Co
 /** Un panel con mandos; `GET /ordenes` devuelve todo lo que han mandado. */
 const flows = (...nodes) => base([
   ...nodes,
-  { id: 'count', type: 'function', z: 'tab', func: "flow.set('all', [...(flow.get('all') ?? []), msg.payload]); return msg;", outputs: 1, wires: [['last']] },
+  ...recorder().map((node) => (node.id === 'count' ? { ...node, wires: [['last']] } : node)),
   { id: 'last', type: 'ui-text', z: 'tab', group: 'group', order: 9, label: 'Última', value: 'payload', valueType: 'msg' },
-  { id: 'ask', type: 'http in', z: 'tab', url: '/ordenes', method: 'get', wires: [['ask-f']] },
-  { id: 'ask-f', type: 'function', z: 'tab', func: "msg.payload = flow.get('all') ?? []; return msg;", outputs: 1, wires: [['ask-r']] },
-  { id: 'ask-r', type: 'http response', z: 'tab', wires: [] },
   ...httpInput('/estado', ['switch', 'slider'].filter((id) => nodes.some((node) => node.id === id))),
 ]);
 

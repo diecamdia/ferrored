@@ -294,7 +294,15 @@ export class Form {
   }
 
   /** Un valor y su tipo (`msg.payload`, un número, una clave de `flow`…). */
-  #typed(key, field, values, save) {
+  #typed(key, field, values, store) {
+    // Con `native`, un número o un booleano se guarda como tal, no como texto.
+    const save = (patch, rebuild) => {
+      const [text, type] = [patch[field.name], patch[field.typeName]];
+      let value = text;
+      if (field.native && type === 'bool') value = text === 'true';
+      if (field.native && type === 'num' && text !== '' && !Number.isNaN(Number(text))) value = Number(text);
+      store({ ...patch, [field.name]: value }, rebuild);
+    };
     const options = field.types.map(typeOf);
     const kind = values[field.typeName] ?? options[0].type;
     const option = options.find(({ type }) => type === kind);

@@ -980,3 +980,181 @@ async fn gauge_shows_numbers_and_forwards_them() {
     let mut other = Browser::connect(server.addr).await;
     assert_eq!(other.next("layout").await["values"]["chart"]["value"], 7.0);
 }
+
+/// Un widget de los que mandan, con salida al `sink`.
+fn input(kind: &str, fields: Value) -> Value {
+    let mut node = json!({"id": "w", "type": kind, "z": "tab", "group": "group", "label": "Receta",
+        "passthru": false, "topic": "topic", "topicType": "msg", "wires": [["sink"]]});
+    let fields = fields.as_object().unwrap().clone();
+    node.as_object_mut().unwrap().extend(fields);
+    panel(json!([node, {"id": "sink", "type": "sink", "z": "tab", "wires": []}]))
+}
+
+impl Server {
+    /// Lo que enseña el widget de [`input`], como lo ve una pantalla nueva.
+    async fn shown(&self) -> Value {
+        let mut browser = Browser::connect(self.addr).await;
+        browser.next("layout").await["values"]["w"].clone()
+    }
+
+    /// Cómo describe ferrored el widget de [`input`] a la página.
+    async fn described(&self) -> Value {
+        let mut browser = Browser::connect(self.addr).await;
+        let first = browser.next("layout").await;
+        let widgets = &first["layout"]["pages"][0]["groups"][0]["widgets"];
+        let mut widgets = widgets.as_array().unwrap().iter();
+        widgets.find(|w| w["id"] == "w").unwrap()["props"].clone()
+    }
+
+    /// Manda unos valores a la entrada del widget y espera a que los atienda.
+    async fn feed(&mut self, payloads: Value) {
+        for payload in payloads.as_array().unwrap() {
+            self.send("w", payload.clone().into()).await;
+            self.arrival().await;
+        }
+    }
+}
+
+/// Las opciones como las guarda el editor: los números y los booleanos, como
+/// tales, y su tipo en `type`.
+fn options() -> Value {
+    json!([{"label": "Tomate", "value": "tomate", "type": "str"}, {"label": "", "value": 2, "type": "num"},
+        {"label": "Sí", "value": true, "type": "bool"}])
+}
+
+#[tokio::test]
+async fn dropdown_only_sends_its_options() {
+    let flow = input(
+        "ui-dropdown",
+        json!({"options": options(), "topic": "receta", "topicType": "str"}),
+    );
+    let mut server = start(flow, PanelSettings::default()).await;
+    let props = server.described().await;
+    assert_eq!(props["options"][1], json!({"label": "2", "value": 2}));
+    assert_eq!(props["search"], true);
+    assert_eq!(props["onClose"], false);
+    let mut browser = Browser::connect(server.addr).await;
+    for value in [json!("tomate"), json!(2), json!(true)] {
+        let args = json!({"value": value});
+        browser.order("w", args).await.unwrap();
+        let msg = server.arrival().await;
+        assert_eq!(msg.get("payload").unwrap().to_json(), value);
+        assert_eq!(msg.get("topic"), Some(&variant!("receta")));
+        assert_eq!(server.shown().await["value"], value);
+    }
+    // Ni otro valor, ni otro tipo, ni varias, ni ninguna si no se puede quitar.
+    for args in [
+        json!({"value": "ajo"}),
+        json!({"value": "2"}),
+        json!({"value": ["tomate"]}),
+        json!({"value": null}),
+        json!({}),
+    ] {
+        assert!(browser.order("w", args.clone()).await.is_err(), "{args}");
+    }
+    server.assert_no_arrivals();
+    assert_eq!(server.shown().await["value"], true);
+}
+
+#[tokio::test]
+async fn dropdown_with_several_values() {
+    let flow = input(
+        "ui-dropdown",
+        json!({"options": options(), "multiple": "true", "clearable": true, "passthru": true}),
+    );
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    for value in [json!([true, "tomate"]), json!([])] {
+        browser.order("w", json!({"value": value})).await.unwrap();
+        let msg = server.arrival().await;
+        assert_eq!(msg.get("payload").unwrap().to_json(), value);
+    }
+    for value in [
+        json!("tomate"),
+        json!(["ajo"]),
+        json!([2, 2, 2, 2]),
+        json!(null),
+    ] {
+        let refused = browser.order("w", json!({"value": value})).await;
+        assert!(refused.is_err(), "{value}");
+    }
+    // Lo que llega se marca en el orden de las opciones; un valor suelto vale.
+    server.feed(json!([[2, "tomate", "ajo"]])).await;
+    assert_eq!(server.shown().await["value"], json!(["tomate", 2]));
+    server.feed(json!([true, "ajo"])).await;
+    assert_eq!(server.shown().await["value"], json!([true]));
+    server.feed(json!([[]])).await;
+    assert_eq!(server.shown().await["value"], json!([]));
+}
+
+#[tokio::test]
+async fn radio_group_follows_its_input() {
+    let flow = input(
+        "ui-radio-group",
+        json!({"options": options(), "columns": "2", "passthru": true}),
+    );
+    let mut server = start(flow, PanelSettings::default()).await;
+    assert_eq!(server.described().await["columns"], 2);
+    assert_eq!(server.shown().await, Value::Null, "sin datos todavía");
+    server.feed(json!([2, "ajo"])).await;
+    assert_eq!(server.shown().await["value"], 2);
+    server.feed(json!([""])).await;
+    assert_eq!(server.shown().await["value"], Value::Null);
+    let mut browser = Browser::connect(server.addr).await;
+    browser.order("w", json!({"value": 2})).await.unwrap();
+    assert_eq!(server.arrival().await.get("payload"), Some(&variant!(2)));
+    for value in [json!(""), json!(null), json!([2])] {
+        let refused = browser.order("w", json!({"value": value})).await;
+        assert!(refused.is_err(), "{value}");
+    }
+}
+
+#[tokio::test]
+async fn button_group_values_have_types() {
+    let flow = input(
+        "ui-button-group",
+        json!({"useThemeColors": false, "rounded": true, "passthru": true, "options": [
+            {"label": "Uno", "icon": "", "value": "1", "valueType": "num", "color": "#009933"},
+            {"label": "", "icon": "mdi-home", "value": "[1, 2]", "valueType": "json", "color": "#999999"}]}),
+    );
+    let mut server = start(flow, PanelSettings::default()).await;
+    let props = server.described().await;
+    assert_eq!(props["ownColors"], true);
+    assert_eq!(
+        props["options"][1],
+        json!({"label": "[1,2]", "value": [1, 2], "icon": "mdi-home", "color": "#999999", "bare": true})
+    );
+    let mut browser = Browser::connect(server.addr).await;
+    browser.order("w", json!({"value": [1, 2]})).await.unwrap();
+    assert_eq!(
+        server.arrival().await.get("payload"),
+        Some(&variant!([1, 2]))
+    );
+    assert!(browser.order("w", json!({"value": "1"})).await.is_err());
+    server.feed(json!([1])).await;
+    assert_eq!(server.shown().await["value"], 1);
+    for other in [json!("otro"), json!([])] {
+        server.feed(json!([1, other])).await;
+        assert_eq!(server.shown().await["value"], Value::Null, "{other}");
+    }
+}
+
+#[tokio::test]
+async fn invalid_options_are_rejected() {
+    for (option, expected) in [
+        (
+            json!({"value": "x", "type": "num"}),
+            "una opción no es válida",
+        ),
+        (
+            json!({"value": "{", "valueType": "json"}),
+            "una opción no es válida",
+        ),
+        (json!({"value": "x", "valueType": "flow"}), "de tipo «flow»"),
+    ] {
+        let flow = input("ui-button-group", json!({"options": [option]}));
+        let result = try_start(&HttpSettings::default(), &flow);
+        let error = format!("{:#}", result.err().expect("se ha desplegado"));
+        assert!(error.contains(expected), "«{error}» no dice «{expected}»");
+    }
+}

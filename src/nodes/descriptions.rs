@@ -20,7 +20,7 @@
 //!
 //! Las clases (`kind`) son `text`, `number` (con `text`, se guarda como
 //! cadena), `bool`, `select`, `code`, `typed` (un valor y, en `typeName`, su
-//! tipo), `list` (elementos con sus propios `fields`), `nodes` (el ámbito de
+//! tipo; con `native`, los números y booleanos no se guardan como cadena), `list` (elementos con sus propios `fields`), `nodes` (el ámbito de
 //! `catch` y `status`), `node` (un nodo de configuración de tipo `type`; con
 //! `optional`, el texto de no elegir ninguno), `object` (un objeto con sus
 //! propios `fields`), `color`, `colors` (un array de colores), `icon` (uno de
@@ -62,6 +62,12 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("panel/switch.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/slider.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/dropdown.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/radio-group.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/button-group.json"),
 ];
 
 /// Todas las descripciones, en el orden de la paleta.

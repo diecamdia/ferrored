@@ -4,6 +4,7 @@
 // flujo se pinta siempre como texto, nunca como HTML.
 
 import { chart } from './chart.js';
+import { buttonGroup, dropdown, radioGroup } from './choices.js';
 import { button, slider, toggle } from './controls.js';
 import { h } from './dom.js';
 import { gauge } from './gauge.js';
@@ -41,7 +42,17 @@ function missing(spec) {
   };
 }
 
-const WIDGETS = { 'ui-text': text, 'ui-button': button, 'ui-switch': toggle, 'ui-slider': slider, 'ui-gauge': gauge, 'ui-chart': chart };
+const WIDGETS = {
+  'ui-text': text,
+  'ui-button': button,
+  'ui-switch': toggle,
+  'ui-slider': slider,
+  'ui-dropdown': dropdown,
+  'ui-radio-group': radioGroup,
+  'ui-button-group': buttonGroup,
+  'ui-gauge': gauge,
+  'ui-chart': chart,
+};
 
 export function createWidget(spec, context) {
   if (spec.type === 'ui-spacer') return spacer();

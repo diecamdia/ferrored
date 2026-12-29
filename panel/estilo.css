@@ -8,6 +8,7 @@
   --page-padding: 12px; --group-gap: 12px; --group-radius: 4px; --widget-gap: 12px;
   --row: 48px;
   --alarm: #9f1d16;
+  --campo: #ffffff; --en-campo: #1d1e20; --borde: #85878c;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -109,6 +110,44 @@ main { padding: var(--page-padding); }
 .desconocido input[type="range"]::-moz-range-thumb { background: var(--group); border: 2px dashed var(--on-group); }
 .marcas { position: absolute; left: 12px; right: 12px; bottom: 2px; display: flex; justify-content: space-between; pointer-events: none; }
 .marcas i { width: 1px; height: 6px; background: currentColor; opacity: .45; }
+
+/* Las entradas: la etiqueta encima y el control debajo. */
+.entrada { min-width: 0; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+.entrada .etiqueta { padding: 0; font-size: 14px; overflow-wrap: anywhere; }
+.lista { position: relative; }
+.caja { display: flex; min-height: 44px; border: 1px solid var(--borde); border-radius: 6px; background: var(--campo); color: var(--en-campo); }
+.caja button { border: 0; background: none; color: inherit; cursor: pointer; }
+.caja button:disabled { opacity: .6; }
+.abre { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 6px; text-align: left; }
+.abre::after { content: ""; flex: none; width: 8px; height: 8px; margin: -4px 2px 0 auto; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.abre .elegido { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.quitar { flex: none; width: 44px; display: grid; place-items: center; }
+.quitar .icono { width: 18px; height: 18px; }
+.ficha-elegida { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 10px; border-radius: 12px; background: var(--primary); color: var(--on-primary); font-size: 14px; }
+.desplegable { position: absolute; z-index: 1; top: calc(100% + 4px); left: 0; right: 0; display: flex; flex-direction: column; max-height: 300px; border: 1px solid var(--borde); border-radius: 6px; background: var(--campo); color: var(--en-campo); box-shadow: 0 6px 20px rgb(0 0 0 / .28); overflow: hidden; scroll-margin: 60px 0 8px; }
+.desplegable .buscar { flex: none; min-height: 44px; margin: 6px 6px 0; padding: 0 10px; border: 1px solid var(--borde); border-radius: 4px; background: var(--campo); color: inherit; }
+.desplegable ul { margin: 0; padding: 4px; list-style: none; overflow: auto; }
+.desplegable ul:focus-visible { outline: none; }
+.desplegable li { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 6px 10px; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.desplegable li:hover { background: rgb(128 128 128 / .16); }
+.desplegable li.activa { box-shadow: inset 0 0 0 2px currentColor; }
+.desplegable .marca { flex: none; width: 18px; height: 18px; }
+.desplegable .marca .icono { width: 18px; height: 18px; }
+.desplegable li[aria-selected="true"] { font-weight: 600; }
+.desplegable li:not([aria-selected="true"]) .marca .icono { visibility: hidden; }
+.desplegable .nada { padding: 12px; font-size: 14px; }
+.opciones { display: grid; grid-template-columns: repeat(var(--opciones), minmax(0, 1fr)); gap: 0 12px; }
+.opciones label { display: flex; align-items: center; gap: 10px; min-height: 40px; cursor: pointer; overflow-wrap: anywhere; }
+.opciones input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--primary); cursor: inherit; }
+.opciones label:has(:disabled) { cursor: not-allowed; }
+.grupo-botones { display: flex; flex-wrap: wrap; border: 1px solid var(--borde); border-radius: 6px; overflow: clip; }
+.grupo-botones.redondo { border-radius: 22px; }
+.grupo-botones button { --on: var(--primary); --on-text: var(--on-primary); flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 42px; padding: 6px 14px; border: 0; background: none; color: inherit; cursor: pointer; touch-action: manipulation; overflow-wrap: anywhere; }
+.grupo-botones button + button { box-shadow: -1px 0 var(--borde); }
+.grupo-botones button[aria-pressed="true"] { background: var(--on); color: var(--on-text); font-weight: 600; }
+.grupo-botones button:focus-visible { outline-offset: -4px; outline-color: currentColor; }
+.grupo-botones button:disabled { opacity: .5; }
+.enviando .caja, .enviando .opciones, .enviando .grupo-botones { outline: 2px dashed currentColor; outline-offset: 2px; }
 
 .titulo { display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center; overflow-wrap: anywhere; }
 .indicador { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: inherit; }
