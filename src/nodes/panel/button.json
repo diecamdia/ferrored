@@ -49,7 +49,25 @@
       "label": "msg.payload al pulsar",
       "kind": "typed",
       "typeName": "payloadType",
-      "types": ["str", "num", "bool", "json", "bin", "date", "flow", "global", "env"],
+      "types": [
+        "str",
+        "num",
+        "bool",
+        "json",
+        "bin",
+        "date",
+        "flow",
+        "global",
+        "env",
+        {
+          "type": "navigate",
+          "label": "ir a una página",
+          "pick": "ui-page",
+          "options": [["_next", "La siguiente"], ["_prev", "La anterior"], ["_back", "La de antes"]]
+        },
+        { "type": "popup", "label": "abrir una ventana", "pick": "window" },
+        { "type": "modal", "label": "abrir una ventana que no se cierra al pulsar fuera", "pick": "window" }
+      ],
       "when": { "enableClick": [true] }
     },
     { "name": "buttonColor", "label": "Color", "kind": "color" },

@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::control::{Command, Control, sendable, serve};
-use super::layout::{flag, text};
+use super::layout::{flag, is_window, text};
 use super::live::{Live, Widget};
 use super::store::Store;
 use crate::flow::NodeConfig;
@@ -28,6 +28,11 @@ const EVENTS: [(&str, &str, bool, &str); 3] = [
     ),
     ("pointerup", "enablePointerup", false, "pointerupPayload"),
 ];
+
+/// Los tipos de valor que, además de mandar un nombre, hacen algo en la pantalla
+/// de quien pulsa: ir a una página o abrir una ventana, que con `modal` no se
+/// cierra al pulsar fuera.
+const ACTIONS: [&str; 3] = ["navigate", "popup", "modal"];
 
 struct Button {
     /// El valor de cada evento de [`EVENTS`] que se atiende.
@@ -53,8 +58,45 @@ pub fn props(cfg: &NodeConfig) -> Value {
         "buttonColor": text(cfg, "buttonColor"),
         "textColor": text(cfg, "textColor"),
         "iconColor": text(cfg, "iconColor"),
+        "action": is_action(cfg)
+            .then(|| json!({"type": text(cfg, "payloadType"), "target": text(cfg, "payload")})),
         "events": events,
     })
+}
+
+/// Si al pulsarlo va a una página o abre una ventana.
+fn is_action(cfg: &NodeConfig) -> bool {
+    flag(cfg, "enableClick", true) && ACTIONS.contains(&text(cfg, "payloadType"))
+}
+
+/// Lo que manda un botón así: el nombre de la página o de la ventana, o hacia
+/// dónde va. Tienen que existir y ser del mismo panel.
+fn destination(cfg: &NodeConfig) -> Result<TypedValue> {
+    let (kind, target) = (text(cfg, "payloadType"), text(cfg, "payload"));
+    let navigate = kind == "navigate";
+    let name = match target.strip_prefix('_') {
+        Some(step @ ("back" | "prev" | "next")) if navigate => step,
+        _ => {
+            let base = |page: &str| cfg.config_node(page).map(|page| text(page, "ui"));
+            let own = cfg.config_node(text(cfg, "group"));
+            let own = own.and_then(|group| base(text(group, "page")));
+            let found = cfg.config_node(target).filter(|node| match navigate {
+                true => node.kind == "ui-page" && Some(text(node, "ui")) == own,
+                false => {
+                    node.kind == "ui-group" && is_window(node) && base(text(node, "page")) == own
+                }
+            });
+            let what = if navigate {
+                "la página"
+            } else {
+                "el grupo de tipo ventana"
+            };
+            &found
+                .with_context(|| format!("no existe en este panel {what} «{target}» que abre"))?
+                .name
+        }
+    };
+    TypedValue::parse(&json!(name), "str")
 }
 
 impl Button {
@@ -80,7 +122,9 @@ impl Widget for Button {
     fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
         let mut values = [const { None }; 3];
         for (value, (_, enable, default, payload)) in values.iter_mut().zip(EVENTS) {
-            if flag(cfg, enable, default) {
+            if payload == "payload" && is_action(cfg) {
+                *value = Some(destination(cfg)?);
+            } else if flag(cfg, enable, default) {
                 *value = Some(sendable(cfg, payload, json!(""))?);
             }
         }

@@ -13,7 +13,9 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
 use super::check_place;
-use super::layout::{accepts_client, is_link, is_off, number, routes, text};
+use super::layout::{
+    accepts_client, is_link, is_off, is_window, number, routes, tab_key, tabs, text,
+};
 use super::live::tell;
 use super::screens::{Act, message, report};
 use super::store::Store;
@@ -35,6 +37,10 @@ struct Known {
     name: String,
     part: Part,
     parent: String,
+    /// Es un grupo que se abre en una ventana.
+    window: bool,
+    /// Las pestañas de una página: su id y su nombre.
+    tabs: Vec<(String, String)>,
 }
 
 /// Una fila de «acciones», ya comprobada.
@@ -83,6 +89,11 @@ pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
                 name: node.name.clone(),
                 part,
                 parent: text(node, parent).to_string(),
+                window: part == Part::Group && is_window(node),
+                tabs: tabs(node)
+                    .into_iter()
+                    .map(|(id, name)| (id.to_string(), name.to_string()))
+                    .collect(),
             };
             Some((node, known))
         })
@@ -122,10 +133,8 @@ fn read_actions(cfg: &NodeConfig) -> Result<Vec<Action>> {
             match (action.verb.as_str(), action.target_type.as_str()) {
                 ("navigate", "next" | "prev" | "refresh") => {}
                 ("navigate", "page" | "msg")
+                | ("show" | "hide", "tab")
                 | ("show" | "hide" | "enable" | "disable", "page" | "group" | "widget" | "msg") => {
-                }
-                ("show" | "hide", "tab") => {
-                    bail!("enseñar o esconder pestañas no está soportado todavía")
                 }
                 (verb, target) => bail!("la acción «{verb}» sobre «{target}» no está soportada"),
             }
@@ -218,8 +227,46 @@ impl Steer {
             .context("no dice sobre qué actúa")
     }
 
-    /// Los cambios de `pages`, `groups` o `widgets`.
-    fn section(&self, part: Part, given: &Value) -> Result<Vec<Change>> {
+    /// La pestaña que dice `"pestaña"`, `"página:pestaña"` o `{page, tab}`, con su
+    /// id o su nombre.
+    fn tab(&self, given: &Value) -> Result<String> {
+        let (page, name) = match given {
+            Value::String(name) => match split(name).as_mut_slice() {
+                [tab] => (None, std::mem::take(tab)),
+                [page, tab] => (Some(std::mem::take(page)), std::mem::take(tab)),
+                _ => bail!(
+                    "«{name}» tiene demasiadas partes: ¿falta poner \\\\ delante de algún «:»?"
+                ),
+            },
+            Value::Object(_) => (
+                given["page"].as_str().map(str::to_string),
+                given["tab"]
+                    .as_str()
+                    .context("falta decir qué pestaña")?
+                    .to_string(),
+            ),
+            _ => bail!("cada elemento tiene que ser un texto o un objeto"),
+        };
+        let page = page
+            .map(|page| self.find(Part::Page, &page, None))
+            .transpose()?;
+        let pages = self.nodes.iter().filter(|n| n.part == Part::Page);
+        let pages = pages.filter(|n| page.is_none_or(|page| page.id == n.id));
+        let tabs = pages.flat_map(|page| page.tabs.iter().map(move |tab| (page, tab)));
+        let found = tabs
+            .clone()
+            .find(|(_, (id, _))| *id == name)
+            .or_else(|| tabs.clone().find(|(_, (_, own))| *own == name));
+        let place = page.map(|page| format!(" en «{}»", page.name));
+        let (page, (id, _)) = found.with_context(|| {
+            let place = place.unwrap_or_default();
+            format!("no existe: pestaña «{name}»{place}")
+        })?;
+        Ok(tab_key(&page.id, id))
+    }
+
+    /// Los cambios de `pages`, `groups` o `widgets`; sin `part`, de `pageTabs`.
+    fn section(&self, part: Option<Part>, given: &Value) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
         for (verb, key, value) in [
             ("show", "visible", true),
@@ -227,14 +274,19 @@ impl Steer {
             ("enable", "enabled", true),
             ("disable", "enabled", false),
         ] {
-            let Some(list) = given.get(verb) else {
+            let list = given.get(verb);
+            let Some(list) = list.filter(|_| part.is_some() || key == "visible") else {
                 continue;
             };
             let list = list
                 .as_array()
                 .with_context(|| format!("«{verb}» tiene que ser un array"))?;
             for item in list {
-                changes.push((self.resolve(part, item)?.id.clone(), key, value));
+                let id = match part {
+                    Some(part) => self.resolve(part, item)?.id.clone(),
+                    None => self.tab(item)?,
+                };
+                changes.push((id, key, value));
             }
         }
         Ok(changes)
@@ -267,11 +319,12 @@ impl Steer {
     /// El payload que equivale a las acciones del nodo, y a qué página van.
     fn read_payload(&self, actions: &[Action], msg: &Msg) -> Result<Map<String, Value>> {
         let mut payload = Map::new();
-        let mut add = |part: Part, verb: &str, target: Value| {
+        let mut add = |part: Option<Part>, verb: &str, target: Value| {
             let section = match part {
-                Part::Page => "pages",
-                Part::Group => "groups",
-                Part::Widget => "widgets",
+                Some(Part::Page) => "pages",
+                Some(Part::Group) => "groups",
+                Some(Part::Widget) => "widgets",
+                None => "pageTabs",
             };
             let section = payload.entry(section).or_insert_with(|| json!({}));
             match section[verb].as_array_mut() {
@@ -309,12 +362,18 @@ impl Steer {
                     };
                     for target in targets {
                         let name = target.as_str().map_or(target.to_string(), str::to_string);
-                        add(self.guess(&name)?, verb, json!(name));
+                        add(Some(self.guess(&name)?), verb, json!(name));
                     }
                 }
-                (verb, "page") => add(Part::Page, verb, json!(action.target)),
-                (verb, "group") => add(Part::Group, verb, json!(action.target)),
-                (verb, _) => add(Part::Widget, verb, json!(action.target)),
+                (verb, target) => {
+                    let part = match target {
+                        "page" => Some(Part::Page),
+                        "group" => Some(Part::Group),
+                        "tab" => None,
+                        _ => Some(Part::Widget),
+                    };
+                    add(part, verb, json!(action.target));
+                }
             }
         }
         if let Some(go) = go {
@@ -378,9 +437,10 @@ impl Steer {
         let mut answers = 0;
         let mut stopped = false;
         for (names, part) in [
-            (["pages", "tabs"], Part::Page),
-            (["groups", "group"], Part::Group),
-            (["widgets", "widget"], Part::Widget),
+            (["pages", "tabs"], Some(Part::Page)),
+            (["pageTabs", "pageTabs"], None),
+            (["groups", "group"], Some(Part::Group)),
+            (["widgets", "widget"], Some(Part::Widget)),
         ] {
             let Some(given) = names.iter().find_map(|name| payload.get(*name)) else {
                 continue;
@@ -388,7 +448,7 @@ impl Steer {
             match self.section(part, given) {
                 Ok(found) => {
                     changes.extend(found);
-                    answers += usize::from(part != Part::Page);
+                    answers += usize::from(matches!(part, Some(Part::Group | Part::Widget)));
                 }
                 Err(reason) => {
                     failed = Some(reason);
@@ -397,9 +457,18 @@ impl Steer {
                 }
             }
         }
-        if payload.contains_key("pageTabs") && !stopped {
-            failed = Some(anyhow!("pageTabs no está soportado todavía"));
-            stopped = true;
+        // Una ventana se abre o se cierra ahora, en las pantallas que hay.
+        let mut windows = Map::new();
+        changes.retain(|(id, key, value)| {
+            let window = self.by_id(id, Part::Group).is_some_and(|n| n.window);
+            let moved = window && *key == "visible";
+            if moved {
+                windows.insert(id.clone(), json!(value));
+            }
+            !moved
+        });
+        if !windows.is_empty() {
+            body.insert("windows".into(), Value::Object(windows));
         }
         if let Some(url) = payload.get("url").filter(|_| !stopped) {
             match url.as_str().filter(|url| is_link(url)) {
@@ -441,6 +510,10 @@ impl Node for Steer {
                     Act::Lost if connects => json!({"payload": "lost"}),
                     Act::Page { to, .. } if changes => {
                         json!({"payload": "change", "tab": to.index, "name": to.name})
+                    }
+                    Act::Tab { of, tab } if changes => {
+                        let name = of.tabs.get(&tab.id);
+                        json!({"payload": "tab", "tab": tab.index, "id": tab.id, "name": name, "page": of.name})
                     }
                     _ => return Vec::new(),
                 };

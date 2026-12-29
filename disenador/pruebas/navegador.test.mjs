@@ -411,6 +411,46 @@ test('las acciones de un ui-control eligen partes del panel', async () => {
   assert.deepEqual(problems, []);
 });
 
+test('pestañas, ventanas y el botón que las abre', async () => {
+  const { page, saved, problems, shot } = await open([TAB]);
+  await fromPalette(page, 'ui-button', 300, 200);
+  await page.click('#paneles');
+  await page.locator('.rama.ui-page .nombre').click();
+  await field(page, 'Disposición').selectOption('tabs');
+  await page.getByRole('button', { name: '+ Añadir' }).first().click();
+  await page.locator('.filas li').first().getByLabel('Nombre').fill('Ajustes');
+  await page.locator('.volver').click();
+  await page.locator('.rama.ui-group .nombre').click();
+  await field(page, 'Pestaña').selectOption({ label: 'Ajustes' });
+  await page.locator('.volver').click();
+  await page.getByRole('button', { name: '+ Grupo' }).click();
+  await field(page, 'Nombre').fill('Límites');
+  await field(page, 'Dónde sale').selectOption('dialog');
+  assert.equal(await field(page, 'Pestaña').count(), 0);
+  await page.locator('.volver').click();
+  await page.getByText('ventana', { exact: true }).waitFor();
+  await shot('pestanas');
+  await nodeOf(page, 'botón').click();
+  await page.getByLabel('msg.payload al pulsar: tipo').selectOption('navigate');
+  assert.equal(await page.getByLabel('msg.payload al pulsar', { exact: true }).inputValue(), '_next');
+  await page.getByLabel('msg.payload al pulsar: tipo').selectOption('popup');
+  await page.getByLabel('msg.payload al pulsar', { exact: true }).selectOption({ label: 'Página › Límites' });
+  await fromPalette(page, 'ui-control', 500, 200);
+  const row = page.locator('.filas li').first();
+  await row.getByLabel('Acción').selectOption('hide');
+  await row.getByLabel('Qué').selectOption('tab');
+  await row.getByLabel('Pestaña', { exact: true }).selectOption({ label: 'Página › Ajustes' });
+  await deploy(page);
+  const of = (type) => saved().filter((node) => node.type === type);
+  const [{ id, tabs: [tab], untabbedGroups }] = of('ui-page');
+  const [first, second] = of('ui-group');
+  assert.deepEqual([tab.name, untabbedGroups, first.tab], ['Ajustes', 'tabs', tab.id]);
+  assert.match(tab.id, /^[\da-f]{16}$/);
+  assert.deepEqual([second.groupType, of('ui-button')[0].payload, of('ui-button')[0].payloadType], ['dialog', second.id, 'popup']);
+  assert.equal(of('ui-control')[0].actions[0].target, `${id}:${tab.id}`);
+  assert.deepEqual(problems, []);
+});
+
 test('un widget nuevo y lo que crea se deshacen de una vez', async () => {
   const { page } = await open([TAB, at('a', 'inject', 300, 200)]);
   await drag(page, await middle(nodeOf(page, 'a').locator('.salida')), { x: 600, y: 300 });
@@ -447,14 +487,14 @@ test('el ejemplo de los paneles se abre, se cambia y no pierde nada', async () =
   const segments = gauge.segments.with(2, { ...gauge.segments[2], text: 'peligro', color: '#ff0000' });
   assert.deepEqual(find(gauge.id), { ...gauge, prefix: '≈', segments });
   const orders = saved().filter((node) => node.type === 'ui-group' && node.page === flows.find(({ name }) => name === 'Mandos').page).sort((a, b) => a.order - b.order).map((node) => node.name);
-  assert.deepEqual(orders, ['Mandos', 'Estado', 'Presión']);
+  assert.deepEqual(orders, ['Mandos', 'Estado', 'Presión', '¿Vaciar la bomba?']);
   const others = (list) => list.filter((node) => node.type !== 'ui-group' && node.id !== gauge.id);
   assert.deepEqual(others(saved()), others(flows));
 
   // Borrar la página se lleva lo de dentro, avisando, y se puede deshacer.
   await page.locator('.rama.ui-page .nombre').getByText('Bomba', { exact: true }).click();
   await page.getByRole('button', { name: 'Borrar', exact: true }).click();
-  await page.getByText('3 grupos y 7 widgets').waitFor();
+  await page.getByText('4 grupos y 8 widgets').waitFor();
   await page.locator('dialog').getByRole('button', { name: 'Borrar' }).click();
   await page.locator('.rama.ui-base').waitFor();
   assert.equal(await page.locator('.rama.ui-page').getByText('Bomba', { exact: true }).count(), 0);

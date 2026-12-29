@@ -49,7 +49,7 @@ use tracing::{info, warn};
 use super::PanelSettings;
 use super::control::{Controls, ORDER_TIMEOUT, Order};
 use super::layout::Layout;
-use super::screens::{Act, Screens, Seen, View};
+use super::screens::{Act, Screens, Seen, Tab, View};
 use super::store::Event;
 use crate::admin::{Session, guard};
 use crate::assets::{Asset, assets};
@@ -92,7 +92,9 @@ const ASSETS: &[Asset] = assets![
     "js/progress.js" => "panel/js/progress.js",
     "js/style.js" => "panel/js/style.js",
     "js/table.js" => "panel/js/table.js",
+    "js/tabs.js" => "panel/js/tabs.js",
     "js/widgets.js" => "panel/js/widgets.js",
+    "js/windows.js" => "panel/js/windows.js",
     // uPlot 1.6.32 (MIT), tal como viene en npm.
     "vendor/uPlot.LICENSE" => "panel/vendor/uPlot.LICENSE",
     "vendor/uPlot.min.css" => "panel/vendor/uPlot.min.css",
@@ -392,7 +394,7 @@ impl Panel {
         let mut mine_changed = false;
         // La página que enseña y la que acaba de decir, a su ritmo.
         let mut view: Option<Arc<View>> = None;
-        let mut next_view: Option<(Arc<View>, bool)> = None;
+        let mut next_view: Option<Look> = None;
         let mut view_after = Instant::now();
         let recent = recent.iter().filter(|event| self.shows(event));
         let recent: Vec<Value> = recent.map(|event| describe(event)).collect();
@@ -479,8 +481,17 @@ impl Panel {
                                 if operate && is_query(&message["query"]) {
                                     at.payload["query"] = message["query"].clone();
                                 }
-                                let again = message["again"] == true;
-                                next_view = Some((Arc::new(at), again));
+                                let mut look = Look {
+                                    again: message["again"] == true,
+                                    tab: read_tab(&message["tab"], &at),
+                                    at: Arc::new(at),
+                                };
+                                // Lo que aún no se ha contado de la misma página.
+                                if let Some(before) = next_view.filter(|v| v.at.index == look.at.index) {
+                                    look.again &= before.again;
+                                    look.tab = look.tab.or(before.tab);
+                                }
+                                next_view = Some(look);
                             }
                         }
                         Some(Frame::Other) => {}
@@ -527,7 +538,16 @@ impl Panel {
                             match (happened.get_mut(&event.widget), news) {
                                 // Dos seguidos de un `ui-control` pueden decir
                                 // cosas distintas: ir a una página y abrir otra.
-                                (Some(Value::Object(before)), Value::Object(news)) => before.extend(news),
+                                (Some(Value::Object(before)), Value::Object(mut news)) => {
+                                    if let Some(Value::Object(windows)) = before.get("windows") {
+                                        let mut all = windows.clone();
+                                        if let Some(Value::Object(new)) = news.remove("windows") {
+                                            all.extend(new);
+                                        }
+                                        news.insert("windows".into(), Value::Object(all));
+                                    }
+                                    before.extend(news);
+                                }
                                 (_, news) => drop(happened.insert(event.widget.clone(), news)),
                             }
                             pending = true;
@@ -536,10 +556,14 @@ impl Panel {
                 }
                 _ = sleep_until(view_after), if next_view.is_some() => {
                     view_after = Instant::now() + PACE;
-                    if let Some((to, again)) = next_view.take() {
-                        let from = view.replace(to.clone());
+                    if let Some(Look { at, again, tab }) = next_view.take() {
+                        let from = view.replace(at.clone());
                         if !again {
-                            self.screens.tell(&self.id, screen, seen_by(Act::Page { from, to }));
+                            let act = Act::Page { from, to: at.clone() };
+                            self.screens.tell(&self.id, screen, seen_by(act));
+                        }
+                        if let Some(tab) = tab {
+                            self.screens.tell(&self.id, screen, seen_by(Act::Tab { of: at, tab }));
                         }
                     }
                 }
@@ -589,8 +613,14 @@ impl Panel {
             (on(id, "visible", visible), on(id, "enabled", enabled))
         };
         let shut = |(page, group): &(String, String)| {
-            // Una página que no sale en el menú se puede usar con su dirección.
-            !part(page).1 || part(group) != (true, true)
+            // Una página que no sale en el menú se puede usar con su dirección,
+            // y una ventana la abre cada pantalla cuando quiere.
+            let (visible, enabled) = part(group);
+            let tab = self.layout.tabs.get(group);
+            !part(page).1
+                || !enabled
+                || !(visible || self.layout.windows.contains(group))
+                || tab.is_some_and(|tab| !part(tab).0)
         };
         if !self.layout.widgets.iter().any(|id| id == widget) {
             Some("ese widget no está en el panel")
@@ -625,6 +655,24 @@ impl Panel {
         let ids = self.layout.widgets.iter().chain(self.layout.parts.keys());
         self.settings.store.changes(ids, since)
     }
+}
+
+/// Lo que una pantalla dice que enseña.
+struct Look {
+    at: Arc<View>,
+    /// La página ya la había dicho.
+    again: bool,
+    /// La pestaña, si es otra.
+    tab: Option<Tab>,
+}
+
+fn read_tab(given: &Value, page: &View) -> Option<Tab> {
+    let id = given["id"].as_str()?;
+    let index = given["index"].as_u64()? as usize;
+    (page.tabs.contains_key(id) && index < page.tabs.len()).then(|| Tab {
+        id: id.to_string(),
+        index,
+    })
 }
 
 /// Lo que un `ui-control` ha cambiado para una pantalla: `visible` o `enabled`

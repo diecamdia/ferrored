@@ -124,13 +124,27 @@
         "groupType": "default"
     },
     {
+        "id": "9a0e1000000000e8",
+        "type": "ui-group",
+        "name": "¿Vaciar la bomba?",
+        "page": "9a0e1000000000d1",
+        "width": "4",
+        "height": "1",
+        "order": 4,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "dialog"
+    },
+    {
         "id": "9a0e1000000000d2",
         "type": "ui-page",
         "name": "Lotes",
         "ui": "9a0e1000000000b1",
         "path": "/lotes",
         "icon": "",
-        "layout": "grid",
+        "layout": "tabs",
         "theme": "9a0e1000000000c1",
         "breakpoints": [
             {
@@ -154,6 +168,17 @@
                 "cols": "12"
             }
         ],
+        "tabs": [
+            {
+                "id": "9a0e1000000000f1",
+                "name": "Preparar"
+            },
+            {
+                "id": "9a0e1000000000f2",
+                "name": "De hoy"
+            }
+        ],
+        "untabbedGroups": "tabs",
         "order": 2,
         "className": "",
         "visible": "true",
@@ -183,7 +208,8 @@
         "className": "",
         "visible": "true",
         "disabled": "false",
-        "groupType": "default"
+        "groupType": "default",
+        "tab": "9a0e1000000000f1"
     },
     {
         "id": "9a0e1000000000e5",
@@ -197,7 +223,8 @@
         "className": "",
         "visible": "true",
         "disabled": "false",
-        "groupType": "default"
+        "groupType": "default",
+        "tab": "9a0e1000000000f1"
     },
     {
         "id": "9a0e1000000000e6",
@@ -211,7 +238,8 @@
         "className": "",
         "visible": "true",
         "disabled": "false",
-        "groupType": "default"
+        "groupType": "default",
+        "tab": "9a0e1000000000f2"
     },
     {
         "id": "9a0e1000000000e7",
@@ -225,7 +253,8 @@
         "className": "",
         "visible": "false",
         "disabled": "false",
-        "groupType": "default"
+        "groupType": "default",
+        "tab": "9a0e1000000000f1"
     },
     {
         "id": "9a0e10000000002f",
@@ -530,7 +559,7 @@
         ]
     },
     {
-        "id": "9a0e10000000000d",
+        "id": "9a0e100000000039",
         "type": "ui-button",
         "z": "f1a0c0de00000028",
         "group": "9a0e1000000000e2",
@@ -540,10 +569,47 @@
         "topic": "topic",
         "topicType": "msg",
         "name": "",
-        "label": "Vaciar",
+        "label": "Vaciar…",
         "order": 3,
         "emulateClick": false,
-        "tooltip": "Deja la presión a cero",
+        "tooltip": "",
+        "color": "",
+        "bgcolor": "",
+        "icon": "",
+        "iconPosition": "left",
+        "payload": "9a0e1000000000e8",
+        "payloadType": "modal",
+        "buttonColor": "",
+        "textColor": "",
+        "iconColor": "",
+        "enableClick": true,
+        "enablePointerdown": false,
+        "pointerdownPayload": "",
+        "pointerdownPayloadType": "str",
+        "enablePointerup": false,
+        "pointerupPayload": "",
+        "pointerupPayloadType": "str",
+        "x": 310,
+        "y": 400,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "9a0e10000000000d",
+        "type": "ui-button",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e8",
+        "width": 0,
+        "height": 0,
+        "className": "",
+        "topic": "topic",
+        "topicType": "msg",
+        "name": "",
+        "label": "Sí, vaciar",
+        "order": 2,
+        "emulateClick": false,
+        "tooltip": "",
         "color": "",
         "bgcolor": "",
         "icon": "water",

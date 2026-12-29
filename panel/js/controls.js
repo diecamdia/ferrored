@@ -12,8 +12,9 @@ export const nextId = () => `mando-${++ids}`;
 
 /**
  * Lo común: cuándo se puede usar un mando, las órdenes en marcha y el aviso si
- * una falla. `render(estado)` pinta lo último confirmado y `enable(si, permiso)`
- * lo bloquea o desbloquea; `permiso` no cuenta si hay conexión.
+ * una falla. `render(estado)` pinta lo último confirmado y
+ * `enable(si, permiso, habilitado)` lo bloquea o desbloquea; `permiso` no cuenta
+ * si hay conexión, y `habilitado`, tampoco si el usuario solo puede mirar.
  */
 export function control(element, { operate, order, id }, { render, enable }) {
   const notice = h('p', { className: 'fallo', role: 'alert', hidden: true });
@@ -24,7 +25,7 @@ export function control(element, { operate, order, id }, { render, enable }) {
 
   const refresh = () => {
     const allowed = operate && state.enabled !== false;
-    enable(connected && allowed, allowed);
+    enable(connected && allowed, allowed, state.enabled !== false);
   };
   const settle = () => { if (!running) render(state); };
 
@@ -68,13 +69,19 @@ export function button(props, context) {
   style(element, 'color', props.textColor);
   const own = control(element, context, {
     render() {},
-    enable(on) { element.disabled = !on; },
+    // Quien solo mira también puede ir a otra página o abrir una ventana.
+    enable(on, allowed, enabled) { element.disabled = !(on || (props.action && !context.operate && enabled)); },
   });
   const send = (event, type = event.type) => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
-    own.send({ type, clientX: event.clientX, clientY: event.clientY, bbox: { left, top, right, bottom } });
+    return own.send({ type, clientX: event.clientX, clientY: event.clientY, bbox: { left, top, right, bottom } });
   };
-  if (props.events.includes('click')) element.addEventListener('click', (event) => send(event));
+  if (props.events.includes('click')) {
+    element.addEventListener('click', async (event) => {
+      if (context.operate && !(await send(event))) return;
+      if (props.action) context.act(props.action);
+    });
+  }
   let pressed = false;
   const { busy } = own;
   own.busy = () => pressed || busy();

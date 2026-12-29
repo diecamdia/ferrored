@@ -3,7 +3,8 @@
 // escribir; deshacerlos es cosa del modelo.
 
 import { ask, h } from './dom.js';
-import { ICONS, build, choices, descendants, isPanelConfig, isPanelNode, lastOrder, reorder, title, tree } from './panels.js';
+import { ICONS, build, choices, descendants, isPanelConfig, isPanelNode, lastOrder, reorder, tabsOf, title, tree } from './panels.js';
+import { newId } from './model.js';
 
 const TYPES = {
   str: 'texto', num: 'número', bool: 'booleano', json: 'JSON', bin: 'bytes', date: 'fecha y hora',
@@ -311,8 +312,8 @@ export class Form {
     const initial = values[field.name] ?? '';
     const types = this.#select(`${key}.tipo`, kind, options.map(({ type, label }) => [type, label ?? TYPES[type]]), (type) => {
       const next = options.find((other) => other.type === type);
-      const fixed = next?.value ?? (type === 'date' ? '' : undefined);
-      const wasFixed = option?.value !== undefined || kind === 'date';
+      const fixed = next?.value ?? (next?.pick ? next.options?.[0][0] ?? '' : type === 'date' ? '' : undefined);
+      const wasFixed = option?.value !== undefined || option?.pick || kind === 'date';
       let text = String(values[field.name] ?? '');
       if (fixed !== undefined) text = fixed;
       else if (type === 'bool') text = text === 'false' ? 'false' : 'true';
@@ -323,6 +324,8 @@ export class Form {
     let control = null;
     if (kind === 'bool') {
       control = this.#select(key, String(initial) === 'true' ? 'true' : 'false', [['true', 'verdadero'], ['false', 'falso']], (text) => save({ [field.name]: text, [field.typeName]: kind }));
+    } else if (option?.pick) {
+      control = this.#pick(key, { type: option.pick, options: option.options }, initial, (id) => save({ [field.name]: id, [field.typeName]: kind }));
     } else if (kind !== 'date' && option?.value === undefined) {
       const check = (input) => {
         let problem = '';
@@ -390,7 +393,11 @@ export class Form {
           this.#field(part, inner, key, (patch, rebuild) => save({ [field.name]: { ...values[field.name], ...patch } }, rebuild), field, node)));
       }
       case 'node': return this.#reference(key, field, value ?? '', save, node);
-      case 'pick': return this.#labelled(field.label, this.#pick(key, field, value ?? '', (id) => save({ [field.name]: id })), field.help);
+      case 'pick': {
+        // La pestaña de un grupo, si su página tiene.
+        if (field.of && this.model.get(values[field.of])?.layout !== 'tabs') return null;
+        return this.#labelled(field.label, this.#pick(key, field, value ?? '', (id) => save({ [field.name]: id }), values[field.of]), field.help);
+      }
       case 'list': return this.#list(field, node);
       case 'nodes': return this.#scope(field, node, save);
       case 'props': return this.#props(field, node, save);
@@ -448,12 +455,23 @@ export class Form {
       h('button', { type: 'button', className: 'anadir', onclick: create }, '+ Nuevo')));
   }
 
-  /** Una parte de un panel, por su id. */
-  #pick(key, field, value, save) {
+  /** Una parte de un panel, por su id. Las pestañas de `page` no llevan la suya. */
+  #pick(key, field, value, save, page = null) {
+    if (field.type === 'tab') {
+      const tabs = tabsOf(this.model, page).map((tab) => (page ? [tab.id, tab.name] : [`${tab.page.id}:${tab.id}`, `${title(this.model, tab.page)} › ${tab.name}`]));
+      const none = page ? 'Ninguna' : 'Elige una';
+      return this.#select(key, value, [
+        ...(page || !value ? [['', none]] : []),
+        ...(value && !tabs.some(([id]) => id === value) ? [[value, 'Una que ya no existe']] : []),
+        ...tabs,
+      ], save);
+    }
     const found = choices(this.model, field.type);
+    const fixed = field.options ?? [];
     const name = (node) => (isPanelConfig(node) ? title(this.model, node) : `${title(this.model, this.model.get(node.group))} › ${this.catalog.label(node, this.model)}`);
     return this.#select(key, value, [
-      ...(found.some(({ id }) => id === value) ? [] : [[value, value ? 'Uno que ya no existe' : 'Elige uno']]),
+      ...fixed,
+      ...(fixed.some(([id]) => id === value) || found.some(({ id }) => id === value) ? [] : [[value, value ? 'Uno que ya no existe' : 'Elige uno']]),
       ...found.map((node) => [node.id, name(node)]),
     ], save);
   }
@@ -505,7 +523,7 @@ export class Form {
         this.writing = false;
         this.render();
       },
-      () => structuredClone(field.item));
+      () => ({ ...structuredClone(field.item), ...(field.ids ? { id: newId() } : {}) }));
   }
 
   #scope(field, node, save) {

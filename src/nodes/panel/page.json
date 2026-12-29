@@ -15,6 +15,8 @@
       { "name": "Pantalla pequeña", "px": "768", "cols": "9" },
       { "name": "Pantalla", "px": "1024", "cols": "12" }
     ],
+    "tabs": [],
+    "untabbedGroups": "tabs",
     "order": 0,
     "className": "",
     "visible": true,
@@ -36,8 +38,29 @@
       "options": [
         ["grid", "Rejilla"],
         ["flex", "Fija: los grupos no cambian de ancho"],
-        ["notebook", "Cuaderno: una sola columna"]
+        ["notebook", "Cuaderno: una sola columna"],
+        ["tabs", "Pestañas"]
       ]
+    },
+    {
+      "name": "tabs",
+      "label": "Pestañas",
+      "kind": "list",
+      "item": { "id": "", "name": "Pestaña" },
+      "ids": true,
+      "fields": [{ "name": "name", "label": "Nombre", "kind": "text" }],
+      "when": { "layout": ["tabs"] },
+      "help": "En cada grupo se elige en cuál va. Las que no tienen ninguno no salen."
+    },
+    {
+      "name": "untabbedGroups",
+      "label": "Los grupos sin pestaña",
+      "kind": "select",
+      "options": [
+        ["tabs", "Cada uno es una pestaña más"],
+        ["above", "Van encima de las pestañas"]
+      ],
+      "when": { "layout": ["tabs"] }
     },
     {
       "name": "theme",

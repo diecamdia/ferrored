@@ -4,7 +4,7 @@
   "caption": "name",
   "inputs": 1,
   "outputs": 1,
-  "help": "Cambia de página, y enseña, esconde o deshabilita páginas, grupos y widgets. Con msg._client.socketId, solo en esa pantalla.",
+  "help": "Cambia de página, abre y cierra ventanas, y enseña, esconde o deshabilita páginas, pestañas, grupos y widgets. Con msg._client.socketId, solo en esa pantalla.",
   "defaults": {
     "name": "",
     "ui": "",
@@ -63,11 +63,24 @@
           "kind": "select",
           "options": [
             ["page", "Una página"],
+            ["group", "Un grupo o una ventana"],
+            ["widget", "Un widget"],
+            ["tab", "Una pestaña"],
+            ["msg", "Lo que diga el mensaje"]
+          ],
+          "when": { "action": ["show", "hide"] }
+        },
+        {
+          "name": "targetType",
+          "label": "Qué",
+          "kind": "select",
+          "options": [
+            ["page", "Una página"],
             ["group", "Un grupo"],
             ["widget", "Un widget"],
             ["msg", "Lo que diga el mensaje"]
           ],
-          "when": { "action": ["show", "hide", "enable", "disable"] }
+          "when": { "action": ["enable", "disable"] }
         },
         {
           "name": "target",
@@ -92,6 +105,13 @@
         },
         {
           "name": "target",
+          "label": "Pestaña",
+          "kind": "pick",
+          "type": "tab",
+          "when": { "targetType": ["tab"] }
+        },
+        {
+          "name": "target",
           "label": "Propiedad del mensaje, con su nombre o su id",
           "kind": "text",
           "prefix": "msg.",
@@ -105,9 +125,9 @@
       "kind": "select",
       "options": [
         ["none", "Nada"],
-        ["all", "Cuándo se conecta, se va o cambia de página cada pantalla"],
+        ["all", "Cuándo se conecta, se va o cambia de página o de pestaña cada pantalla"],
         ["connect", "Cuándo se conecta o se va cada pantalla"],
-        ["change", "Cuándo cambia de página cada pantalla"]
+        ["change", "Cuándo cambia de página o de pestaña cada pantalla"]
       ]
     }
   ]
