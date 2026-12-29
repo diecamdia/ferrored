@@ -10,9 +10,10 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
 use super::choices::same;
-use super::control::{Command, Common, Control, receive, serve, tell};
+use super::control::{Command, Control, serve};
 use super::inputs::{HIDDEN, Mode};
 use super::layout::{flag, text};
+use super::live::{Live, Widget, tell};
 use super::store::Store;
 use super::text::{MAX_CHARS, readable};
 use crate::flow::NodeConfig;
@@ -41,7 +42,6 @@ struct Field {
 }
 
 struct Form {
-    common: Common,
     fields: Vec<Field>,
 }
 
@@ -95,10 +95,7 @@ fn read(cfg: &NodeConfig) -> Result<Vec<Field>> {
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    Ok(Box::new(FormNode(Arc::new(Form {
-        common: Common::build(cfg, store)?,
-        fields: read(cfg)?,
-    }))))
+    Ok(Box::new(FormNode(Live::build(cfg, store)?)))
 }
 
 pub fn props(cfg: &NodeConfig) -> Value {
@@ -215,8 +212,8 @@ impl Field {
 impl Form {
     /// Lo que ya ha llegado a la entrada, sin los campos que ya no están y sin
     /// las contraseñas, que no se mandan a las pantallas.
-    fn filled(&self, ctx: &NodeContext) -> Map<String, Value> {
-        let mut fill = match self.common.store.get(ctx.id(), "value") {
+    fn filled(&self, store: &Store, id: &str) -> Map<String, Value> {
+        let mut fill = match store.get(id, "value") {
             Some(Value::Object(fill)) => fill,
             _ => Map::new(),
         };
@@ -229,11 +226,27 @@ impl Form {
     }
 }
 
-impl Control for Form {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for Form {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &["label", "options", "dropdownOptions"]
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        Ok(Form { fields: read(cfg)? })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
+
+    fn settle(&self, store: &Store, id: &str) {
+        if store.get(id, "value").is_some() {
+            store.set(id, "value", Value::Object(self.filled(store, id)));
+        }
+    }
+}
+
+impl Control for Form {
     fn command(&self, args: &Value, _ctx: &NodeContext) -> Result<Command> {
         let given = args["values"].as_object().context("faltan los valores")?;
         let mut values = Map::new();
@@ -252,9 +265,11 @@ impl Control for Form {
         })
     }
 
-    fn logged(&self, payload: &Variant) -> String {
+    fn logged(&self, payload: &Variant, args: &Value) -> String {
         let mut shown = payload.to_json();
-        for field in self.fields.iter().filter(|field| field.is_secret()) {
+        let hidden = args["secret"].as_array().map_or(&[][..], Vec::as_slice);
+        let secret = |field: &&Field| field.is_secret() || hidden.iter().any(|k| *k == field.key);
+        for field in self.fields.iter().filter(secret) {
             shown[&field.key] = json!(HIDDEN);
         }
         shown.to_string()
@@ -265,40 +280,37 @@ impl Control for Form {
     }
 }
 
-struct FormNode(Arc<Form>);
+struct FormNode(Arc<Live<Form>>);
 
 #[async_trait]
 impl Node for FormNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        let store = &self.0.common.store;
-        if store.get(ctx.id(), "value").is_some() {
-            store.set(ctx.id(), "value", Value::Object(self.0.filled(ctx)));
-        }
-        serve(self.0.clone(), ctx);
+        serve(&self.0, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let form = &self.0;
-        receive(&mut msg, &form.common.store, ctx);
+        let live = &self.0;
+        live.receive(&mut msg, ctx);
+        let form = live.now();
         match msg.get("payload") {
             None | Some(Variant::Null) => {}
             Some(Variant::Object(payload)) => {
                 // Se suma a lo que ya había llegado. Cada campo lleva un número
                 // propio para que la página sepa cuáles son nuevos.
-                let mut fill = form.filled(ctx);
+                let mut fill = form.filled(&live.store, ctx.id());
                 for field in form.fields.iter().filter(|field| !field.is_secret()) {
                     if let Some(value) = payload.get(&field.key) {
                         let mark = fastrand::u32(..);
                         fill.insert(field.key.clone(), json!([mark, field.prefill(value)]));
                     }
                 }
-                form.common.show(&**form, Value::Object(fill), ctx).await;
+                live.show(Value::Object(fill), ctx).await;
             }
             Some(_) => tell(ctx, "msg.payload tiene que ser un objeto con los campos"),
         }
-        form.common.set_topic(&mut msg, ctx)?;
-        form.common.remember(&msg);
+        live.set_topic(&mut msg, ctx)?;
+        live.remember(&msg);
         Ok(())
     }
 }
@@ -320,10 +332,13 @@ mod tests {
         let flow = Flow::from_json(&flow.to_string()).unwrap();
         let cfg = flow.nodes.iter().find(|node| node.id == "form").unwrap();
         let form = Form {
-            common: Common::build(cfg, &Arc::default()).unwrap(),
             fields: read(cfg).unwrap(),
         };
-        let logged = form.logged(&json!({"ref": "L-1", "clave": "secreta"}).into());
+        let given = json!({"ref": "L-1", "clave": "secreta"}).into();
+        let logged = form.logged(&given, &json!({}));
         assert_eq!(logged, r#"{"ref":"L-1","clave":"(oculto)"}"#);
+        // Lo era en la pantalla que lo manda.
+        let logged = form.logged(&given, &json!({"secret": ["ref"]}));
+        assert_eq!(logged, r#"{"ref":"(oculto)","clave":"(oculto)"}"#);
     }
 }

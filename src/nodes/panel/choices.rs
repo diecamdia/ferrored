@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use super::control::{Command, Common, Control, receive, serve, tell};
+use super::control::{Command, Control, serve};
 use super::layout::{flag, number, text};
+use super::live::{Live, Widget, tell};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
@@ -96,7 +97,6 @@ impl Kind {
 }
 
 struct Choices {
-    common: Common,
     kind: Kind,
     options: Vec<Choice>,
     /// Se pueden elegir varias: el valor es un array.
@@ -107,18 +107,7 @@ struct Choices {
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    let kind = Kind::of(cfg);
-    let options = read(cfg.props.get("options"))?;
-    let dropdown = kind == Kind::Dropdown;
-    Ok(Box::new(ChoicesNode(Arc::new(Choices {
-        common: Common::build(cfg, store)?,
-        kind,
-        options: options.into_iter().map(|(choice, _)| choice).collect(),
-        multiple: dropdown && flag(cfg, "multiple", false),
-        clearable: dropdown && flag(cfg, "clearable", false),
-        // Como en Dashboard 2, los que no traen el campo dejan pasar.
-        passthru: flag(cfg, "passthru", true),
-    }))))
+    Ok(Box::new(ChoicesNode(Live::build(cfg, store)?)))
 }
 
 pub fn props(cfg: &NodeConfig) -> Value {
@@ -197,11 +186,61 @@ impl Choices {
     }
 }
 
-impl Control for Choices {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for Choices {
+    fn updates(kind: &str) -> &'static [&'static str] {
+        match kind {
+            "ui-dropdown" => &[
+                "options",
+                "label",
+                "multiple",
+                "chips",
+                "clearable",
+                "msgTrigger",
+            ],
+            "ui-radio-group" => &["options", "label", "columns"],
+            _ => &["options", "label"],
+        }
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        let kind = Kind::of(cfg);
+        let options = read(cfg.props.get("options"))?;
+        let dropdown = kind == Kind::Dropdown;
+        Ok(Choices {
+            kind,
+            options: options.into_iter().map(|(choice, _)| choice).collect(),
+            multiple: dropdown && flag(cfg, "multiple", false),
+            clearable: dropdown && flag(cfg, "clearable", false),
+            // Como en Dashboard 2, los que no traen el campo dejan pasar.
+            passthru: flag(cfg, "passthru", true),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
+
+    /// Con `multiple` el valor es un array, y sin él, no.
+    fn settle(&self, store: &Store, id: &str) {
+        let shown = store.get(id, "value").filter(|value| !value.is_null());
+        let shown = match shown.filter(|_| self.kind == Kind::Dropdown) {
+            Some(value) if self.multiple && !value.is_array() => json!([value]),
+            Some(Value::Array(mut values))
+                if !self.multiple && self.find(&json!(values)).is_none() =>
+            {
+                if values.is_empty() {
+                    Value::Null
+                } else {
+                    values.swap_remove(0)
+                }
+            }
+            _ => return,
+        };
+        store.set(id, "value", shown);
+    }
+}
+
+impl Control for Choices {
     fn command(&self, args: &Value, _ctx: &NodeContext) -> Result<Command> {
         let given = args.get("value").context("falta «value»")?;
         let chosen = |value: &Value| {
@@ -233,21 +272,29 @@ impl Control for Choices {
     }
 }
 
-struct ChoicesNode(Arc<Choices>);
+struct ChoicesNode(Arc<Live<Choices>>);
 
 #[async_trait]
 impl Node for ChoicesNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        serve(self.0.clone(), ctx);
+        serve(&self.0, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let choices = &self.0;
-        receive(&mut msg, &choices.common.store, ctx);
-        if choices.kind != Kind::Buttons && msg.get("options").is_some() {
-            tell(ctx, "msg.options no está soportado todavía");
+        let live = &self.0;
+        live.receive(&mut msg, ctx);
+        if live.now().kind != Kind::Buttons
+            && let Some(options) = msg.get("options").filter(|options| !options.is_null())
+        {
+            match options.to_json() {
+                options @ Value::Array(_) => {
+                    live.update(&Map::from_iter([("options".to_string(), options)]), ctx);
+                }
+                _ => tell(ctx, "msg.options tiene que ser un array"),
+            }
         }
+        let choices = live.now();
         if let Some(payload) = msg.get("payload") {
             let state = choices.select(&payload.to_json());
             if state.is_none() {
@@ -256,11 +303,11 @@ impl Node for ChoicesNode {
             // Con un valor que no conoce, el grupo de botones no marca ninguno
             // y los demás siguen como estaban.
             if let Some(state) = state.or((choices.kind == Kind::Buttons).then_some(Value::Null)) {
-                choices.common.show(&**choices, state, ctx).await;
+                live.show(state, ctx).await;
             }
         }
-        choices.common.set_topic(&mut msg, ctx)?;
-        choices.common.remember(&msg);
+        live.set_topic(&mut msg, ctx)?;
+        live.remember(&msg);
         if choices.passthru {
             ctx.send(msg).await;
         }

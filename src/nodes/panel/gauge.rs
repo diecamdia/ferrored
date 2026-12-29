@@ -6,9 +6,8 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::check_place;
-use super::control::{receive, tell};
 use super::layout::{flag, number, text};
+use super::live::{Live, Widget, tell};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
@@ -19,7 +18,6 @@ use crate::variant::Variant;
 struct Gauge {
     /// `None`: el payload.
     value: Option<TypedValue>,
-    store: Arc<Store>,
 }
 
 fn range(cfg: &NodeConfig) -> (f64, f64) {
@@ -30,19 +28,32 @@ fn range(cfg: &NodeConfig) -> (f64, f64) {
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    check_place(cfg)?;
-    let (min, max) = range(cfg);
-    if min >= max {
-        bail!("el mínimo ({min}) tiene que ser menor que el máximo ({max})");
+    Ok(Box::new(GaugeNode(Live::build(cfg, store)?)))
+}
+
+impl Widget for Gauge {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[
+            "label", "title", "gtype", "gstyle", "prefix", "suffix", "units", "icon", "segments",
+            "min", "max",
+        ]
     }
-    let value = match (text(cfg, "value"), text(cfg, "valueType")) {
-        ("", _) | (_, "") => None,
-        (value, kind) => Some(TypedValue::parse(&json!(value), kind)?),
-    };
-    Ok(Box::new(Gauge {
-        value,
-        store: store.clone(),
-    }))
+
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        let (min, max) = range(cfg);
+        if min >= max {
+            bail!("el mínimo ({min}) tiene que ser menor que el máximo ({max})");
+        }
+        let value = match (text(cfg, "value"), text(cfg, "valueType")) {
+            ("", _) | (_, "") => None,
+            (value, kind) => Some(TypedValue::parse(&json!(value), kind)?),
+        };
+        Ok(Gauge { value })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
 }
 
 pub fn props(cfg: &NodeConfig) -> Value {
@@ -89,11 +100,18 @@ pub fn props(cfg: &NodeConfig) -> Value {
     })
 }
 
+struct GaugeNode(Arc<Live<Gauge>>);
+
 #[async_trait]
-impl Node for Gauge {
+impl Node for GaugeNode {
+    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        self.0.start(ctx);
+        Ok(())
+    }
+
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        receive(&mut msg, &self.store, ctx);
-        if let Some(value) = &self.value {
+        self.0.receive(&mut msg, ctx);
+        if let Some(value) = &self.0.now().value {
             // Si no hay valor queda el payload, como en Dashboard 2.
             match value.eval(&msg, ctx.scopes())? {
                 Variant::Null => {}
@@ -106,7 +124,7 @@ impl Node for Gauge {
             if blank || !value.is_finite() {
                 tell(ctx, "el valor no es un número");
             } else {
-                self.store.set(ctx.id(), "value", json!(value));
+                self.0.store.set(ctx.id(), "value", json!(value));
             }
         }
         ctx.send(msg).await;

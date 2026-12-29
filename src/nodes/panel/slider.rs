@@ -6,8 +6,9 @@ use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::control::{Command, Common, Control, receive, serve, tell};
+use super::control::{Command, Control, serve};
 use super::layout::{flag, number, text};
+use super::live::{Live, Widget, tell};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
@@ -17,7 +18,6 @@ use crate::variant;
 use crate::variant::Variant;
 
 struct Slider {
-    common: Common,
     min: f64,
     max: f64,
     passthru: bool,
@@ -34,16 +34,7 @@ fn range(cfg: &NodeConfig) -> (f64, f64, f64) {
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    let (min, max, _) = range(cfg);
-    if min >= max {
-        bail!("el mínimo ({min}) tiene que ser menor que el máximo ({max})");
-    }
-    Ok(Box::new(SliderNode(Arc::new(Slider {
-        common: Common::build(cfg, store)?,
-        min,
-        max,
-        passthru: flag(cfg, "passthru", false),
-    }))))
+    Ok(Box::new(SliderNode(Live::build(cfg, store)?)))
 }
 
 pub fn props(cfg: &NodeConfig) -> Value {
@@ -66,11 +57,42 @@ pub fn props(cfg: &NodeConfig) -> Value {
     })
 }
 
-impl Control for Slider {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for Slider {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[
+            "label",
+            "thumbLabel",
+            "showTicks",
+            "min",
+            "step",
+            "max",
+            "iconPrepend",
+            "iconAppend",
+            "color",
+            "colorTrack",
+            "colorThumb",
+            "showTextField",
+        ]
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        let (min, max, _) = range(cfg);
+        if min >= max {
+            bail!("el mínimo ({min}) tiene que ser menor que el máximo ({max})");
+        }
+        Ok(Slider {
+            min,
+            max,
+            passthru: flag(cfg, "passthru", false),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
+}
+
+impl Control for Slider {
     fn command(&self, args: &Value, _ctx: &NodeContext) -> Result<Command> {
         let value = args["value"].as_f64().context("falta un número")?;
         if !(self.min..=self.max).contains(&value) {
@@ -97,18 +119,18 @@ pub fn plain(value: f64) -> Value {
     }
 }
 
-struct SliderNode(Arc<Slider>);
+struct SliderNode(Arc<Live<Slider>>);
 
 #[async_trait]
 impl Node for SliderNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        serve(self.0.clone(), ctx);
+        serve(&self.0, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
         let slider = &self.0;
-        receive(&mut msg, &slider.common.store, ctx);
+        slider.receive(&mut msg, ctx);
         if let Some(payload) = msg.get("payload") {
             // `to_number` cuenta el texto vacío como un cero.
             let blank = payload.as_str().is_some_and(|text| text.trim().is_empty());
@@ -117,11 +139,11 @@ impl Node for SliderNode {
                 tell(ctx, "msg.payload no es un número");
                 return Ok(());
             }
-            slider.common.show(&**slider, plain(value), ctx).await;
+            slider.show(plain(value), ctx).await;
         }
-        slider.common.remember(&msg);
-        if slider.passthru {
-            slider.common.set_topic(&mut msg, ctx)?;
+        slider.remember(&msg);
+        if slider.now().passthru {
+            slider.set_topic(&mut msg, ctx)?;
             ctx.send(msg).await;
         }
         Ok(())

@@ -31,7 +31,7 @@ function entry(props, context, field, { read, write, extra = [], lockOffline = f
   let dirty = false;
   let connected = false;
   let gone = false;
-  let timer;
+  let timer = null;
   /** Lo que va de camino, para no mandarlo otra vez al salir del campo. */
   let flying = null;
   /** Se ha borrado con el aspa: como en Dashboard 2, sale un nulo. */
@@ -59,19 +59,20 @@ function entry(props, context, field, { read, write, extra = [], lockOffline = f
       field.disabled = lockOffline ? !on : !allowed;
       field.readOnly = !on;
       for (const button of [clear, ...extra.flatMap((part) => [...part.querySelectorAll('button')])]) if (button) button.disabled = !on;
-      if (!on) clearTimeout(timer);
+      if (!on) stop();
     },
   });
 
+  const stop = () => { clearTimeout(timer); timer = null; };
   const submit = async () => {
-    clearTimeout(timer);
+    stop();
     if (gone || !connected) return;
     const now = cleared ? { value: null } : read();
     complain(now.problem ?? '');
     if (now.problem) return;
     const text = field.value;
     flying = text;
-    const ok = await own.send({ value: now.value });
+    const ok = await own.send({ value: now.value, secret: field.type === 'password' });
     if (flying === text) flying = null;
     // Si mientras tanto se ha seguido escribiendo, lo nuevo sigue sin enviar.
     if (ok && field.value === text) { dirty = false; show(); }
@@ -83,7 +84,7 @@ function entry(props, context, field, { read, write, extra = [], lockOffline = f
     if (clear) clear.hidden = false;
     complain('');
     settle();
-    clearTimeout(timer);
+    stop();
     if (typeof props.delay === 'number') timer = setTimeout(submit, props.delay);
   };
 
@@ -93,7 +94,7 @@ function entry(props, context, field, { read, write, extra = [], lockOffline = f
       if (props.onEnter) submit();
     } else if (event.key === 'Escape' && dirty) {
       event.stopPropagation();
-      clearTimeout(timer);
+      stop();
       dirty = false;
       complain('');
       own.forget();
@@ -115,11 +116,15 @@ function entry(props, context, field, { read, write, extra = [], lockOffline = f
     if (props.onClear) submit();
   });
 
+  const { busy } = own;
   return Object.assign(own, {
     edited,
-    destroy() { gone = true; clearTimeout(timer); },
-    draft: () => (dirty ? { text: field.value, focused: field === document.activeElement } : null),
+    busy: () => Boolean(timer) || busy(),
+    destroy() { gone = true; stop(); },
+    draft: () => (dirty ? { text: field.value, type: field.type, focused: field === document.activeElement } : null),
     restore(draft) {
+      // Una contraseña a medias no puede acabar a la vista.
+      if (draft.type === 'password' && field.type !== 'password') return;
       field.value = draft.text;
       dirty = true;
       if (clear) clear.hidden = false;

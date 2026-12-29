@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use super::check_place;
-use super::control::{receive, tell};
 use super::history::{Axis, Limits, NewPoint, X};
 use super::layout::{flag, number, text};
+use super::live::{receive, tell};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::{Msg, get_path};
@@ -293,6 +293,10 @@ impl Node for Chart {
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
         receive(&mut msg, &self.store, ctx);
+        if msg.get("ui_update").is_some() {
+            // Son opciones de ECharts, y aquí las gráficas no las pinta ECharts.
+            tell(ctx, "msg.ui_update no está soportado en las gráficas");
+        }
         if self.supported {
             self.draw(&msg, ctx);
         }

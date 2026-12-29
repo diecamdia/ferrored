@@ -29,6 +29,7 @@ function create(spec, id, maxLength, touched) {
       get: () => chosen,
       set(value) { chosen = value ?? []; list.set(chosen); },
       enable: list.enable,
+      busy: () => list.isOpen,
       destroy: list.destroy,
     };
   }
@@ -137,7 +138,8 @@ export function form(props, context) {
     if (first) { first.focus(); return; }
     busy = true;
     buttons();
-    const ok = await own.send({ values });
+    const secret = rows.filter(({ spec }) => spec.type === 'password').map(({ spec }) => spec.key);
+    const ok = await own.send({ values, secret });
     busy = false;
     buttons();
     if (!ok) return;
@@ -151,17 +153,23 @@ export function form(props, context) {
   }
 
   clean();
+  const { busy: sending } = own;
   return Object.assign(own, {
+    busy: () => rows.some(({ field }) => field.busy?.()) || sending(),
     destroy() { for (const { field } of rows) field.destroy?.(); },
     draft() {
-      const written = rows.filter((row) => row.touched);
-      return written.length ? { values: Object.fromEntries(written.map(({ spec, field }) => [spec.key, field.get()])) } : null;
+      const used = rows.filter((row) => row.touched || row.applied !== null);
+      return used.length ? used.map(({ spec, field, touched, applied }) => ({ key: spec.key, type: spec.type, value: field.get(), touched, applied })) : null;
     },
-    restore({ values }) {
-      for (const row of rows) {
-        if (!Object.hasOwn(values, row.spec.key)) continue;
-        row.touched = true;
-        row.field.set(values[row.spec.key]);
+    restore(written) {
+      for (const { key, type, value, touched, applied } of written) {
+        const row = rows.find(({ spec }) => spec.key === key);
+        // Lo escrito para otra clase de campo ya no sirve.
+        if (!row || row.spec.type !== type) continue;
+        // Si mientras tanto ha llegado algo nuevo para él, vale eso.
+        if (!touched && applied !== row.applied) continue;
+        row.touched = touched;
+        row.field.set(value);
       }
     },
   });

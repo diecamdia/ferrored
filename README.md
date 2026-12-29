@@ -115,22 +115,22 @@ la vez, varios hilos.
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
 | `ui-base`, `ui-page`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija y cuaderno; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, pestañas, grupos como diálogo, clases CSS, `msg` a la página (`ui-control`) |
-| `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata, `msg.ui_update` |
-| `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos, `msg.ui_update` |
-| `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | `msg.ui_update` |
-| `ui-slider` | con la feature `panel`: mínimo, máximo, paso, al soltar o mientras se mueve (`outs`), `passthru`, campo de texto, colores | vertical, mínimo mayor que el máximo, `msg.ui_update` |
-| `ui-dropdown` | con la feature `panel`: una lista de la que se elige una opción o varias (`multiple`), quitar lo elegido, buscar escribiendo, enviar al cambiar o al cerrar (`msgTrigger`), `passthru` | `msg.options`, `msg.ui_update` |
-| `ui-radio-group` | con la feature `panel`: opciones a la vista en columnas, `passthru` | `msg.options`, `msg.ui_update` |
-| `ui-button-group` | con la feature `panel`: botones con texto, icono y color, valores con tipo, `passthru` | `msg.ui_update` |
-| `ui-text-input` | con la feature `panel`: texto, varias líneas, contraseña, correo, número, color, fecha, hora, semana y mes; enviar al salir, con Intro, tras una espera o al borrar; icono, `passthru` | `msg.ui_update` |
-| `ui-number-input` | con la feature `panel`: mínimo, máximo, paso, botones de sumar y restar, enviar al salir, con Intro o tras una espera, icono, `passthru` | `msg.ui_update` |
-| `ui-form` | con la feature `panel`: campos de texto, varias líneas, contraseña, correo, número, fecha, hora, casilla, interruptor y listas de una o varias opciones; obligatorios, dos columnas, vaciar al enviar, rellenar con `msg.payload` | campos de fichero, `msg.ui_update` |
+| `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata |
+| `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos |
+| `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | |
+| `ui-slider` | con la feature `panel`: mínimo, máximo, paso, al soltar o mientras se mueve (`outs`), `passthru`, campo de texto, colores | vertical, mínimo mayor que el máximo |
+| `ui-dropdown` | con la feature `panel`: una lista de la que se elige una opción o varias (`multiple`), quitar lo elegido, buscar escribiendo, enviar al cambiar o al cerrar (`msgTrigger`), `passthru`, `msg.options` | |
+| `ui-radio-group` | con la feature `panel`: opciones a la vista en columnas, `passthru`, `msg.options` | |
+| `ui-button-group` | con la feature `panel`: botones con texto, icono y color, valores con tipo, `passthru` | |
+| `ui-text-input` | con la feature `panel`: texto, varias líneas, contraseña, correo, número, color, fecha, hora, semana y mes; enviar al salir, con Intro, tras una espera o al borrar; icono, `passthru` | |
+| `ui-number-input` | con la feature `panel`: mínimo, máximo, paso, botones de sumar y restar, enviar al salir, con Intro o tras una espera, icono, `passthru` | |
+| `ui-form` | con la feature `panel`: campos de texto, varias líneas, contraseña, correo, número, fecha, hora, casilla, interruptor y listas de una o varias opciones; obligatorios, dos columnas, vaciar al enviar, rellenar con `msg.payload` | campos de fichero |
 | `ui-table` | con la feature `panel`: añadir o sustituir filas, propiedad que las identifica, columnas elegidas o sacadas de los datos, ordenar, buscar, páginas, elegir una fila o varias, y celdas con fecha, enlace, color, sí o no, barra, minigráfica, botón, número de fila e imagen; fichas en pantallas estrechas | HTML en las celdas (sale como texto) |
-| `ui-progress` | con la feature `panel`: barra de 0 a 100 con texto y color | `msg.ui_update`, colores de Vuetify como `green-darken-2` |
-| `ui-notification` | con la feature `panel`: siete sitios, tiempo y cuenta atrás, cerrar, confirmar, pedir un dato, `msg.show`, una sola pantalla con `msg._client.socketId` | HTML (sale como texto), `msg.ui_update` |
+| `ui-progress` | con la feature `panel`: barra de 0 a 100 con texto y color | colores de Vuetify como `green-darken-2` |
+| `ui-notification` | con la feature `panel`: siete sitios, tiempo y cuenta atrás, cerrar, confirmar, pedir un dato, `msg.show`, una sola pantalla con `msg._client.socketId` | HTML (sale como texto) |
 | `ui-spacer` | con la feature `panel`: un hueco en un grupo | |
-| `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante, `msg.ui_update` |
-| `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` (ECharts), formato del eje X, forma de los puntos |
+| `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante |
+| `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` y `msg.ui_update` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
@@ -1546,7 +1546,9 @@ depender de un navegador ni de la red.
 - Si se corta la conexión, la página lo dice arriba, atenúa los valores, que son
   de antes, y vuelve a conectar sola. Un corte sin cierre (un cable suelto) se
   nota en unos 12 segundos, o en 2 si se intenta mandar algo.
-- `msg.enabled` y `msg.visible` deshabilitan y esconden cualquier widget.
+- `msg.enabled` y `msg.visible` deshabilitan y esconden cualquier widget, y
+  `msg.ui_update` cambia en marcha su texto, sus colores, sus límites o sus
+  opciones, con los nombres de Dashboard 2.
 
 ### Las órdenes
 
@@ -1632,6 +1634,15 @@ apretado, la orden de soltar no llega.
   Dashboard 2, el grupo de botones se queda sin marcar y los demás no cambian.
 - Los valores de un interruptor o un botón que salen del contexto se leen al
   mandar, no al desplegar. `msg.payload` no numérico en un deslizador da un aviso.
+- `msg.ui_update` cambia los mismos campos que en Dashboard 2 y se queda tras un
+  despliegue, hasta reiniciar ferrored. Pasa por las mismas comprobaciones que la
+  configuración del nodo: si algo no vale (un mínimo mayor que el máximo, unas
+  opciones que no son una lista), avisa y no cambia nada. Lo que Dashboard 2
+  olvida al recargar la página, aquí se queda. Hasta 200 000 caracteres por
+  widget. Con `msg._client.socketId` en un `ui-notification`, vale para ese aviso
+  en esa pantalla.
+- Un widget que alguien está usando (arrastrando, con la lista abierta) cambia de
+  aspecto al soltarlo, y lo que se está escribiendo en él no se pierde.
 - `msg._client` no lleva `clientId`.
 - Las gráficas usan uPlot y no ECharts, así que `chartOptions` no vale. Las de
   tarta, rosquilla e histograma dejan un recuadro que lo dice; el mensaje sigue

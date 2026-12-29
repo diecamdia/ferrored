@@ -188,7 +188,8 @@ export function dropdown(props, context) {
     enable(on) { list.enable(on); },
   });
   const send = (values) => own.send({ value: multiple ? values : values[0] ?? null });
-  return Object.assign(own, { destroy: list.destroy });
+  const { busy } = own;
+  return Object.assign(own, { destroy: list.destroy, busy: () => list.isOpen || busy() });
 }
 
 export function radioGroup(props, context) {

@@ -10,8 +10,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::control::{Command, Common, Control, receive, serve, tell};
+use super::control::{Command, Control, serve};
 use super::layout::{flag, number, text};
+use super::live::{Live, Widget, tell};
 use super::rows::{MAX_ROW, MAX_ROWS, Rows};
 use super::store::Store;
 use crate::flow::NodeConfig;
@@ -27,14 +28,14 @@ enum Selection {
 }
 
 struct Table {
-    common: Common,
+    store: Arc<Store>,
     selection: Selection,
     /// Las columnas de botones, por su `key`.
     buttons: Vec<String>,
 }
 
 struct TableNode {
-    table: Arc<Table>,
+    table: Arc<Live<Table>>,
     append: bool,
     unique: String,
 }
@@ -76,13 +77,8 @@ pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
             cfg.label()
         );
     }
-    let buttons = columns.iter().filter(|c| field(c, "type") == "button");
     Ok(Box::new(TableNode {
-        table: Arc::new(Table {
-            common: Common::build(cfg, store)?,
-            selection: selection(cfg),
-            buttons: buttons.map(|c| field(c, "key").to_string()).collect(),
-        }),
+        table: Live::build(cfg, store)?,
         append: text(cfg, "action") != "replace",
         unique: text(cfg, "uniqueKey").trim().to_string(),
     }))
@@ -133,16 +129,32 @@ pub fn props(cfg: &NodeConfig) -> Value {
     })
 }
 
-impl Control for Table {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for Table {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[]
     }
 
+    fn read(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Self> {
+        let columns = columns(cfg).iter();
+        let buttons = columns.filter(|c| field(c, "type") == "button");
+        Ok(Table {
+            store: store.clone(),
+            selection: selection(cfg),
+            buttons: buttons.map(|c| field(c, "key").to_string()).collect(),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
+}
+
+impl Control for Table {
     fn command(&self, args: &Value, ctx: &NodeContext) -> Result<Command> {
         let find = |number: &Value| -> Result<Value> {
             let number = number.as_u64().context("falta la fila")?;
-            let rows = &self.common.store;
-            rows.row(ctx.id(), number).context("esa fila ya no está")
+            let row = self.store.row(ctx.id(), number);
+            row.context("esa fila ya no está")
         };
         let action = args["action"].as_str().unwrap_or_default();
         let mut msg = Msg::new();
@@ -181,13 +193,13 @@ impl Control for Table {
 #[async_trait]
 impl Node for TableNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        serve(self.table.clone(), ctx);
+        serve(&self.table, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let store = &self.table.common.store;
-        receive(&mut msg, store, ctx);
+        let store = &self.table.store;
+        self.table.receive(&mut msg, ctx);
         let given = match msg.get("payload") {
             // Un mensaje que solo cambia `enabled`, por ejemplo.
             None => return Ok(()),

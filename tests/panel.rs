@@ -1696,3 +1696,180 @@ async fn notifications_check_what_is_written() {
         assert!(error.contains(expected), "«{error}» no dice «{expected}»");
     }
 }
+
+impl Server {
+    /// Manda un mensaje entero al widget de [`input`].
+    async fn message(&self, fields: Value) {
+        let mut msg = ferrored::Msg::new();
+        for (key, value) in fields.as_object().unwrap() {
+            msg.set(key, value.clone()).unwrap();
+        }
+        self.runtime.send("w", msg).await.unwrap();
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn ui_update_changes_how_it_looks_and_what_it_accepts() {
+    let flow = input("ui-slider", json!({"min": 0, "max": 10, "step": 1}));
+    let mut server = start(flow.clone(), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    server
+        .message(json!({"payload": 4, "ui_update": {"max": "50", "label": 7}}))
+        .await;
+    let values = browser.next("values").await["values"]["w"].clone();
+    assert_eq!(values["value"], 4);
+    assert_eq!(values["props"]["max"], 50.0);
+    assert_eq!(values["props"]["label"], "7");
+    browser.order("w", json!({"value": 40})).await.unwrap();
+    assert_eq!(server.arrival().await.get("payload"), Some(&variant!(40)));
+    // Lo que no vale no cambia nada, y lo demás de un mensaje con campos que no
+    // existen, sí.
+    for update in [
+        json!({"max": -1, "label": "no"}),
+        json!("texto"),
+        json!({"className": "x"}),
+    ] {
+        server.message(json!({"ui_update": update})).await;
+        assert_eq!(server.shown().await["props"]["label"], "7");
+    }
+    server
+        .message(json!({"ui_update": {"nada": 1, "color": "red"}}))
+        .await;
+    assert_eq!(server.shown().await["props"]["color"], "red");
+    // Sigue tras un despliegue, encima de lo que traiga el nodo.
+    server.redeploy(flow).await;
+    let shown = server.shown().await;
+    assert_eq!(shown["props"]["max"], 50.0);
+    let mut browser = Browser::connect(server.addr).await;
+    browser.order("w", json!({"value": 45})).await.unwrap();
+    server.arrival().await;
+    // Si con el nodo nuevo ya no vale, se olvida.
+    let other = input("ui-slider", json!({"min": 60, "max": 100}));
+    server.redeploy(other).await;
+    assert_eq!(server.shown().await["props"], Value::Null);
+}
+
+#[tokio::test]
+async fn options_can_change() {
+    let flow = input("ui-dropdown", json!({"options": ["a", "b"]}));
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    server
+        .message(json!({"options": ["b", {"label": "C", "value": 3}], "payload": 3}))
+        .await;
+    assert_eq!(server.shown().await["value"], 3);
+    browser.order("w", json!({"value": "b"})).await.unwrap();
+    server.arrival().await;
+    assert!(browser.order("w", json!({"value": "a"})).await.is_err());
+    // El valor pasa a ser un array, y vuelve.
+    server
+        .message(json!({"ui_update": {"multiple": true}}))
+        .await;
+    assert_eq!(server.shown().await["value"], json!(["b"]));
+    browser
+        .order("w", json!({"value": ["b", 3]}))
+        .await
+        .unwrap();
+    server.arrival().await;
+    server
+        .message(json!({"ui_update": {"multiple": false}}))
+        .await;
+    assert_eq!(server.shown().await["value"], "b");
+    let bad = json!({"ui_update": {"options": "x"}, "options": {"a": 1}});
+    server.message(bad).await;
+    assert_eq!(
+        server.shown().await["props"]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn form_fields_can_change() {
+    let mut server = start(form(json!({})), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let options = json!([{"label": "Uno", "key": "uno", "type": "text", "required": true}]);
+    server
+        .message(json!({"ui_update": {"options": options, "label": "Otro"}}))
+        .await;
+    let props = server.shown().await["props"].clone();
+    assert_eq!(props["label"], "Otro");
+    assert_eq!(props["fields"][0]["key"], "uno");
+    let args = json!({"values": {"uno": "1"}, "secret": []});
+    browser.order("w", args).await.unwrap();
+    assert_eq!(
+        server.arrival().await.get("payload"),
+        Some(&variant!({"uno": "1"}))
+    );
+}
+
+#[tokio::test]
+async fn an_input_can_become_a_password() {
+    let flow = input("ui-text-input", json!({"mode": "text"}));
+    let mut server = start(flow, PanelSettings::default()).await;
+    server.message(json!({"payload": "a la vista"})).await;
+    server
+        .message(json!({"ui_update": {"mode": "password"}}))
+        .await;
+    assert_eq!(server.shown().await["value"], "");
+    server.message(json!({"ui_update": {"mode": "text"}})).await;
+    // Escrito cuando todavía lo era.
+    let mut browser = Browser::connect(server.addr).await;
+    let args = json!({"value": "secreta", "secret": true});
+    browser.order("w", args).await.unwrap();
+    server.arrival().await;
+    assert_eq!(server.shown().await["value"], "");
+}
+
+#[tokio::test]
+async fn gauges_change_their_scale() {
+    let flow = input("ui-gauge", json!({"title": "Presión", "min": 0, "max": 10}));
+    let server = start(flow, PanelSettings::default()).await;
+    server
+        .message(json!({"ui_update": {"label": "Caudal", "max": 90, "segments": [{"from": "5", "color": "red"}]}}))
+        .await;
+    let props = server.shown().await["props"].clone();
+    assert_eq!(props["label"], "Caudal");
+    assert_eq!(props["max"], 90.0);
+    assert_eq!(props["segments"][0]["from"], 5.0);
+}
+
+#[tokio::test]
+async fn a_notification_can_change_for_one_screen() {
+    let fields = json!({"allowDismiss": true, "allowConfirm": false, "displayTime": "0"});
+    let mut server = start(notification(fields), PanelSettings::default()).await;
+    let mut one = Browser::connect(server.addr).await;
+    one.next("layout").await;
+    server
+        .message(json!({"payload": "hola", "ui_update": {"allowConfirm": true, "color": "red"}}))
+        .await;
+    server.arrival().await;
+    let props = one.next("values").await["values"]["w"]["props"].clone();
+    assert_eq!(props["confirm"], "Confirmar");
+    assert_eq!(props["color"], "red");
+    let event = one.next("events").await["events"][0].clone();
+    assert_eq!(event["props"], Value::Null);
+    let args = json!({"close": "confirm_clicked", "mark": event["mark"]});
+    one.order("w", args).await.unwrap();
+    // Solo para esa pantalla: no se guarda.
+    let mut msg = server.arrival().await;
+    msg.set("payload", "a ti").unwrap();
+    msg.set(
+        "ui_update",
+        json!({"allowConfirm": false, "allowDismiss": false}),
+    )
+    .unwrap();
+    server.runtime.send("w", msg).await.unwrap();
+    server.arrival().await;
+    let event = one.next("events").await["events"][0].clone();
+    assert_eq!(event["props"]["confirm"], Value::Null);
+    for close in ["confirm_clicked", "dismiss_clicked"] {
+        let args = json!({"close": close, "mark": event["mark"]});
+        assert!(one.order("w", args).await.is_err());
+    }
+    assert_eq!(server.shown().await["props"]["confirm"], "Confirmar");
+}

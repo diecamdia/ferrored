@@ -1308,7 +1308,7 @@
         "type": "function",
         "z": "f1a0c0de00000028",
         "name": "botón o fila",
-        "func": "const lote = msg.payload;\nif (msg.action === 'button_click') {\n    // Con la misma referencia, sustituye a la fila que había.\n    const hecho = Math.min(100, lote.hecho + 25);\n    const aviso = hecho === 100 ? { payload: `El lote ${lote.referencia} está terminado.` } : null;\n    return [{ payload: { ...lote, hecho } }, null, aviso];\n}\nreturn [null, { payload: lote.hecho }];",
+        "func": "const lote = msg.payload;\nif (msg.action === 'button_click') {\n    // Con la misma referencia, sustituye a la fila que había.\n    const hecho = Math.min(100, lote.hecho + 25);\n    const aviso = hecho === 100 ? { payload: `El lote ${lote.referencia} está terminado.` } : null;\n    return [{ payload: { ...lote, hecho } }, null, aviso];\n}\nconst color = lote.hecho === 100 ? 'success' : 'primary';\nreturn [null, { payload: lote.hecho, ui_update: { label: `Lote ${lote.referencia}`, color } }];",
         "outputs": 3,
         "timeout": 0,
         "noerr": 0,
