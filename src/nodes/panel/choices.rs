@@ -71,7 +71,7 @@ fn plain(value: &Value) -> String {
 }
 
 /// La igualdad de JavaScript entre valores de JSON: 1 y 1.0 son lo mismo.
-fn same(a: &Value, b: &Value) -> bool {
+pub fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
         _ => a == b,

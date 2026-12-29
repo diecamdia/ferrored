@@ -1158,3 +1158,267 @@ async fn invalid_options_are_rejected() {
         assert!(error.contains(expected), "«{error}» no dice «{expected}»");
     }
 }
+
+#[tokio::test]
+async fn text_input_checks_what_is_written() {
+    let flow = input("ui-text-input", json!({"mode": "email"}));
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    for value in [json!("ana@nave"), json!(""), json!(null)] {
+        browser.order("w", json!({"value": value})).await.unwrap();
+        let msg = server.arrival().await;
+        assert_eq!(msg.get("payload").unwrap().to_json(), value);
+        let shown = server.shown().await["value"].clone();
+        assert_eq!(shown, value.as_str().unwrap_or_default());
+    }
+    for (value, expected) in [
+        (json!("ana"), "no es una dirección de correo"),
+        (json!(7), "falta un texto"),
+        (json!("a".repeat(10_001)), "pasa de 10000 caracteres"),
+    ] {
+        let refused = browser.order("w", json!({"value": value})).await;
+        let reason = refused.unwrap_err();
+        assert!(reason.contains(expected), "«{reason}»");
+    }
+    assert!(browser.order("w", json!({})).await.is_err());
+    server.assert_no_arrivals();
+}
+
+/// Lo que llega a la entrada se enseña, y las órdenes llevan el resto del
+/// último mensaje.
+#[tokio::test]
+async fn text_input_follows_its_input() {
+    let fields = json!({"mode": "textarea", "passthru": true, "sendOnBlur": false, "height": "4"});
+    let mut server = start(input("ui-text-input", fields), PanelSettings::default()).await;
+    let props = server.described().await;
+    assert_eq!(
+        (&props["onBlur"], &props["rows"]),
+        (&json!(true), &json!(4.0))
+    );
+    let mut msg = ferrored::Msg::with_payload(variant!("<b>dos</b>\nlíneas"));
+    msg.set("topic", variant!("nota")).unwrap();
+    server.runtime.send("w", msg).await.unwrap();
+    server.arrival().await;
+    assert_eq!(server.shown().await["value"], "<b>dos</b>\nlíneas");
+    let mut browser = Browser::connect(server.addr).await;
+    let args = json!({"value": "otra"});
+    browser.order("w", args).await.unwrap();
+    assert_eq!(server.arrival().await.get("topic"), Some(&variant!("nota")));
+    // Lo que no es texto se enseña como texto, y lo muy largo se corta.
+    server.feed(json!([{"a": 1}])).await;
+    assert_eq!(server.shown().await["value"], "{\"a\":1}");
+    server.feed(json!(["ñ".repeat(10_005)])).await;
+    let shown = server.shown().await;
+    assert_eq!(shown["value"].as_str().unwrap().chars().count(), 10_000);
+}
+
+/// Una contraseña sale hacia el flujo, y nada más: ninguna pantalla la recibe.
+#[tokio::test]
+async fn passwords_are_not_shown() {
+    let fields = json!({"mode": "password", "passthru": true});
+    let mut server = start(input("ui-text-input", fields), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let args = json!({"value": "secreta"});
+    browser.order("w", args).await.unwrap();
+    assert_eq!(
+        server.arrival().await.get("payload"),
+        Some(&variant!("secreta"))
+    );
+    assert_eq!(server.shown().await["value"], "");
+    server.feed(json!(["otra"])).await;
+    assert_eq!(server.shown().await["value"], "");
+    // Lo que ya se veía deja de verse si el campo pasa a ser de contraseña.
+    let plain = input("ui-text-input", json!({"passthru": true}));
+    server.redeploy(plain).await;
+    server.feed(json!(["a la vista"])).await;
+    assert_eq!(server.shown().await["value"], "a la vista");
+    let secret = input("ui-text-input", json!({"mode": "password"}));
+    server.redeploy(secret).await;
+    assert_eq!(server.shown().await["value"], "");
+}
+
+#[tokio::test]
+async fn number_input_only_sends_values_in_range() {
+    let fields = json!({"min": "0", "max": "10", "step": "0.5", "passthru": true});
+    let mut server = start(input("ui-number-input", fields), PanelSettings::default()).await;
+    assert_eq!(server.described().await["step"], 0.5);
+    let mut browser = Browser::connect(server.addr).await;
+    for value in [json!(2.5), json!(10), json!(null)] {
+        browser.order("w", json!({"value": value})).await.unwrap();
+        let msg = server.arrival().await;
+        assert_eq!(msg.get("payload").unwrap().to_json(), value);
+        assert_eq!(server.shown().await["value"], value);
+    }
+    for value in [json!(10.1), json!(-1), json!("5"), json!([5])] {
+        let refused = browser.order("w", json!({"value": value})).await;
+        assert!(refused.is_err(), "{value}");
+    }
+    // De la entrada vale también lo que está fuera de los límites, como en
+    // Dashboard 2; lo que no es un número no cambia nada.
+    server.feed(json!(["12", "nada"])).await;
+    assert_eq!(server.shown().await["value"], 12);
+    server.feed(json!([""])).await;
+    assert_eq!(server.shown().await["value"], Value::Null);
+}
+
+/// Un formulario con un campo de cada clase.
+fn form(fields: Value) -> Value {
+    let mut form = json!({
+        "options": [
+            {"label": "Referencia", "key": "ref", "type": "text", "required": true},
+            {"label": "Kilos", "key": "kilos", "type": "number", "required": false},
+            {"label": "Envase", "key": "envase", "type": "dropdown", "required": false},
+            {"label": "Destinos", "key": "destinos", "type": "multiselect", "required": false},
+            {"label": "Clave", "key": "clave", "type": "password", "required": false},
+            {"label": "Día", "key": "dia", "type": "date", "required": false},
+            {"label": "Urgente", "key": "urgente", "type": "switch", "required": true}],
+        "dropdownOptions": [
+            {"dropdown": "envase", "value": "lata", "label": "Lata"},
+            {"dropdown": "envase", "value": "brik", "label": ""},
+            {"dropdown": "destinos", "value": "es", "label": "España"},
+            {"dropdown": "destinos", "value": "pt", "label": "Portugal"}],
+    });
+    let extra = fields.as_object().unwrap().clone();
+    form.as_object_mut().unwrap().extend(extra);
+    input("ui-form", form)
+}
+
+#[tokio::test]
+async fn form_sends_all_its_fields_together() {
+    let mut server = start(form(json!({})), PanelSettings::default()).await;
+    let props = server.described().await;
+    assert_eq!(
+        props["fields"][2]["options"][1],
+        json!({"label": "brik", "value": "brik"})
+    );
+    let mut msg = ferrored::Msg::new();
+    msg.set("topic", variant!("lote")).unwrap();
+    server.runtime.send("w", msg).await.unwrap();
+    // El mensaje de antes no sale por ningún sitio: se espera a su efecto.
+    sleep(Duration::from_millis(100)).await;
+
+    let mut browser = Browser::connect(server.addr).await;
+    let args = json!({"values": {"ref": "L-1", "otro": "no está"}});
+    browser.order("w", args).await.unwrap();
+    let msg = server.arrival().await;
+    assert_eq!(
+        msg.get("payload").unwrap().to_json(),
+        json!({"ref": "L-1", "kilos": null, "envase": "", "destinos": [], "clave": "", "dia": "",
+            "urgente": false})
+    );
+    assert_eq!(msg.get("topic"), Some(&variant!("lote")));
+    assert_eq!(msg.get("_event"), Some(&variant!("submit")));
+
+    let full = json!({"ref": "L-2", "kilos": 12.5, "envase": "lata", "destinos": ["es", "pt"],
+        "clave": "secreta", "dia": "2026-12-29", "urgente": true});
+    browser.order("w", json!({"values": full})).await.unwrap();
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("payload").unwrap().to_json(), full);
+    assert_eq!(server.shown().await, Value::Null, "enviar no guarda nada");
+}
+
+#[tokio::test]
+async fn form_checks_each_field() {
+    let mut server = start(form(json!({})), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    for (field, value, expected) in [
+        ("ref", json!(""), "«Referencia»: hay que rellenarlo"),
+        ("ref", json!(7), "«Referencia»: no es un texto"),
+        ("ref", json!("a".repeat(10_001)), "pasa de 10000"),
+        ("kilos", json!("12"), "«Kilos»: no es un número"),
+        ("envase", json!("saco"), "no es una de las opciones"),
+        ("destinos", json!(["fr"]), "no es una de las opciones"),
+        ("destinos", json!(["es", "es", "es"]), "no es una de las"),
+        ("destinos", json!("es"), "se esperaba un array"),
+        ("dia", json!("mañana"), "«Día»: no es una fecha"),
+        ("urgente", json!("sí"), "se esperaba sí o no"),
+    ] {
+        let mut values = json!({"ref": "L-1"});
+        values[field] = value;
+        let refused = browser.order("w", json!({"values": values})).await;
+        let reason = refused.unwrap_err();
+        assert!(reason.contains(expected), "«{reason}» no dice «{expected}»");
+    }
+    assert!(browser.order("w", json!({"values": [1]})).await.is_err());
+    server.assert_no_arrivals();
+}
+
+/// Un mensaje rellena los campos, sumándose a los de antes. La contraseña no
+/// llega a las pantallas.
+#[tokio::test]
+async fn form_is_filled_from_its_input() {
+    let mut server = start(form(json!({})), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    let filled = |shown: &Value| {
+        let fields = shown["value"].as_object().unwrap().clone();
+        Value::Object(fields.into_iter().map(|(k, v)| (k, v[1].clone())).collect())
+    };
+    server
+        .send(
+            "w",
+            variant!({"ref": 7, "clave": "x", "otro": 1, "envase": "saco", "urgente": true}),
+        )
+        .await;
+    let first = browser.next("values").await["values"]["w"].clone();
+    assert_eq!(
+        filled(&first),
+        json!({"ref": "7", "envase": null, "urgente": true})
+    );
+    server
+        .send("w", variant!({"kilos": "3", "destinos": ["pt", "fr"]}))
+        .await;
+    let second = browser.next("values").await["values"]["w"].clone();
+    assert_eq!(second["value"]["ref"], first["value"]["ref"], "la misma");
+    assert_eq!(filled(&second)["destinos"], json!(["pt"]));
+    assert_eq!(filled(&second)["kilos"], 3.0);
+    // Al desplegar, un campo que ya no está se olvida.
+    let only = json!({"options": [{"label": "", "key": "kilos", "type": "number"}]});
+    server.redeploy(form(only)).await;
+    assert_eq!(filled(&server.shown().await), json!({"kilos": 3.0}));
+}
+
+#[tokio::test]
+async fn invalid_inputs_are_rejected() {
+    let field = |key: &str, kind: &str| json!({"label": "Kilos", "key": key, "type": kind});
+    for (kind, fields, expected) in [
+        ("ui-text-input", json!({"mode": "file"}), "«file»"),
+        (
+            "ui-number-input",
+            json!({"min": 5, "max": 1}),
+            "no puede ser mayor",
+        ),
+        (
+            "ui-form",
+            json!({"options": [field("", "text")]}),
+            "no tiene nombre",
+        ),
+        (
+            "ui-form",
+            json!({"options": [field("a", "text"), field("a", "date")]}),
+            "dos campos",
+        ),
+        (
+            "ui-form",
+            json!({"options": [field("a", "file")]}),
+            "no está soportado",
+        ),
+    ] {
+        let result = try_start(&HttpSettings::default(), &input(kind, fields));
+        let error = format!("{:#}", result.err().expect("se ha desplegado"));
+        assert!(error.contains(expected), "«{error}» no dice «{expected}»");
+    }
+}
+
+/// Quien solo puede mirar no rellena un formulario ni escribe en un campo.
+#[tokio::test]
+async fn read_users_cannot_write() {
+    let mut server = start(form(json!({})), users()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let token = server.token("luis").await;
+    browser.send(json!({"auth": token})).await;
+    let args = json!({"values": {"ref": "L-1"}});
+    let refused = browser.order("w", args).await.unwrap_err();
+    assert!(refused.contains("solo puede mirar"), "{refused}");
+    server.assert_no_arrivals();
+}

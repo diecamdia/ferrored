@@ -102,10 +102,6 @@ impl Control for Button {
             state: None,
         })
     }
-
-    fn status(&self, _state: &Value) -> Option<Variant> {
-        None
-    }
 }
 
 struct ButtonNode(Arc<Button>);

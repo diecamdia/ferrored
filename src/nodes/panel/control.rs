@@ -1,5 +1,5 @@
 //! Lo común a los widgets que mandan (`ui-button`, `ui-switch`, `ui-slider`,
-//! los de `choices`): cómo llega una orden del navegador al flujo.
+//! los de `choices`, `inputs` y `form`): cómo llega una orden del navegador al flujo.
 //!
 //! Una orden vale [`ORDER_TIMEOUT`]. Si no se puede entregar en ese tiempo se
 //! descarta y quien la dio se entera: nunca sale tarde.
@@ -86,7 +86,21 @@ pub trait Control: Send + Sync + 'static {
     fn command(&self, args: &Value, ctx: &NodeContext) -> Result<Command>;
 
     /// El estado del nodo en el editor cuando enseña `state`.
-    fn status(&self, state: &Value) -> Option<Variant>;
+    fn status(&self, _state: &Value) -> Option<Variant> {
+        None
+    }
+
+    /// Lo que se apunta en el registro de lo que se ha mandado: todo, salvo lo
+    /// que se escribe en un campo de contraseña.
+    fn logged(&self, payload: &Variant) -> String {
+        payload.to_json().to_string()
+    }
+
+    /// Si `msg.topic` sale del último mensaje que ha llegado, y no del que se
+    /// manda.
+    fn topic_from_last(&self) -> bool {
+        false
+    }
 }
 
 /// Lo que tienen todos los que mandan.
@@ -114,8 +128,13 @@ impl Common {
     }
 
     pub fn set_topic(&self, msg: &mut Msg, ctx: &NodeContext) -> Result<()> {
+        self.set_topic_from(msg, None, ctx)
+    }
+
+    /// Igual, pero si el tema es una propiedad de un mensaje, la de `source`.
+    fn set_topic_from(&self, msg: &mut Msg, source: Option<&Msg>, ctx: &NodeContext) -> Result<()> {
         if let Some(topic) = &self.topic {
-            let topic = match topic.eval(msg, ctx.scopes())? {
+            let topic = match topic.eval(source.unwrap_or(msg), ctx.scopes())? {
                 Variant::Null => Variant::from(""),
                 topic => topic,
             };
@@ -174,6 +193,10 @@ async fn carry_out(control: &impl Control, order: &Order, ctx: &NodeContext) -> 
     let command = control
         .command(&order.args, ctx)
         .map_err(|e| format!("{e:#}"))?;
+    let last = || {
+        let last = common.last.lock().unwrap_or_else(|e| e.into_inner());
+        Msg::from_object(last.clone())
+    };
     let mut msg = match &command.event {
         // Un botón no guarda nada del mensaje anterior.
         Some(event) => {
@@ -182,23 +205,18 @@ async fn carry_out(control: &impl Control, order: &Order, ctx: &NodeContext) -> 
                 .map_err(|e| e.to_string())?;
             msg
         }
-        None => Msg::from_object(
-            common
-                .last
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
-        ),
+        None => last(),
     };
+    let topic_source = control.topic_from_last().then(last);
     let fill = |msg: &mut Msg| -> Result<()> {
         msg.set("payload", command.payload.clone())?;
         if order.client != Variant::Null {
             msg.set("_client", order.client.clone())?;
         }
-        common.set_topic(msg, ctx)
+        common.set_topic_from(msg, topic_source.as_ref(), ctx)
     };
     fill(&mut msg).map_err(|e| format!("{e:#}"))?;
-    let mut value = command.payload.to_json().to_string();
+    let mut value = control.logged(&command.payload);
     if let Some((end, _)) = value.char_indices().nth(MAX_LOGGED) {
         value.truncate(end);
         value.push('…');

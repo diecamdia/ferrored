@@ -1,0 +1,146 @@
+{
+  "type": "ui-form",
+  "category": "paneles",
+  "caption": "label",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Varios campos que se envían juntos: msg.payload es un objeto con lo de cada uno.",
+  "defaults": {
+    "group": "",
+    "name": "",
+    "label": "",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "options": [
+      { "label": "Campo", "key": "campo", "type": "text", "required": false, "rows": null }
+    ],
+    "formValue": {},
+    "payload": "",
+    "submit": "Enviar",
+    "cancel": "Borrar",
+    "resetOnSubmit": true,
+    "topic": "topic",
+    "topicType": "msg",
+    "splitLayout": "",
+    "className": "",
+    "passthru": false,
+    "dropdownOptions": []
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    { "name": "label", "label": "Texto", "kind": "text" },
+    {
+      "name": "options",
+      "label": "Campos",
+      "kind": "list",
+      "item": { "label": "", "key": "campo2", "type": "text", "required": false, "rows": null },
+      "fields": [
+        { "name": "label", "label": "Texto", "kind": "text" },
+        { "name": "key", "label": "Nombre en msg.payload", "kind": "text" },
+        {
+          "name": "type",
+          "label": "Tipo",
+          "kind": "select",
+          "options": [
+            ["text", "Texto"],
+            ["multiline", "Texto en varias líneas"],
+            ["number", "Número"],
+            ["email", "Correo"],
+            ["password", "Contraseña"],
+            ["checkbox", "Casilla"],
+            ["switch", "Interruptor"],
+            ["dropdown", "Lista"],
+            ["multiselect", "Lista, varias opciones"],
+            ["date", "Fecha"],
+            ["time", "Hora"]
+          ]
+        },
+        {
+          "name": "required",
+          "label": "Hay que rellenarlo",
+          "kind": "bool",
+          "when": {
+            "type": [
+              "text",
+              "multiline",
+              "number",
+              "email",
+              "password",
+              "dropdown",
+              "multiselect",
+              "date",
+              "time"
+            ]
+          }
+        },
+        {
+          "name": "rows",
+          "label": "Líneas",
+          "kind": "number",
+          "min": 1,
+          "max": 50,
+          "step": 1,
+          "when": { "type": ["multiline"] }
+        }
+      ]
+    },
+    {
+      "name": "dropdownOptions",
+      "label": "Opciones de las listas",
+      "kind": "list",
+      "item": { "dropdown": "", "value": "", "label": "" },
+      "fields": [
+        { "name": "dropdown", "label": "Nombre del campo", "kind": "text" },
+        { "name": "value", "label": "Valor", "kind": "text" },
+        { "name": "label", "label": "Texto", "kind": "text" }
+      ]
+    },
+    { "name": "resetOnSubmit", "label": "Vaciarlo después de enviar", "kind": "bool" },
+    { "name": "submit", "label": "Texto del botón de enviar", "kind": "text", "more": true },
+    {
+      "name": "cancel",
+      "label": "Texto del botón de borrar",
+      "kind": "text",
+      "help": "Vacío: sin botón.",
+      "more": true
+    },
+    { "name": "splitLayout", "label": "En dos columnas", "kind": "bool", "more": true },
+    {
+      "name": "topic",
+      "label": "msg.topic",
+      "kind": "typed",
+      "typeName": "topicType",
+      "types": ["msg", "str", "flow", "global"],
+      "more": true
+    },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}

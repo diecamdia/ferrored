@@ -8,6 +8,8 @@ const TOKEN = `ferrored-panel-token:${BASE}`;
 const SILENCE = 12000;
 /** Lo que vale una orden desde el clic; el mismo plazo que en ferrored. */
 const ORDER_TIMEOUT = 2000;
+/** Una orden más larga haría que ferrored cortara la conexión (`MAX_FRAME`, 64 KB). */
+const MAX_ORDER = 60000;
 
 async function post(path, fields) {
   const response = await fetch(`${BASE}/${path}`, {
@@ -80,6 +82,10 @@ export function connection({ onMessage, onLost, onLogin }) {
       return Promise.resolve({ ok: false, error: 'La orden no se ha enviado: no hay conexión.' });
     }
     const number = ++last;
+    const text = JSON.stringify({ order: number, widget, args });
+    if (new Blob([text]).size > MAX_ORDER) {
+      return Promise.resolve({ ok: false, error: 'La orden no se ha enviado: es demasiado larga.' });
+    }
     return new Promise((resolve) => {
       const order = { at: performance.now(), sent: false };
       order.late = new Promise((confirm) => { order.confirm = confirm; });
@@ -91,7 +97,7 @@ export function connection({ onMessage, onLost, onLogin }) {
       }, ORDER_TIMEOUT);
       order.finish = (result) => { clearTimeout(timer); resolve(result); };
       orders.set(number, order);
-      own.send(JSON.stringify({ order: number, widget, args }));
+      own.send(text);
     });
   }
 

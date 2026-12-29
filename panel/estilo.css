@@ -17,7 +17,7 @@ body {
   font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 h1, h2, p { margin: 0; }
-button, input { font: inherit; }
+button, input, select, textarea { font: inherit; }
 :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
 
 header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 4px 16px; background: var(--surface); color: var(--on-surface); border-bottom: 1px solid var(--outline); }
@@ -148,6 +148,49 @@ main { padding: var(--page-padding); }
 .grupo-botones button:focus-visible { outline-offset: -4px; outline-color: currentColor; }
 .grupo-botones button:disabled { opacity: .5; }
 .enviando .caja, .enviando .opciones, .enviando .grupo-botones { outline: 2px dashed currentColor; outline-offset: 2px; }
+
+.escribir .caja { align-items: center; }
+.escribir .caja > .icono { margin: 0 4px 0 10px; }
+.escribir .caja > .icono:last-child { margin: 0 10px 0 4px; }
+.con-icono { display: flex; align-items: center; gap: 8px; }
+.con-icono .caja { flex: 1; min-width: 0; }
+.caja input, .caja textarea { flex: 1; min-width: 0; min-height: 42px; padding: 6px 12px; border: 0; border-radius: 6px; background: none; color: inherit; }
+.caja input[type="color"] { padding: 6px; cursor: pointer; }
+.caja textarea { padding: 9px 12px; resize: vertical; }
+.caja input:read-only:not(:disabled), .caja textarea:read-only:not(:disabled) { opacity: .7; }
+.caja :disabled { opacity: .6; cursor: not-allowed; }
+.caja ::placeholder { color: inherit; opacity: .7; font-style: italic; }
+.caja input[type="number"], .campo-form input[type="number"] { appearance: textfield; }
+.caja input[type="number"]::-webkit-inner-spin-button, .caja input[type="search"]::-webkit-search-cancel-button { appearance: none; }
+.pasos { flex: none; display: flex; align-self: stretch; border-left: 1px solid var(--borde); }
+.pasos button { width: 44px; font-size: 20px; line-height: 1; touch-action: manipulation; }
+.pasos button + button { border-left: 1px solid var(--borde); }
+.pasos.apilados { flex-direction: column-reverse; }
+.pasos.apilados button { flex: 1; font-size: 15px; }
+.pasos.apilados button + button { border-left: 0; border-bottom: 1px solid var(--borde); }
+.problema { padding: 2px 8px; border-radius: 4px; background: var(--alarm); color: #ffffff; font-size: 14px; }
+.sin-enviar, .enviado { font-size: 13px; font-style: italic; }
+.sin-enviar:empty, .enviado:empty { display: none; }
+.formulario { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.titulo-form { font-weight: 600; }
+.campos { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: 10px 12px; }
+.campos.partidos { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+.campo-form { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.campo-form .etiqueta { font-size: 14px; overflow-wrap: anywhere; }
+.campo-form :is(input:not([type="checkbox"], .buscar), select, textarea) { width: 100%; min-width: 0; min-height: 44px; padding: 6px 12px; border: 1px solid var(--borde); border-radius: 6px; background: var(--campo); color: var(--en-campo); }
+.campo-form textarea { resize: vertical; }
+.campos:disabled { opacity: .6; }
+.campo-form.casilla { flex-flow: row wrap; align-items: center; gap: 4px 10px; min-height: 44px; }
+.casilla .etiqueta { flex: 1; font-size: inherit; }
+.casilla .problema { flex-basis: 100%; }
+.casilla input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--primary); }
+.casilla input[role="switch"] { appearance: none; position: relative; width: 48px; height: 28px; border-radius: 14px; background: #7b7e84; cursor: pointer; }
+.casilla input[role="switch"]::after { content: ""; position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; transition: left .12s; }
+.casilla input[role="switch"]:checked { background: var(--primary); }
+.casilla input[role="switch"]:checked::after { left: 24px; }
+.botones { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.boton.secundario { background: none; color: inherit; border: 1px solid var(--borde); }
+.formulario :is([aria-invalid="true"]), .escribir:has([aria-invalid="true"]) .caja { border-color: var(--alarm); box-shadow: 0 0 0 1px var(--alarm); }
 
 .titulo { display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center; overflow-wrap: anywhere; }
 .indicador { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: inherit; }
