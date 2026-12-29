@@ -592,6 +592,10 @@ async fn invalid_configurations_are_rejected() {
             "menor que el máximo",
         ),
         (
+            json!({"id": "s", "type": "ui-chart", "group": "group", "chartType": "histogram", "xAxisType": "bins", "xmin": 5, "xmax": 5}),
+            "menor que el máximo",
+        ),
+        (
             json!({"id": "s", "type": "ui-switch", "group": "group", "onvalue": "{", "onvalueType": "json"}),
             "JSON no válido",
         ),
@@ -939,14 +943,50 @@ async fn chart_reads_points_from_objects() {
 
 #[tokio::test]
 async fn unsupported_chart_types_leave_a_notice() {
-    let mut server = start(chart(json!({"chartType": "pie"})), PanelSettings::default()).await;
+    let mut server = start(
+        chart(json!({"chartType": "radar"})),
+        PanelSettings::default(),
+    )
+    .await;
     server.plot(json!({"payload": 1})).await;
     let mut browser = Browser::connect(server.addr).await;
     let first = browser.next("layout").await;
     let widgets = &first["layout"]["pages"][0]["groups"][0]["widgets"];
     let widgets = widgets.as_array().unwrap();
     let chart = widgets.iter().find(|w| w["id"] == "chart").unwrap();
-    assert_eq!(chart["props"], json!({"unsupported": "pie"}));
+    assert_eq!(chart["props"], json!({"unsupported": "radar"}));
+}
+
+#[tokio::test]
+async fn pies_and_histograms_store_what_they_draw() {
+    // Una tarta guarda el último valor de cada trozo, aunque el eje diga otra cosa.
+    let fields = json!({"chartType": "pie", "xAxisType": "radial", "category": "Hoy", "categoryType": "str",
+        "xAxisProperty": "x", "xAxisPropertyType": "property", "yAxisProperty": "y", "yAxisPropertyType": "property"});
+    let mut server = start(chart(fields), PanelSettings::default()).await;
+    let points = json!([{"x": "a", "y": 1}, {"x": "b", "y": "2"}, {"x": "a", "y": 5}]);
+    server.plot(json!({"payload": points})).await;
+    assert_eq!(
+        server.series().await["Hoy"],
+        json!([[1.0, 0.0], [2.0, 5.0]])
+    );
+
+    // Un histograma cuenta: no hace falta Y, y X puede ser el payload.
+    let fields = json!({"chartType": "histogram", "xAxisType": "bins", "xmin": "0", "xmax": "10", "bins": "2",
+        "xAxisProperty": "payload", "xAxisPropertyType": "msg", "category": "", "categoryType": "str"});
+    server.redeploy(chart(fields)).await;
+    for value in [json!(1), json!("7"), json!(8.5), json!(20), json!("x")] {
+        server.plot(json!({"payload": value})).await;
+    }
+    assert_eq!(server.series().await[""], json!([[0.0, 1.0], [1.0, 3.0]]));
+
+    // Con categorías, cuántas veces ha salido cada una; aquí, de las tres últimas.
+    let fields = json!({"chartType": "histogram", "xAxisType": "category", "removeOlderPoints": "3",
+        "xAxisProperty": "payload", "xAxisPropertyType": "msg", "category": "", "categoryType": "str"});
+    server.redeploy(chart(fields)).await;
+    for value in ["rojo", "verde", "rojo", "rojo"] {
+        server.plot(json!({"payload": value})).await;
+    }
+    assert_eq!(server.series().await[""], json!([[0.0, 1.0], [2.0, 1.0]]));
 }
 
 #[tokio::test]

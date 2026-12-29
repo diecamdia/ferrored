@@ -1,15 +1,15 @@
-//! `ui-chart`: líneas, áreas, barras y puntos.
+//! `ui-chart`: líneas, áreas, barras, puntos, tartas, rosquillas e histogramas.
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde_json::{Value, json};
 use tracing::warn;
 
 use super::check_place;
-use super::history::{Axis, Limits, NewPoint, X};
+use super::history::{Axis, Limits, NewPoint, Shape, X};
 use super::layout::{flag, number, text};
 use super::live::{receive, tell};
 use super::store::Store;
@@ -20,7 +20,17 @@ use crate::value::{to_js_string, to_number};
 use crate::variant::Variant;
 
 /// Los tipos que se pintan; los demás dejan un aviso en su sitio.
-const SUPPORTED: [&str; 4] = ["line", "area", "bar", "scatter"];
+const SUPPORTED: [&str; 7] = [
+    "line",
+    "area",
+    "bar",
+    "scatter",
+    "pie",
+    "doughnut",
+    "histogram",
+];
+/// Los tramos de un histograma, como mucho.
+const MAX_BINS: f64 = 500.0;
 
 /// De dónde sale el nombre de la serie.
 enum Naming {
@@ -46,7 +56,9 @@ struct Chart {
     supported: bool,
     naming: Naming,
     across: Across,
-    axis: Axis,
+    shape: Shape,
+    /// Los tramos de un histograma de números.
+    bins: Option<Bins>,
     /// La propiedad de Y y si es del mensaje (si no, de cada punto).
     y: String,
     y_of_msg: bool,
@@ -55,7 +67,55 @@ struct Chart {
     limits: Limits,
 }
 
+/// En qué tramos se reparten los números de un histograma. Los que se salen
+/// cuentan en el primero o en el último.
+#[derive(Clone, Copy)]
+struct Bins {
+    from: f64,
+    size: f64,
+    count: usize,
+}
+
+impl Bins {
+    fn read(cfg: &NodeConfig) -> Result<Option<Bins>> {
+        if kind(cfg) != "histogram" || text(cfg, "xAxisType") == "category" {
+            return Ok(None);
+        }
+        let from = number(cfg, "xmin").unwrap_or(0.0);
+        let to = number(cfg, "xmax").unwrap_or(100.0);
+        if from >= to {
+            bail!("el mínimo de X tiene que ser menor que el máximo");
+        }
+        let count = number(cfg, "bins").filter(|n| *n >= 1.0).unwrap_or(10.0);
+        let count = count.min(MAX_BINS).floor();
+        Ok(Some(Bins {
+            from,
+            size: (to - from) / count,
+            count: count as usize,
+        }))
+    }
+
+    /// El tramo en el que cae un número.
+    fn find(&self, value: f64) -> f64 {
+        let last = (self.count - 1) as f64;
+        ((value - self.from) / self.size).floor().clamp(0.0, last)
+    }
+
+    /// `0–10`, `10–20`…, sin los decimales que son error de redondeo.
+    fn names(&self) -> Vec<String> {
+        let decimals = (2.0 - self.size.log10().floor()).clamp(0.0, 12.0) as i32;
+        let scale = 10_f64.powi(decimals);
+        let edge = |i: usize| ((self.from + i as f64 * self.size) * scale).round() / scale;
+        (0..self.count)
+            .map(|i| format!("{}–{}", edge(i), edge(i + 1)))
+            .collect()
+    }
+}
+
 fn axis(cfg: &NodeConfig) -> Axis {
+    if ["pie", "doughnut", "histogram"].contains(&kind(cfg)) {
+        return Axis::Category;
+    }
     match text(cfg, "xAxisType") {
         "linear" => Axis::Linear,
         "category" => Axis::Category,
@@ -87,6 +147,13 @@ pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
         "property" if !x.is_empty() => Across::Property(x.into()),
         _ => Across::Now,
     };
+    let bins = Bins::read(cfg)?;
+    if kind == "histogram" && matches!(across, Across::Now) {
+        warn!(
+            "[{}] el histograma no dice de dónde sale el valor de X: contaría horas",
+            cfg.label()
+        );
+    }
     let y = text(cfg, "yAxisProperty");
     let by_keys = matches!(naming, Naming::Keys(_));
     let positive = |name| number(cfg, name).filter(|n| *n > 0.0);
@@ -95,9 +162,17 @@ pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
         supported,
         naming,
         across,
-        axis: axis(cfg),
+        shape: Shape {
+            axis: axis(cfg),
+            count: kind == "histogram",
+            categories: bins.map(|bins| bins.names()).unwrap_or_default(),
+        },
+        bins,
         y: y.into(),
-        y_of_msg: text(cfg, "yAxisPropertyType") == "msg" && !y.is_empty() && !by_keys,
+        y_of_msg: text(cfg, "yAxisPropertyType") == "msg"
+            && !y.is_empty()
+            && !by_keys
+            && kind != "histogram",
         replace: text(cfg, "action") == "replace",
         limits: Limits {
             age: positive("removeOlder")
@@ -162,7 +237,8 @@ pub fn props(cfg: &NodeConfig) -> Value {
             Axis::Linear => "linear",
             Axis::Category => "category",
         },
-        "stacked": kind == "area" || (kind == "bar" && flag(cfg, "stackSeries", false)),
+        "stacked": kind == "area"
+            || (["bar", "histogram"].contains(&kind) && flag(cfg, "stackSeries", false)),
         "interpolation": text(cfg, "interpolation"),
         "xLabel": text(cfg, "xAxisLabel"),
         "yLabel": text(cfg, "yAxisLabel"),
@@ -174,7 +250,7 @@ pub fn props(cfg: &NodeConfig) -> Value {
         "points": flag(cfg, "pointShape", true),
         "pointRadius": number(cfg, "pointRadius").unwrap_or(4.0).clamp(0.0, 30.0),
         "legend": flag(cfg, "showLegend", true),
-        "maxPoints": number(cfg, "removeOlderPoints").filter(|n| *n > 0.0),
+        "maxPoints": number(cfg, "removeOlderPoints").filter(|n| *n > 0.0 && kind != "histogram"),
         "colors": cfg.props.get("colors").cloned().unwrap_or_default(),
         "textColor": color("textColor"),
         "gridColor": color("gridColor"),
@@ -236,7 +312,10 @@ impl Chart {
             Across::Property(_) if point.as_object().is_none() => None,
             Across::Property(path) => Some(property(point, path)?),
         };
-        Some(match (self.axis, value) {
+        if let Some(bins) = &self.bins {
+            return Some(X::Number(bins.find(value.map_or(Some(now), numeric)?)));
+        }
+        Some(match (self.shape.axis, value) {
             (Axis::Category, Some(value)) => X::Category(to_js_string(value)),
             (Axis::Category, None) => X::Category(String::new()),
             (Axis::Time, Some(value)) => X::Number(instant(value)?),
@@ -260,10 +339,16 @@ impl Chart {
                 return keys
                     .iter()
                     .filter_map(|(key, name)| {
+                        let value = property(point, key)?;
+                        let y = if self.shape.count {
+                            Some(0.0)
+                        } else {
+                            numeric(value)
+                        };
                         Some(NewPoint {
                             series: name.clone(),
                             x: x.clone(),
-                            y: numeric(property(point, key)?)?,
+                            y: y?,
                         })
                     })
                     .collect();
@@ -272,6 +357,9 @@ impl Chart {
             Naming::Msg(path) => name(msg.get(path)),
             Naming::Property(path) => name(property(point, path)),
         };
+        if self.shape.count {
+            return vec![NewPoint { series, x, y: 0.0 }];
+        }
         let y = match point {
             Variant::Object(_) if self.y_of_msg => msg.get(&self.y),
             Variant::Object(_) => property(point, if self.y.is_empty() { "y" } else { &self.y }),
@@ -285,9 +373,9 @@ impl Chart {
 #[async_trait]
 impl Node for Chart {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        let axis = self.axis;
-        self.store
-            .chart(ctx.id(), |history, version| history.set_axis(axis, version));
+        self.store.chart(ctx.id(), |history, version| {
+            history.set_shape(&self.shape, version);
+        });
         Ok(())
     }
 
@@ -360,5 +448,22 @@ impl Chart {
                 "la gráfica tiene demasiadas series o categorías: las nuevas no se pintan",
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_fall_in_their_bin() {
+        let bins = Bins {
+            from: -0.1,
+            size: 0.1,
+            count: 4,
+        };
+        assert_eq!(bins.names(), ["-0.1–0", "0–0.1", "0.1–0.2", "0.2–0.3"]);
+        let found = [-9.0, -0.05, 0.01, 0.25, 9.0].map(|value| bins.find(value));
+        assert_eq!(found, [0.0, 0.0, 1.0, 3.0, 3.0]);
     }
 }

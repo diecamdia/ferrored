@@ -4,7 +4,7 @@
   "caption": "label",
   "inputs": 1,
   "outputs": 1,
-  "help": "Una gráfica de lo que va llegando: líneas, áreas, barras o puntos.",
+  "help": "Una gráfica de lo que va llegando: líneas, áreas, barras, puntos, tarta, rosquilla o histograma.",
   "defaults": {
     "group": "",
     "name": "",
@@ -68,13 +68,61 @@
       "name": "chartType",
       "label": "Tipo",
       "kind": "select",
-      "options": [["line", "Líneas"], ["area", "Áreas apiladas"], ["bar", "Barras"], ["scatter", "Puntos"]]
+      "options": [
+        ["line", "Líneas"],
+        ["area", "Áreas apiladas"],
+        ["bar", "Barras"],
+        ["scatter", "Puntos"],
+        ["pie", "Tarta"],
+        ["doughnut", "Rosquilla"],
+        ["histogram", "Histograma: cuántos hay de cada"]
+      ]
     },
     {
       "name": "xAxisType",
       "label": "Eje X",
       "kind": "select",
-      "options": [["time", "Tiempo"], ["linear", "Números"], ["category", "Categorías"]]
+      "options": [["time", "Tiempo"], ["linear", "Números"], ["category", "Categorías"]],
+      "when": { "chartType": ["line", "area", "bar", "scatter"] }
+    },
+    {
+      "name": "xAxisType",
+      "label": "Cada trozo es",
+      "kind": "select",
+      "options": [["radial", "Un valor distinto de X"]],
+      "when": { "chartType": ["pie", "doughnut"] }
+    },
+    {
+      "name": "xAxisType",
+      "label": "Eje X",
+      "kind": "select",
+      "options": [["bins", "Números, por tramos"], ["category", "Categorías"]],
+      "when": { "chartType": ["histogram"] }
+    },
+    {
+      "name": "xmin",
+      "label": "Desde",
+      "kind": "number",
+      "text": true,
+      "when": { "xAxisType": ["bins"] },
+      "help": "0 si está vacío. Lo que se sale cuenta en el primer tramo o en el último."
+    },
+    {
+      "name": "xmax",
+      "label": "Hasta",
+      "kind": "number",
+      "text": true,
+      "when": { "xAxisType": ["bins"] },
+      "help": "100 si está vacío."
+    },
+    {
+      "name": "bins",
+      "label": "Tramos",
+      "kind": "number",
+      "min": 1,
+      "max": 500,
+      "step": 1,
+      "when": { "xAxisType": ["bins"] }
     },
     {
       "name": "xAxisProperty",
@@ -94,7 +142,8 @@
       "label": "Valor de Y",
       "kind": "typed",
       "typeName": "yAxisPropertyType",
-      "types": ["msg", {"type": "property", "label": "payload."}]
+      "types": ["msg", { "type": "property", "label": "payload." }],
+      "when": { "chartType": ["line", "area", "bar", "scatter", "pie", "doughnut"] }
     },
     {
       "name": "category",
@@ -146,7 +195,7 @@
       "name": "stackSeries",
       "label": "Apilar las series",
       "kind": "bool",
-      "when": { "chartType": ["bar"] }
+      "when": { "chartType": ["bar", "histogram"] }
     },
     {
       "name": "interpolation",

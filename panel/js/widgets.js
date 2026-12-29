@@ -11,6 +11,7 @@ import { h } from './dom.js';
 import { form } from './form.js';
 import { gauge } from './gauge.js';
 import { numberInput, textInput } from './inputs.js';
+import { pie } from './pie.js';
 import { progress } from './progress.js';
 import { style } from './style.js';
 import { table } from './table.js';
@@ -59,7 +60,7 @@ const WIDGETS = {
   'ui-number-input': numberInput,
   'ui-form': form,
   'ui-gauge': gauge,
-  'ui-chart': chart,
+  'ui-chart': (props, context) => (['pie', 'doughnut'].includes(props.kind) ? pie : chart)(props, context),
   'ui-table': table,
   'ui-progress': progress,
   'ui-spacer': spacer,
