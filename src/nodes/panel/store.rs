@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 
 use super::history::History;
+use super::rows::Rows;
 
 /// El estado de los widgets de todos los paneles, por id de nodo.
 #[derive(Debug)]
@@ -25,6 +26,8 @@ struct Entry {
     state: Map<String, Value>,
     /// Los puntos, si es una gráfica.
     history: Option<History>,
+    /// Las filas, si es una tabla.
+    rows: Option<Rows>,
     /// El número del último cambio de este widget.
     changed: u64,
 }
@@ -76,6 +79,23 @@ impl Store {
         change(entry.history.get_or_insert_default(), version)
     }
 
+    /// Cambia las filas de una tabla; a `change` le llega el número del cambio y
+    /// dice si lo ha habido.
+    pub(super) fn rows(&self, id: &str, change: impl FnOnce(&mut Rows, u64) -> bool) {
+        let mut entries = self.lock();
+        let entry = entries.entry(id.to_string()).or_default();
+        // El que va a dar `touch`: el candado ya está cogido.
+        let version = *self.version.borrow() + 1;
+        if change(entry.rows.get_or_insert_default(), version) {
+            self.touch(entry);
+        }
+    }
+
+    /// Una fila de una tabla, por su número.
+    pub(super) fn row(&self, id: &str, number: u64) -> Option<Value> {
+        self.lock().get(id)?.rows.as_ref()?.find(number).cloned()
+    }
+
     pub(super) fn get(&self, id: &str, key: &str) -> Option<Value> {
         self.lock().get(id)?.state.get(key).cloned()
     }
@@ -118,6 +138,9 @@ impl Store {
                 let mut state = entry.state.clone();
                 if let Some(history) = &entry.history {
                     state.insert("chart".into(), history.update(since));
+                }
+                if let Some(rows) = &entry.rows {
+                    state.insert("rows".into(), rows.update(since));
                 }
                 (id.clone(), Value::Object(state))
             })

@@ -1,5 +1,5 @@
 //! Lo común a los widgets que mandan (`ui-button`, `ui-switch`, `ui-slider`,
-//! los de `choices`, `inputs` y `form`): cómo llega una orden del navegador al flujo.
+//! los de `choices`, `inputs`, `form` y `table`): cómo llega una orden del navegador al flujo.
 //!
 //! Una orden vale [`ORDER_TIMEOUT`]. Si no se puede entregar en ese tiempo se
 //! descarta y quien la dio se entera: nunca sale tarde.
@@ -71,8 +71,8 @@ impl Controls {
 /// Lo que hace una orden, ya comprobada.
 pub struct Command {
     pub payload: Variant,
-    /// `msg._event`, si lo lleva.
-    pub event: Option<Variant>,
+    /// El resto del mensaje; `None` si son las propiedades del último.
+    pub msg: Option<Msg>,
     /// Lo que enseñará el widget; `None` si no cambia por mandar.
     pub state: Option<Value>,
 }
@@ -197,16 +197,7 @@ async fn carry_out(control: &impl Control, order: &Order, ctx: &NodeContext) -> 
         let last = common.last.lock().unwrap_or_else(|e| e.into_inner());
         Msg::from_object(last.clone())
     };
-    let mut msg = match &command.event {
-        // Un botón no guarda nada del mensaje anterior.
-        Some(event) => {
-            let mut msg = Msg::new();
-            msg.set("_event", event.clone())
-                .map_err(|e| e.to_string())?;
-            msg
-        }
-        None => last(),
-    };
+    let mut msg = command.msg.unwrap_or_else(last);
     let topic_source = control.topic_from_last().then(last);
     let fill = |msg: &mut Msg| -> Result<()> {
         msg.set("payload", command.payload.clone())?;

@@ -188,6 +188,31 @@
         "groupType": "default"
     },
     {
+        "id": "9a0e1000000000e6",
+        "type": "ui-group",
+        "name": "Lotes de hoy",
+        "page": "9a0e1000000000d2",
+        "width": "12",
+        "height": "1",
+        "order": 3,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default"
+    },
+    {
+        "id": "9a0e10000000002f",
+        "type": "ui-spacer",
+        "group": "9a0e1000000000e6",
+        "name": "spacer",
+        "tooltip": "",
+        "order": 2,
+        "width": "6",
+        "height": "1",
+        "className": ""
+    },
+    {
         "id": "9a0e100000000001",
         "type": "inject",
         "z": "f1a0c0de00000028",
@@ -1076,8 +1101,8 @@
         "type": "function",
         "z": "f1a0c0de00000028",
         "name": "apunta el lote",
-        "func": "const { referencia, kilos, envase } = msg.payload;\nreturn { payload: `${referencia}: ${kilos} kg en ${envase}` };",
-        "outputs": 1,
+        "func": "const { referencia, kilos, envase, urgente } = msg.payload;\nreturn [\n    { payload: `${referencia}: ${kilos} kg en ${envase}` },\n    { payload: { referencia, kilos, envase, urgente, hecho: 0, hora: Date.now() } },\n];",
+        "outputs": 2,
         "timeout": 0,
         "noerr": 0,
         "initialize": "",
@@ -1088,6 +1113,9 @@
         "wires": [
             [
                 "9a0e10000000002d"
+            ],
+            [
+                "9a0e100000000032"
             ]
         ]
     },
@@ -1138,6 +1166,180 @@
         "className": "",
         "x": 550,
         "y": 660,
+        "wires": []
+    },
+    {
+        "id": "9a0e100000000030",
+        "type": "inject",
+        "z": "f1a0c0de00000028",
+        "name": "al arrancar",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 800,
+        "wires": [
+            [
+                "9a0e100000000031"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000031",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "lotes de ejemplo",
+        "func": "const hora = msg.payload;\nreturn [{ payload: [\n    { referencia: 'L-001', kilos: 1200, envase: 'bote', urgente: false, hecho: 100, hora: hora - 7200000 },\n    { referencia: 'L-002', kilos: 800, envase: 'brik', urgente: true, hecho: 45, hora: hora - 3600000 },\n    { referencia: 'L-003', kilos: 450, envase: 'bote', urgente: false, hecho: 0, hora },\n] }, { payload: 0 }];",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 330,
+        "y": 800,
+        "wires": [
+            [
+                "9a0e100000000032"
+            ],
+            [
+                "9a0e100000000034"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000032",
+        "type": "ui-table",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e6",
+        "name": "",
+        "label": "",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "maxrows": 5,
+        "passthru": false,
+        "autocols": false,
+        "showSearch": true,
+        "deselect": true,
+        "selectionType": "click",
+        "columns": [
+            {
+                "title": "Referencia",
+                "key": "referencia",
+                "keyType": "key",
+                "type": "text",
+                "width": "",
+                "align": "start"
+            },
+            {
+                "title": "Kilos",
+                "key": "kilos",
+                "keyType": "key",
+                "type": "text",
+                "width": "",
+                "align": "end"
+            },
+            {
+                "title": "Envase",
+                "key": "envase",
+                "keyType": "key",
+                "type": "text",
+                "width": "",
+                "align": "start"
+            },
+            {
+                "title": "Urgente",
+                "key": "urgente",
+                "keyType": "key",
+                "type": "tickcross",
+                "width": "",
+                "align": "center"
+            },
+            {
+                "title": "Hecho",
+                "key": "hecho",
+                "keyType": "key",
+                "type": "progress",
+                "width": "",
+                "align": "start"
+            },
+            {
+                "title": "Hora",
+                "key": "hora",
+                "keyType": "key",
+                "type": "time",
+                "width": "",
+                "align": "start"
+            },
+            {
+                "title": "",
+                "key": "Avanzar",
+                "keyType": "str",
+                "type": "button",
+                "width": "",
+                "align": "end"
+            }
+        ],
+        "mobileBreakpoint": "sm",
+        "mobileBreakpointType": "defaults",
+        "action": "append",
+        "uniqueKey": "referencia",
+        "className": "",
+        "x": 550,
+        "y": 800,
+        "wires": [
+            [
+                "9a0e100000000033"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000033",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "botón o fila",
+        "func": "const lote = msg.payload;\nif (msg.action === 'button_click') {\n    // Con la misma referencia, sustituye a la fila que había.\n    return [{ payload: { ...lote, hecho: Math.min(100, lote.hecho + 25) } }, null];\n}\nreturn [null, { payload: lote.hecho }];",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 760,
+        "y": 800,
+        "wires": [
+            [
+                "9a0e100000000032"
+            ],
+            [
+                "9a0e100000000034"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000034",
+        "type": "ui-progress",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e6",
+        "name": "",
+        "label": "Lote elegido",
+        "order": 3,
+        "width": 0,
+        "height": 0,
+        "color": "",
+        "className": "",
+        "x": 980,
+        "y": 820,
         "wires": []
     }
 ]

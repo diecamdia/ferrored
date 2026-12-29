@@ -184,7 +184,7 @@ impl Control for TextInput {
         };
         Ok(Command {
             payload: value.clone().into(),
-            event: None,
+            msg: None,
             state: Some(shown),
         })
     }
@@ -291,7 +291,7 @@ impl Control for NumberInput {
         }
         Ok(Command {
             payload: given.clone().into(),
-            event: None,
+            msg: None,
             state: Some(given.clone()),
         })
     }

@@ -218,3 +218,63 @@ main { padding: var(--page-padding); }
 .grafica .uplot { position: absolute; font-family: inherit; line-height: 1.3; }
 .grafica .u-legend { font-size: 13px; }
 .grafica .u-legend .u-value { font-variant-numeric: tabular-nums; }
+
+.progreso { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 6px; }
+.leyenda { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.avance { --avance: var(--primary); height: 14px; border: 1px solid var(--borde); border-radius: 7px; overflow: hidden; }
+.avance i { display: block; height: 100%; background: var(--avance); transition: width .2s; }
+.avance[data-vacia] { border-style: dashed; }
+
+.tabla { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.tabla h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.tabla .buscar { flex: none; width: 100%; min-height: 44px; padding: 6px 12px; border: 1px solid var(--borde); border-radius: 6px; background: var(--campo); color: var(--en-campo); }
+.marco { position: relative; min-height: 0; max-height: 80dvh; overflow: auto; border: 1px solid var(--outline); border-radius: 6px; }
+.tabla.fija { flex: 0 1 auto; max-height: calc(var(--filas) * (var(--row) + var(--widget-gap)) - var(--widget-gap)); }
+.tabla table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.tabla thead { position: sticky; top: 0; z-index: 1; background: var(--group); }
+.tabla th, .tabla td { padding: 6px 12px; border-bottom: 1px solid var(--outline); text-align: start; vertical-align: middle; }
+.tabla tbody tr:last-child > td { border-bottom: 0; }
+.tabla th { padding: 0 12px; height: 44px; font-size: 14px; white-space: nowrap; }
+.tabla th button { min-height: 44px; margin: 0 -12px; padding: 0 12px; border: 0; background: none; color: inherit; font-weight: 600; cursor: pointer; }
+.tabla th button::after { content: "↕"; margin-left: 6px; opacity: .4; }
+.tabla th[aria-sort="ascending"] button::after { content: "↑"; opacity: 1; }
+.tabla th[aria-sort="descending"] button::after { content: "↓"; opacity: 1; }
+.tabla th.center { text-align: center; }
+.tabla th.end { text-align: end; }
+.tabla td { height: 44px; overflow-wrap: anywhere; min-width: 60px; }
+.tabla .partido { white-space: pre-wrap; }
+.tabla .nombre { display: none; font-size: 14px; }
+.celda { display: flex; align-items: center; }
+.celda.center { justify-content: center; }
+.celda.end { justify-content: flex-end; }
+.celda .avance { flex: 1; min-width: 80px; height: 10px; }
+.celda .boton { min-height: 38px; }
+.celda a { color: inherit; }
+.celda img { max-width: 160px; max-height: 80px; }
+.celda .icono { display: block; }
+.muestra { width: 24px; height: 24px; border: 1px solid var(--borde); border-radius: 50%; }
+.chispa { width: 100px; height: 30px; fill: none; stroke: var(--primary); stroke-width: 2; }
+.chispa polyline { vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.chispa.barras { fill: var(--primary); stroke: none; }
+.elegir { width: 44px; }
+.tabla td.elegir { min-width: 0; }
+.elegir input { display: block; width: 20px; height: 20px; margin: 0; accent-color: var(--primary); cursor: pointer; }
+.pulsar tbody tr { cursor: pointer; }
+.pulsar tbody tr:hover { background: rgb(128 128 128 / .12); }
+.tabla tbody tr:focus-visible { outline-offset: -3px; }
+.tabla tr.elegida { background: rgb(128 128 128 / .22); box-shadow: inset 4px 0 0 var(--primary); }
+.enviando .marco { outline: 2px dashed currentColor; outline-offset: 2px; }
+.marco .nada { padding: 14px 12px; }
+.paginador { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.paginador button { width: 44px; height: 40px; border: 1px solid var(--borde); border-radius: 6px; background: none; color: inherit; font-size: 20px; cursor: pointer; }
+.paginador button:disabled { opacity: .4; cursor: default; }
+/* Estrecha: cada fila es una ficha, con el nombre de la columna al lado. */
+.fichas thead { display: none; }
+.fichas :is(table, tbody, tr, td) { display: block; }
+.fichas tr { padding: 6px 0; border-bottom: 1px solid var(--outline); }
+.fichas tr:last-child { border-bottom: 0; }
+.fichas td { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: auto; height: auto; min-height: 34px; border: 0; }
+.fichas:not(.fija) .marco { max-height: none; }
+.fichas .nombre { display: block; flex: none; max-width: 45%; font-weight: 600; }
+.fichas .celda { min-width: 0; justify-content: flex-end; text-align: end; }
+.fichas .celda .avance { width: 100px; flex: none; }

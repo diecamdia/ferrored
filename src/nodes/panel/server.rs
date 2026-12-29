@@ -55,6 +55,12 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
     frame-ancestors 'none'";
 
+/// Igual, pero deja pedir imágenes a otros sitios: solo en los paneles que
+/// tienen una tabla con una columna de imágenes.
+const POLICY_IMAGES: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+    img-src 'self' data: https: http:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+    frame-ancestors 'none'";
+
 /// Los ficheros de la página, por su ruta dentro de `_panel/`.
 const ASSETS: &[Asset] = assets![
     "index.html" => "panel/index.html",
@@ -70,7 +76,9 @@ const ASSETS: &[Asset] = assets![
     "js/inputs.js" => "panel/js/inputs.js",
     "js/layout.js" => "panel/js/layout.js",
     "js/main.js" => "panel/js/main.js",
+    "js/progress.js" => "panel/js/progress.js",
     "js/style.js" => "panel/js/style.js",
+    "js/table.js" => "panel/js/table.js",
     "js/widgets.js" => "panel/js/widgets.js",
     // uPlot 1.6.32 (MIT), tal como viene en npm.
     "vendor/uPlot.LICENSE" => "panel/vendor/uPlot.LICENSE",
@@ -255,7 +263,12 @@ impl Panel {
                 &escape(&format!("{}/_panel", self.layout.root)),
             )
             .replace("{{nombre}}", &escape(&self.layout.name));
-        asset.response(Bytes::from(page), POLICY)
+        let policy = if self.layout.images {
+            POLICY_IMAGES
+        } else {
+            POLICY
+        };
+        asset.response(Bytes::from(page), policy)
     }
 
     fn open(&self, req: Request<Incoming>, addr: SocketAddr) -> HttpResponse {

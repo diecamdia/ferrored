@@ -130,7 +130,7 @@ test('los valores de la depuración', () => {
 });
 
 const read = (name) => JSON.parse(readFileSync(new URL(`../../src/nodes/panel/${name}.json`, import.meta.url), 'utf8'));
-const catalog = new Catalog({ nodes: ['base', 'page', 'group', 'theme', 'text', 'gauge'].map(read), types: [] });
+const catalog = new Catalog({ nodes: ['base', 'page', 'group', 'theme', 'text', 'gauge', 'spacer'].map(read), types: [] });
 
 test('el primer widget crea su panel, y los siguientes van detrás', () => {
   const it = model();
@@ -155,6 +155,12 @@ test('el primer widget crea su panel, y los siguientes van detrás', () => {
   assert.deepEqual(children(it, it.get(first.widget.group)).map(({ id }) => id), ['dos', 'uno']);
   it.undo();
   assert.deepEqual(children(it, it.get(first.widget.group)).map(({ id }) => id), ['uno', 'dos']);
+
+  // Un hueco no está en el lienzo: se añade desde el árbol, dentro del grupo.
+  const [gap] = build(it, catalog, 'ui-spacer', it.get(first.widget.group));
+  it.add([gap]);
+  assert.deepEqual([gap.group, gap.order, gap.z], [first.widget.group, 3, undefined]);
+  assert.deepEqual(children(it, it.get(first.widget.group)).map(({ type }) => type), ['ui-text', 'ui-gauge', 'ui-spacer']);
 
   // Con dos paneles, el nombre dice en cuál está.
   it.add([build(it, catalog, 'ui-base')[0]]);

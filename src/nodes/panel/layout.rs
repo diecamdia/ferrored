@@ -8,7 +8,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::{button, chart, choices, form, gauge, inputs, slider, switch, text};
+use super::{button, chart, choices, form, gauge, inputs, progress, slider, switch, table, text};
 use crate::flow::NodeConfig;
 
 /// Un panel, a partir de su `ui-base`.
@@ -25,6 +25,8 @@ pub struct Layout {
     pub blocked: HashSet<String>,
     /// Si los mensajes de las órdenes llevan quién las da (`msg._client`).
     pub client_data: bool,
+    /// Si enseña imágenes de otros sitios.
+    pub images: bool,
     /// Los ids de todos los nodos del flujo.
     known: HashSet<String>,
     /// Lo que recibe la página.
@@ -36,6 +38,7 @@ pub struct Layout {
 struct Found {
     shown: Vec<String>,
     blocked: HashSet<String>,
+    images: bool,
 }
 
 /// Una propiedad de texto; vacía si falta.
@@ -161,6 +164,7 @@ impl Layout {
             pages: routes,
             widgets: widgets.shown,
             blocked: widgets.blocked,
+            images: widgets.images,
             client_data: flag(base, "includeClientData", true),
             known: base.flow_nodes().map(|n| n.id.clone()).collect(),
         })
@@ -229,6 +233,12 @@ fn describe_group(
                 "ui-gauge" => Some(gauge::props(widget)),
                 "ui-chart" => Some(chart::props(widget)),
                 "ui-slider" => Some(slider::props(widget)),
+                "ui-table" => {
+                    widgets.images |= table::has_images(widget);
+                    Some(table::props(widget))
+                }
+                "ui-progress" => Some(progress::props(widget)),
+                "ui-spacer" => Some(json!({})),
                 _ => None,
             };
             if props.is_some() {

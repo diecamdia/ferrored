@@ -1422,3 +1422,162 @@ async fn read_users_cannot_write() {
     assert!(refused.contains("solo puede mirar"), "{refused}");
     server.assert_no_arrivals();
 }
+
+/// Las filas de una pantalla nueva: `(número, fila)`.
+fn table_rows(shown: &Value) -> Vec<(u64, Value)> {
+    let rows = shown["rows"]["rows"].as_array().unwrap().iter();
+    rows.map(|row| (row[0].as_u64().unwrap(), row[1].clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn table_appends_replaces_and_clears() {
+    let flow = input("ui-table", json!({"action": "append", "uniqueKey": "id"}));
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let first = browser.next("layout").await;
+    assert_eq!(first["values"], json!({}), "sin datos todavía");
+    server
+        .send("w", variant!([{"id": 1, "t": "a"}, {"id": 2, "t": "b"}]))
+        .await;
+    let news = browser.next("values").await["values"]["w"]["rows"].clone();
+    assert_eq!(news["all"], true);
+    // Después solo llega lo que cambia.
+    server.send("w", variant!({"id": 1, "t": "<b>"})).await;
+    let news = browser.next("values").await["values"]["w"]["rows"].clone();
+    assert_eq!(news["all"], false);
+    assert_eq!(news["rows"][0][1], json!({"id": 1, "t": "<b>"}));
+    assert_eq!(news["rows"].as_array().unwrap().len(), 1);
+    // Ni un texto ni lo que no es un objeto son filas, y sin payload no cambia.
+    server.send("w", variant!("texto")).await;
+    server.send("w", variant!([3, "x"])).await;
+    let mut off = ferrored::Msg::new();
+    off.set("enabled", true).unwrap();
+    server.runtime.send("w", off).await.unwrap();
+    browser.next("values").await;
+    let rows = table_rows(&server.shown().await);
+    let values: Vec<&Value> = rows.iter().map(|(_, row)| row).collect();
+    assert_eq!(
+        json!(values),
+        json!([{"id": 1, "t": "<b>"}, {"id": 2, "t": "b"}])
+    );
+    server.send("w", variant!([])).await;
+    browser.next("values").await;
+    assert_eq!(table_rows(&server.shown().await), []);
+    server.assert_no_arrivals();
+}
+
+#[tokio::test]
+async fn table_orders_send_the_row_ferrored_has() {
+    let columns = json!([{"title": "Id", "key": "id", "keyType": "key", "type": "text"},
+        {"title": "", "key": "Parar", "keyType": "str", "type": "button"}]);
+    let fields = json!({"action": "replace", "autocols": false, "columns": columns,
+        "selectionType": "click", "topic": "", "topicType": ""});
+    let mut server = start(input("ui-table", fields), PanelSettings::default()).await;
+    server.send("w", variant!([{"id": 1}, {"id": 2}])).await;
+    sleep(Duration::from_millis(100)).await;
+    let rows = table_rows(&server.shown().await);
+    let mut browser = Browser::connect(server.addr).await;
+    let args = json!({"action": "row_click", "row": rows[1].0, "payload": {"id": 9}});
+    browser.order("w", args.clone()).await.unwrap();
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("payload"), Some(&variant!({"id": 2})));
+    assert_eq!(msg.get("action"), Some(&variant!("row_click")));
+    assert_eq!(msg.get("topic"), None);
+    let args2 = json!({"action": "button_click", "row": rows[0].0, "column": "Parar"});
+    browser.order("w", args2).await.unwrap();
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("column"), Some(&variant!("Parar")));
+    assert_eq!(msg.get("payload"), Some(&variant!({"id": 1})));
+    // La que se acaba de ir vale todavía: es la que tenía delante.
+    server.send("w", variant!([{"id": 3}])).await;
+    browser.order("w", args).await.unwrap();
+    assert_eq!(
+        server.arrival().await.get("payload"),
+        Some(&variant!({"id": 2}))
+    );
+    let row = rows[0].0;
+    for (args, expected) in [
+        (json!({"action": "row_click", "row": 7}), "ya no está"),
+        (json!({"action": "row_click"}), "falta la fila"),
+        (
+            json!({"action": "button_click", "row": row, "column": "id"}),
+            "no hay botones",
+        ),
+        (
+            json!({"action": "multi_select", "rows": [row]}),
+            "no atiende a",
+        ),
+    ] {
+        let reason = browser.order("w", args).await.unwrap_err();
+        assert!(reason.contains(expected), "«{reason}» no dice «{expected}»");
+    }
+    server.assert_no_arrivals();
+}
+
+#[tokio::test]
+async fn table_with_checkboxes_sends_all_the_chosen_rows() {
+    let fields = json!({"selectionType": "checkbox", "autocols": true, "maxrows": "10",
+        "mobileBreakpointType": "defaults", "mobileBreakpoint": "sm"});
+    let mut server = start(input("ui-table", fields), PanelSettings::default()).await;
+    let props = server.described().await;
+    assert_eq!(
+        (&props["pageSize"], &props["narrow"], &props["columns"]),
+        (&json!(10), &json!(576.0), &Value::Null)
+    );
+    server.send("w", variant!([{"id": 1}, {"id": 2}])).await;
+    sleep(Duration::from_millis(100)).await;
+    let rows = table_rows(&server.shown().await);
+    let mut browser = Browser::connect(server.addr).await;
+    for (numbers, expected) in [
+        (json!([rows[1].0, rows[0].0]), json!([{"id": 2}, {"id": 1}])),
+        (json!([]), json!([])),
+    ] {
+        let args = json!({"action": "multi_select", "rows": numbers});
+        browser.order("w", args).await.unwrap();
+        let msg = server.arrival().await;
+        assert_eq!(msg.get("payload").unwrap().to_json(), expected);
+        assert_eq!(msg.get("action"), Some(&variant!("multi_select")));
+    }
+    let twice = json!({"action": "multi_select", "rows": [rows[0].0, rows[0].0]});
+    assert!(browser.order("w", twice).await.is_err());
+}
+
+/// Solo un panel con una columna de imágenes deja pedirlas a otros sitios.
+#[tokio::test]
+async fn images_from_other_sites_need_an_image_column() {
+    for (kind, allowed) in [("text", false), ("image", true)] {
+        let columns = json!([{"title": "Foto", "key": "foto", "type": kind}]);
+        let flow = input("ui-table", json!({"autocols": false, "columns": columns}));
+        let server = start(flow, PanelSettings::default()).await;
+        let url = format!("http://{}/dashboard", server.addr);
+        let response = server.client.get(url).send().await.unwrap();
+        let policy = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
+        assert_eq!(policy.contains("https:"), allowed, "{policy}");
+        assert!(policy.contains("script-src 'self';"), "{policy}");
+    }
+}
+
+#[tokio::test]
+async fn progress_shows_a_percentage() {
+    let mut server = start(
+        input("ui-progress", json!({"color": "warning"})),
+        PanelSettings::default(),
+    )
+    .await;
+    assert_eq!(server.described().await["color"], "#ff8e00");
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    for (given, shown) in [(json!(42.5), 42.5), (json!("7"), 7.0), (json!(130), 100.0)] {
+        server.send("w", given.into()).await;
+        let seen = browser.next("values").await;
+        assert_eq!(seen["values"]["w"]["value"], shown);
+    }
+    server.send("w", variant!("nada")).await;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(server.shown().await["value"], 100.0);
+    assert!(browser.order("w", json!({"value": 1})).await.is_err());
+    server.assert_no_arrivals();
+}

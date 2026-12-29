@@ -6,9 +6,9 @@ import { h } from './dom.js';
 import { newId } from './model.js';
 
 /** En qué campo dice cada tipo dentro de qué está; los demás `ui-*`, en `group`. */
-const PARENT = { 'ui-page': 'ui', 'ui-group': 'page', 'ui-base': null, 'ui-theme': null };
-const CHILD = { 'ui-base': 'ui-page', 'ui-page': 'ui-group' };
-const NAMES = { 'ui-base': 'Panel', 'ui-page': 'Página', 'ui-group': 'Grupo', 'ui-theme': 'Tema' };
+const PARENT = { 'ui-page': 'ui', 'ui-group': 'page', 'ui-spacer': 'group', 'ui-base': null, 'ui-theme': null };
+const CHILD = { 'ui-base': 'ui-page', 'ui-page': 'ui-group', 'ui-group': 'ui-spacer' };
+const NAMES = { 'ui-base': 'Panel', 'ui-page': 'Página', 'ui-group': 'Grupo', 'ui-spacer': 'Hueco', 'ui-theme': 'Tema' };
 
 /** Los iconos que pinta ferrored (`panel/js/icons.js`). */
 export const ICONS = [
@@ -161,7 +161,7 @@ export function tree(model, catalog, { open, add, move }) {
     const inside = children(model, parent);
     const next = CHILD[parent.type];
     const items = inside.map((node) => h('li', {}, row(node, inside), ...branch(node)));
-    const more = next && adder(next, parent, next === 'ui-page' ? '+ Página' : '+ Grupo');
+    const more = next && adder(next, parent, `+ ${NAMES[next]}`);
     if (parent.type === 'ui-group' && !items.length) return [h('p', { className: 'nada' }, 'Vacío: añade widgets desde la paleta.')];
     return [items.length ? h('ul', {}, items) : null, more].filter(Boolean);
   };

@@ -243,9 +243,11 @@ impl Control for Form {
                 .with_context(|| format!("«{}»", field.label))?;
             values.insert(field.key.clone(), value);
         }
+        let mut msg = Msg::new();
+        msg.set("_event", "submit")?;
         Ok(Command {
             payload: Value::Object(values).into(),
-            event: Some("submit".into()),
+            msg: Some(msg),
             state: None,
         })
     }
