@@ -386,6 +386,31 @@ test('las opciones de una lista se guardan con su tipo, como en Dashboard 2', as
   assert.deepEqual(problems, []);
 });
 
+test('las acciones de un ui-control eligen partes del panel', async () => {
+  const { page, saved, problems, shot } = await open([TAB]);
+  await fromPalette(page, 'ui-text', 300, 200);
+  await field(page, 'Texto').first().fill('Caudal');
+  await fromPalette(page, 'ui-control', 500, 200);
+  const row = (i) => page.locator('.filas li').nth(i);
+  await row(0).getByLabel('Página', { exact: true }).selectOption('page');
+  await row(0).getByLabel('Página', { exact: true }).nth(1).selectOption({ label: 'Página' });
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  await row(1).getByLabel('Acción').selectOption('hide');
+  await row(1).getByLabel('Qué').selectOption('widget');
+  await row(1).getByLabel('Widget', { exact: true }).selectOption({ label: 'Página › Grupo › Caudal' });
+  await shot('control');
+  await page.click('#paneles');
+  await page.getByRole('button', { name: '+ Enlace' }).click();
+  await field(page, 'Dirección').fill('https://example.com');
+  await deploy(page);
+  const of = (type) => saved().find((node) => node.type === type);
+  assert.deepEqual(of('ui-control').actions, [
+    { action: 'navigate', targetType: 'page', target: of('ui-page').id }, { action: 'hide', targetType: 'widget', target: of('ui-text').id },
+  ]);
+  assert.deepEqual([of('ui-link').ui, of('ui-link').path], [of('ui-base').id, 'https://example.com']);
+  assert.deepEqual(problems, []);
+});
+
 test('un widget nuevo y lo que crea se deshacen de una vez', async () => {
   const { page } = await open([TAB, at('a', 'inject', 300, 200)]);
   await drag(page, await middle(nodeOf(page, 'a').locator('.salida')), { x: 600, y: 300 });

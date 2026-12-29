@@ -1,13 +1,14 @@
 //! Cómo es un panel: sus páginas, grupos y widgets, sacados de los nodos de
 //! configuración, en el JSON que pinta la página.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use tracing::warn;
 
+use super::screens::View;
 use super::{
     button, chart, choices, form, gauge, inputs, notification, progress, slider, switch, table,
     text,
@@ -23,9 +24,13 @@ pub struct Layout {
     pages: Vec<String>,
     /// Los widgets que se enseñan.
     pub widgets: Vec<String>,
-    /// Los que no aceptan órdenes, porque su página o su grupo están
-    /// deshabilitados.
-    pub blocked: HashSet<String>,
+    /// En qué página y en qué grupo está cada uno.
+    pub places: HashMap<String, (String, String)>,
+    /// Las páginas y los grupos: si se ven y si están habilitados, mientras un
+    /// `ui-control` no diga otra cosa.
+    pub parts: HashMap<String, (bool, bool)>,
+    /// Cada página, como la cuenta `ui-event`.
+    pub views: HashMap<String, View>,
     /// Si los mensajes de las órdenes llevan quién las da (`msg._client`).
     pub client_data: bool,
     /// Si enseña imágenes de otros sitios.
@@ -40,7 +45,8 @@ pub struct Layout {
 #[derive(Default)]
 struct Found {
     shown: Vec<String>,
-    blocked: HashSet<String>,
+    places: HashMap<String, (String, String)>,
+    parts: HashMap<String, (bool, bool)>,
     images: bool,
 }
 
@@ -76,6 +82,32 @@ fn cells(cfg: &NodeConfig, name: &str) -> u64 {
     number(cfg, name).map_or(0, |n| n.clamp(0.0, 100.0) as u64)
 }
 
+/// Si el panel deja que `msg._client` elija a quién le llegan los mensajes de
+/// un tipo de nodo.
+pub fn accepts_client(cfg: &NodeConfig) -> bool {
+    let base = cfg.config_node(text(cfg, "ui"));
+    let kinds = base.and_then(|base| base.props.get("acceptsClientConfig")?.as_array());
+    kinds.is_none_or(|kinds| kinds.iter().any(|kind| *kind == cfg.kind))
+}
+
+/// Una dirección que se puede abrir desde un panel: nada que ejecute código.
+pub fn is_link(url: &str) -> bool {
+    let end = url.find([':', '/', '?', '#']);
+    let scheme = end.filter(|end| url[*end..].starts_with(':'));
+    let known = ["http", "https", "mailto", "tel"];
+    !url.is_empty()
+        && !url.contains(|c: char| c.is_control() || c.is_whitespace())
+        && scheme.is_none_or(|end| known.contains(&url[..end].to_lowercase().as_str()))
+}
+
+/// Las páginas y los enlaces del panel `id`, en el orden del menú. `node` es
+/// cualquiera de los que conocen a los demás.
+pub fn routes<'a>(node: &'a NodeConfig, id: &str) -> Vec<&'a NodeConfig> {
+    let mut found = children(node, "ui", id);
+    found.retain(|node| node.kind == "ui-page" || node.kind == "ui-link");
+    found
+}
+
 /// Una ruta para compararla: sin `%XX`, en minúsculas, sin barras de más.
 pub fn normalize(path: &str) -> String {
     let path = percent_decode_str(path).decode_utf8_lossy().to_lowercase();
@@ -107,7 +139,7 @@ fn children<'a>(base: &'a NodeConfig, field: &str, id: &str) -> Vec<&'a NodeConf
 }
 
 /// Si el runtime no pone en marcha este nodo.
-fn is_off(base: &NodeConfig, node: &NodeConfig) -> bool {
+pub fn is_off(base: &NodeConfig, node: &NodeConfig) -> bool {
     let parent = node.z.as_deref().and_then(|z| base.config_node(z));
     node.d || parent.is_some_and(|p| p.kind == "subflow" || flag(p, "disabled", false))
 }
@@ -133,14 +165,28 @@ impl Layout {
         warn_ignored(base, "navigationStyle", &["default"]);
         warn_ignored(base, "titleBarStyle", &["default"]);
         warn_ignored(base, "headerContent", &["page"]);
+        let scoped = base.props.get("acceptsClientConfig");
+        for kind in scoped.and_then(Value::as_array).into_iter().flatten() {
+            if kind != "ui-notification" && kind != "ui-control" {
+                warn!(
+                    "[{}] los mensajes a un {kind} van a todas las pantallas, aunque lleven msg._client",
+                    base.label()
+                );
+            }
+        }
 
+        let menu = routes(base, &base.id);
         let mut routes: Vec<String> = Vec::new();
         let mut widgets = Found::default();
         let mut pages = Vec::new();
-        for page in children(base, "ui", &base.id) {
-            if page.kind != "ui-page" {
+        let mut links = Vec::new();
+        let mut views = HashMap::new();
+        for (index, page) in menu.into_iter().enumerate() {
+            if page.kind == "ui-link" {
+                links.push(describe_link(page, pages.len()));
                 continue;
             }
+            views.insert(page.id.clone(), describe_view(page, index));
             let route = format!("{root}{}", clean(text(page, "path")));
             let key = normalize(&route);
             if routes.contains(&key) {
@@ -154,11 +200,15 @@ impl Layout {
         }
         let notices: Vec<Value> = children(base, "ui", &base.id)
             .into_iter()
-            .filter(|node| node.kind == "ui-notification")
-            .map(|node| {
+            .filter(|node| node.kind == "ui-notification" || node.kind == "ui-control")
+            .filter_map(|node| {
                 widgets.shown.push(node.id.clone());
+                if node.kind == "ui-control" {
+                    return None;
+                }
                 warn_ignored(node, "className", &[]);
-                json!({"id": node.id, "name": node.label(), "props": notification::props(node)})
+                let props = notification::props(node);
+                Some(json!({"id": node.id, "name": node.label(), "props": props}))
             })
             .collect();
         if pages.is_empty() {
@@ -170,12 +220,14 @@ impl Layout {
             base.name.clone()
         };
         Ok(Layout {
-            json: json!({"name": name, "root": root, "pages": pages, "notices": notices}),
+            json: json!({"name": name, "root": root, "pages": pages, "links": links, "notices": notices}),
             name,
             root,
             pages: routes,
             widgets: widgets.shown,
-            blocked: widgets.blocked,
+            places: widgets.places,
+            parts: widgets.parts,
+            views,
             images: widgets.images,
             client_data: flag(base, "includeClientData", true),
             known: base.flow_nodes().map(|n| n.id.clone()).collect(),
@@ -193,6 +245,35 @@ impl Layout {
     }
 }
 
+/// Un enlace del menú. `at` es cuántas páginas tiene delante.
+fn describe_link(link: &NodeConfig, at: usize) -> Value {
+    let path = text(link, "path");
+    if !is_link(path) {
+        warn!("[{}] la dirección «{path}» no se puede abrir", link.label());
+    }
+    json!({
+        "id": link.id,
+        "name": link.name,
+        "path": is_link(path).then_some(path),
+        "blank": text(link, "target") == "_blank",
+        "visible": flag(link, "visible", true),
+        "disabled": flag(link, "disabled", false),
+        "at": at,
+    })
+}
+
+fn describe_view(page: &NodeConfig, index: usize) -> View {
+    let mut node = page.props.clone();
+    for (key, value) in [("id", &page.id), ("type", &page.kind), ("name", &page.name)] {
+        node.insert(key.into(), json!(value));
+    }
+    View {
+        index,
+        name: page.name.clone(),
+        payload: json!({"page": node, "query": {}}),
+    }
+}
+
 fn describe_page(base: &NodeConfig, page: &NodeConfig, route: &str, widgets: &mut Found) -> Value {
     warn_ignored(page, "layout", &["grid", "flex", "notebook"]);
     warn_ignored(page, "className", &[]);
@@ -200,10 +281,15 @@ fn describe_page(base: &NodeConfig, page: &NodeConfig, route: &str, widgets: &mu
         layout @ ("flex" | "notebook") => layout,
         _ => "grid",
     };
+    let state = |node| (flag(node, "visible", true), !flag(node, "disabled", false));
+    widgets.parts.insert(page.id.clone(), state(page));
     let groups: Vec<Value> = children(base, "page", &page.id)
         .into_iter()
-        .filter(|n| n.kind == "ui-group" && flag(n, "visible", true))
-        .map(|group| describe_group(base, page, group, widgets))
+        .filter(|n| n.kind == "ui-group")
+        .map(|group| {
+            widgets.parts.insert(group.id.clone(), state(group));
+            describe_group(base, page, group, widgets)
+        })
         .collect();
     json!({
         "id": page.id,
@@ -224,7 +310,6 @@ fn describe_group(
     group: &NodeConfig,
     widgets: &mut Found,
 ) -> Value {
-    let disabled = flag(page, "disabled", false) || flag(group, "disabled", false);
     warn_ignored(group, "className", &[]);
     warn_ignored(group, "groupType", &["default"]);
     let items: Vec<Value> = children(base, "group", &group.id)
@@ -255,9 +340,8 @@ fn describe_group(
             };
             if props.is_some() {
                 widgets.shown.push(widget.id.clone());
-                if disabled {
-                    widgets.blocked.insert(widget.id.clone());
-                }
+                let place = (page.id.clone(), group.id.clone());
+                widgets.places.insert(widget.id.clone(), place);
             }
             json!({
                 "id": widget.id,
@@ -274,7 +358,8 @@ fn describe_group(
         "name": group.name,
         // `disp` es como se llamaba antes `showTitle`.
         "title": flag(group, "showTitle", flag(group, "disp", true)),
-        "disabled": disabled,
+        "visible": flag(group, "visible", true),
+        "disabled": flag(group, "disabled", false),
         "width": cells(group, "width").max(1),
         "height": cells(group, "height"),
         "widgets": items,

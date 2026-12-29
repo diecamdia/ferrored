@@ -6,11 +6,11 @@ import { h } from './dom.js';
 import { newId } from './model.js';
 
 /** En qué campo dice cada tipo dentro de qué está; los demás `ui-*`, en `group`. */
-const PARENT = { 'ui-page': 'ui', 'ui-group': 'page', 'ui-spacer': 'group', 'ui-base': null, 'ui-theme': null };
+const PARENT = { 'ui-page': 'ui', 'ui-link': 'ui', 'ui-group': 'page', 'ui-spacer': 'group', 'ui-base': null, 'ui-theme': null };
 /** Los widgets que no están en un grupo, sino en el panel entero. */
-const FLOATING = { 'ui-notification': 'ui' };
+const FLOATING = { 'ui-notification': 'ui', 'ui-control': 'ui', 'ui-event': 'ui' };
 const CHILD = { 'ui-base': 'ui-page', 'ui-page': 'ui-group', 'ui-group': 'ui-spacer' };
-const NAMES = { 'ui-base': 'Panel', 'ui-page': 'Página', 'ui-group': 'Grupo', 'ui-spacer': 'Hueco', 'ui-theme': 'Tema' };
+const NAMES = { 'ui-base': 'Panel', 'ui-page': 'Página', 'ui-link': 'Enlace', 'ui-group': 'Grupo', 'ui-spacer': 'Hueco', 'ui-theme': 'Tema' };
 
 /** Los iconos que pinta ferrored (`panel/js/icons.js`). */
 export const ICONS = [
@@ -66,6 +66,8 @@ export function title(model, node) {
 /** Los nodos de un tipo que se pueden elegir, en el orden del árbol. */
 export function choices(model, type) {
   const tops = model.nodes.filter((node) => node.type === 'ui-base');
+  // Un widget cualquiera: todo lo que un `ui-control` puede enseñar o esconder.
+  if (type === 'widget') return tops.flatMap((base) => descendants(model, base)).filter((node) => !isPanelConfig(node) && !FLOATING[node.type]);
   const placed = tops.flatMap((base) => [base, ...descendants(model, base)]).filter((node) => node.type === type);
   return [...new Set([...placed, ...model.nodes.filter((node) => node.type === type)])];
 }
@@ -86,7 +88,7 @@ export function build(model, catalog, type, parent = null) {
   const existing = (kind) => model.nodes.filter((node) => node.type === kind);
   const before = [];
   if (field && !parent) {
-    const kind = type === 'ui-page' ? 'ui-base' : 'ui-page';
+    const kind = field === 'ui' ? 'ui-base' : 'ui-page';
     parent = choices(model, kind).at(-1) ?? null;
     if (!parent) {
       before.push(...build(model, catalog, kind));
@@ -171,8 +173,9 @@ export function tree(model, catalog, { open, add, move }) {
     const floating = inside.filter((node) => FLOATING[node.type]);
     const items = [...ordered, ...floating].map((node) => h('li', {}, row(node, FLOATING[node.type] ? undefined : ordered), ...branch(node)));
     const more = next && adder(next, parent, `+ ${NAMES[next]}`);
+    const link = parent.type === 'ui-base' && adder('ui-link', parent, '+ Enlace');
     if (parent.type === 'ui-group' && !items.length) return [h('p', { className: 'nada' }, 'Vacío: añade widgets desde la paleta.')];
-    return [items.length ? h('ul', {}, items) : null, more].filter(Boolean);
+    return [items.length ? h('ul', {}, items) : null, more, link].filter(Boolean);
   };
 
   const of = (type) => model.nodes.filter((node) => node.type === type);

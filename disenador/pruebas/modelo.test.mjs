@@ -130,7 +130,7 @@ test('los valores de la depuración', () => {
 });
 
 const read = (name) => JSON.parse(readFileSync(new URL(`../../src/nodes/panel/${name}.json`, import.meta.url), 'utf8'));
-const catalog = new Catalog({ nodes: ['base', 'page', 'group', 'theme', 'text', 'gauge', 'spacer', 'notification'].map(read), types: [] });
+const catalog = new Catalog({ nodes: ['base', 'page', 'group', 'theme', 'text', 'gauge', 'spacer', 'notification', 'link'].map(read), types: [] });
 
 test('el primer widget crea su panel, y los siguientes van detrás', () => {
   const it = model();
@@ -169,6 +169,11 @@ test('el primer widget crea su panel, y los siguientes van detrás', () => {
   reorder(it, page[0], -1);
   assert.deepEqual(children(it, base).filter(({ type }) => type === 'ui-page').map(({ name }) => name), ['Página 2', 'Página']);
   assert.equal(it.get('aviso').order, undefined);
+  // Lo que un ui-control puede enseñar o esconder.
+  assert.deepEqual(choices(it, 'widget').map(({ type }) => type), ['ui-text', 'ui-gauge']);
+  // Un enlace va en el panel, detrás de lo que haya.
+  const [web] = build(it, catalog, 'ui-link', base);
+  assert.deepEqual([web.ui, web.order, web.name], [base.id, 3, 'Enlace']);
 
   // Con dos paneles, el nombre dice en cuál está.
   it.add([build(it, catalog, 'ui-base')[0]]);

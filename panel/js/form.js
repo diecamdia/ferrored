@@ -155,6 +155,7 @@ export function form(props, context) {
   clean();
   const { busy: sending } = own;
   return Object.assign(own, {
+    writing: () => rows.some((row) => row.touched),
     busy: () => rows.some(({ field }) => field.busy?.()) || sending(),
     destroy() { for (const { field } of rows) field.destroy?.(); },
     draft() {

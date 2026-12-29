@@ -23,15 +23,24 @@ fn sample(kind: &str) -> &'static str {
     }
 }
 
-/// Lo que hace el formulario al cambiar una opción: un valor con tipo que queda
-/// a la vista pasa a tener uno de los tipos que se ofrecen.
+/// Lo que hace el formulario al cambiar una opción: lo que queda a la vista pasa
+/// a tener una de las opciones, o uno de los tipos, que se ofrecen.
 fn normalize(values: &mut Map<String, Value>, fields: &[Value]) {
-    for field in fields.iter().filter(|f| f["kind"] == "typed") {
+    let choices = fields.iter();
+    for field in choices.filter(|f| f["kind"] == "typed" || f["kind"] == "select") {
         let mut conditions = field["when"].as_object().into_iter().flatten();
         let visible = conditions.all(|(key, allowed)| {
             let value = values.get(key).unwrap_or(&Value::Null);
             allowed.as_array().unwrap().contains(value)
         });
+        if let Some(options) = field["options"].as_array() {
+            let name = field["name"].as_str().unwrap();
+            let current = values.get(name).unwrap_or(&Value::Null);
+            if visible && !options.iter().any(|option| option[0] == *current) {
+                values.insert(name.into(), options[0][0].clone());
+            }
+            continue;
+        }
         let type_name = field["typeName"].as_str().unwrap();
         let types = field["types"].as_array().unwrap();
         let current = values.get(type_name).unwrap_or(&Value::Null);
@@ -124,6 +133,7 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                         push(&[(name, json!(""))]);
                     }
                 }
+                "pick" => push(&[(name, field["type"].clone())]),
                 "nodes" => {
                     for scope in [json!(null), json!("group"), json!(["otro"])] {
                         push(&[(name, scope)]);

@@ -119,6 +119,7 @@ function entry(props, context, field, { read, write, extra = [], lockOffline = f
   const { busy } = own;
   return Object.assign(own, {
     edited,
+    writing: () => dirty,
     busy: () => Boolean(timer) || busy(),
     destroy() { gone = true; stop(); },
     draft: () => (dirty ? { text: field.value, type: field.type, focused: field === document.activeElement } : null),

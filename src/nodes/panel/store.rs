@@ -30,6 +30,8 @@ pub struct Event {
     /// Lo distingue de los demás, también tras reiniciar ferrored.
     pub mark: u32,
     pub body: Value,
+    /// Lo que cambia un `ui-control`: qué, `visible` o `enabled`, y cómo queda.
+    pub changes: Vec<(String, &'static str, bool)>,
     at: Instant,
 }
 
@@ -168,6 +170,7 @@ impl Store {
             screen,
             mark: fastrand::u32(..),
             body,
+            changes: Vec::new(),
             at: Instant::now(),
         });
         // Con el candado, para que el último recordado sea el último mandado.
@@ -178,6 +181,25 @@ impl Store {
         // Falla si no hay nadie conectado.
         let _ = self.events.send(event.clone());
         event.mark
+    }
+
+    /// Manda lo que hace un `ui-control`. No se recuerda: si una pantalla no
+    /// estaba, ya no va a esa página.
+    pub(super) fn steer(
+        &self,
+        id: &str,
+        screen: Option<String>,
+        body: Value,
+        changes: Vec<(String, &'static str, bool)>,
+    ) {
+        let _ = self.events.send(Arc::new(Event {
+            widget: id.to_string(),
+            screen,
+            mark: fastrand::u32(..),
+            body,
+            changes,
+            at: Instant::now(),
+        }));
     }
 
     fn lock_recent(&self) -> MutexGuard<'_, HashMap<String, Arc<Event>>> {

@@ -12,6 +12,10 @@
 //! "mark", …}]}`; los del primer mensaje son los que acaban de pasar, que una
 //! página recién abierta no enseña.
 //!
+//! `values` lleva también las páginas y los grupos que ha cambiado un
+//! `ui-control`; si es solo para esta pantalla, va en `{"mine": {id: estado}}`,
+//! entero cada vez. La página dice en `{"at": id, "query"}` cuál enseña.
+//!
 //! Una orden va en dos pasos, para que una red que se atasca no la entregue
 //! tarde: la página manda `{"order": n, "widget": id, "args"}`, ferrored
 //! contesta `{"confirm": n}` y la página, si no han pasado 2 s desde el clic,
@@ -45,6 +49,7 @@ use tracing::{info, warn};
 use super::PanelSettings;
 use super::control::{Controls, ORDER_TIMEOUT, Order};
 use super::layout::Layout;
+use super::screens::{Act, Screens, Seen, View};
 use super::store::Event;
 use crate::admin::{Session, guard};
 use crate::assets::{Asset, assets};
@@ -82,6 +87,7 @@ const ASSETS: &[Asset] = assets![
     "js/layout.js" => "panel/js/layout.js",
     "js/live.js" => "panel/js/live.js",
     "js/main.js" => "panel/js/main.js",
+    "js/nav.js" => "panel/js/nav.js",
     "js/notices.js" => "panel/js/notices.js",
     "js/progress.js" => "panel/js/progress.js",
     "js/style.js" => "panel/js/style.js",
@@ -106,6 +112,8 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Para que un navegador atascado acepte un envío.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Lo que ocupa la consulta de una dirección, como mucho.
+const MAX_QUERY: usize = 2000;
 /// Órdenes de un navegador a la vez, sin terminar.
 const MAX_ORDERS: usize = 32;
 
@@ -117,6 +125,9 @@ struct Client {
 }
 
 struct Panel {
+    /// El id de su `ui-base`.
+    id: String,
+    screens: Arc<Screens>,
     layout: Layout,
     controls: Arc<Controls>,
     settings: PanelSettings,
@@ -132,6 +143,8 @@ pub async fn start(layout: Layout, http: &HttpSettings, ctx: &NodeContext) -> Re
     settings.store.retain(|id| layout.knows(id));
     let (accepted, mut incoming) = mpsc::channel(16);
     let panel = Arc::new(Panel {
+        id: ctx.id().to_string(),
+        screens: Screens::of(ctx),
         layout,
         controls: Controls::of(ctx),
         settings,
@@ -298,6 +311,24 @@ impl Panel {
 
     /// Atiende a un navegador hasta que se va.
     async fn attend(&self, upgraded: Upgraded, addr: SocketAddr) -> Result<()> {
+        let screen = format!("{:016x}", fastrand::u64(..));
+        let mut connected = None;
+        let result = self.talk(upgraded, addr, &screen, &mut connected).await;
+        if let Some(client) = connected {
+            let act = Act::Lost;
+            self.screens.tell(&self.id, &screen, Seen { act, client });
+        }
+        result
+    }
+
+    /// `connected` queda con lo que identifica a la pantalla en cuanto entra.
+    async fn talk(
+        &self,
+        upgraded: Upgraded,
+        addr: SocketAddr,
+        screen: &str,
+        connected: &mut Option<Variant>,
+    ) -> Result<()> {
         let (mut reader, mut writer) = tokio::io::split(TokioIo::new(upgraded));
         // Leer un mensaje no se puede interrumpir a medias: va en su propia
         // tarea, que termina con esta.
@@ -345,8 +376,7 @@ impl Panel {
             Some(user) => format!("«{user}» ({})", addr.ip()),
             None => format!("alguien desde {}", addr.ip()),
         };
-        let screen = format!("{:016x}", fastrand::u64(..));
-        let client = self.client_data(&screen, user, addr);
+        let client = self.client_data(screen, user, addr);
         // Las que esperan a que la página confirme, y las que ya han salido.
         let mut waiting: HashMap<u64, (Instant, String, Value)> = HashMap::new();
         let mut running: JoinSet<(u64, Result<(), String>)> = JoinSet::new();
@@ -356,7 +386,14 @@ impl Panel {
         changes.mark_unchanged();
         let (mut events, recent) = self.settings.store.events();
         // Lo último de cada widget, si ha pasado algo desde el último envío.
-        let mut happened: IndexMap<String, Arc<Event>> = IndexMap::new();
+        let mut happened: IndexMap<String, Value> = IndexMap::new();
+        // Lo que un `ui-control` ha cambiado solo para esta pantalla.
+        let mut mine = Mine::new();
+        let mut mine_changed = false;
+        // La página que enseña y la que acaba de decir, a su ritmo.
+        let mut view: Option<Arc<View>> = None;
+        let mut next_view: Option<(Arc<View>, bool)> = None;
+        let mut view_after = Instant::now();
         let recent = recent.iter().filter(|event| self.shows(event));
         let recent: Vec<Value> = recent.map(|event| describe(event)).collect();
         let (values, mut seen) = self.changes(0);
@@ -371,6 +408,14 @@ impl Panel {
             }),
         )
         .await?;
+
+        let act = Act::Connect;
+        let seen_by = |act| Seen {
+            act,
+            client: client.clone(),
+        };
+        self.screens.tell(&self.id, screen, seen_by(act));
+        *connected = Some(client.clone());
 
         let mut next_send = Instant::now() + PACE;
         let mut pending = false;
@@ -393,7 +438,7 @@ impl Panel {
                                 } else if waiting.len() + running.len() >= MAX_ORDERS {
                                     Some("hay demasiadas órdenes en espera")
                                 } else {
-                                    self.refuses(widget)
+                                    self.refuses(widget, &mine)
                                 };
                                 if let Some(reason) = refused {
                                     warn!("panel: rechazada una orden de {from} en «{widget}»: {reason}");
@@ -414,7 +459,7 @@ impl Panel {
                                     expires: asked + ORDER_TIMEOUT,
                                     done,
                                 };
-                                let given = match self.refuses(&widget) {
+                                let given = match self.refuses(&widget, &mine) {
                                     Some(reason) => Err(reason.to_string()),
                                     None => self.controls.give(&widget, order),
                                 };
@@ -425,6 +470,17 @@ impl Panel {
                                     };
                                     (n, result)
                                 });
+                            } else if let Some(id) = message["at"].as_str()
+                                && let Some(at) = self.layout.views.get(id)
+                            {
+                                let mut at = at.clone();
+                                // Quien solo mira no puede mandar nada al flujo,
+                                // y la consulta la escribe quien quiera.
+                                if operate && is_query(&message["query"]) {
+                                    at.payload["query"] = message["query"].clone();
+                                }
+                                let again = message["again"] == true;
+                                next_view = Some((Arc::new(at), again));
                             }
                         }
                         Some(Frame::Other) => {}
@@ -454,12 +510,37 @@ impl Panel {
                 }
                 event = events.recv() => {
                     // Si se ha quedado atrás, se pierde los más viejos.
-                    if let Ok(event) = event
-                        && self.shows(&event)
-                        && event.screen.as_ref().is_none_or(|only| *only == screen)
-                    {
-                        happened.insert(event.widget.clone(), event);
-                        pending = true;
+                    let Ok(event) = event else { continue };
+                    let own = event.screen.as_deref() == Some(screen);
+                    if own || event.screen.is_none() {
+                        for (id, key, value) in &event.changes {
+                            // Lo último que se dice es lo que vale.
+                            mine_changed |= if own {
+                                mine.insert((id.clone(), *key), *value) != Some(*value)
+                            } else {
+                                mine.remove(&(id.clone(), *key)).is_some()
+                            };
+                            pending = true;
+                        }
+                        if self.shows(&event) && event.body != json!({}) {
+                            let news = describe(&event);
+                            match (happened.get_mut(&event.widget), news) {
+                                // Dos seguidos de un `ui-control` pueden decir
+                                // cosas distintas: ir a una página y abrir otra.
+                                (Some(Value::Object(before)), Value::Object(news)) => before.extend(news),
+                                (_, news) => drop(happened.insert(event.widget.clone(), news)),
+                            }
+                            pending = true;
+                        }
+                    }
+                }
+                _ = sleep_until(view_after), if next_view.is_some() => {
+                    view_after = Instant::now() + PACE;
+                    if let Some((to, again)) = next_view.take() {
+                        let from = view.replace(to.clone());
+                        if !again {
+                            self.screens.tell(&self.id, screen, seen_by(Act::Page { from, to }));
+                        }
                     }
                 }
                 _ = sleep_until(next_send), if pending => {
@@ -470,8 +551,12 @@ impl Panel {
                         send(&mut writer, json!({"values": values})).await?;
                         next_send = Instant::now() + PACE;
                     }
+                    if std::mem::take(&mut mine_changed) {
+                        send(&mut writer, json!({"mine": by_id(&mine)})).await?;
+                        next_send = Instant::now() + PACE;
+                    }
                     if !happened.is_empty() {
-                        let events: Vec<Value> = happened.drain(..).map(|(_, event)| describe(&event)).collect();
+                        let events: Vec<Value> = happened.drain(..).map(|(_, event)| event).collect();
                         send(&mut writer, json!({"events": events})).await?;
                         next_send = Instant::now() + PACE;
                     }
@@ -493,11 +578,26 @@ impl Panel {
     }
 
     /// Por qué no se puede mandar ahora en un widget.
-    fn refuses(&self, widget: &str) -> Option<&'static str> {
-        let off = |key| self.settings.store.get(widget, key) == Some(Value::Bool(false));
+    fn refuses(&self, widget: &str, mine: &Mine) -> Option<&'static str> {
+        let on = |id: &str, key: &'static str, default: bool| {
+            let own = mine.get(&(id.to_string(), key)).copied();
+            let set = || self.settings.store.get(id, key)?.as_bool();
+            own.or_else(set).unwrap_or(default)
+        };
+        let part = |id: &str| {
+            let (visible, enabled) = self.layout.parts.get(id).copied().unwrap_or((true, true));
+            (on(id, "visible", visible), on(id, "enabled", enabled))
+        };
+        let shut = |(page, group): &(String, String)| {
+            // Una página que no sale en el menú se puede usar con su dirección.
+            !part(page).1 || part(group) != (true, true)
+        };
         if !self.layout.widgets.iter().any(|id| id == widget) {
             Some("ese widget no está en el panel")
-        } else if self.layout.blocked.contains(widget) || off("enabled") || off("visible") {
+        } else if self.layout.places.get(widget).is_some_and(shut)
+            || !on(widget, "enabled", true)
+            || !on(widget, "visible", true)
+        {
             Some("está deshabilitado")
         } else {
             None
@@ -522,9 +622,31 @@ impl Panel {
     }
 
     fn changes(&self, since: u64) -> (serde_json::Map<String, Value>, u64) {
-        let widgets = self.layout.widgets.iter();
-        self.settings.store.changes(widgets, since)
+        let ids = self.layout.widgets.iter().chain(self.layout.parts.keys());
+        self.settings.store.changes(ids, since)
     }
+}
+
+/// Lo que un `ui-control` ha cambiado para una pantalla: `visible` o `enabled`
+/// de cada cosa.
+type Mine = HashMap<(String, &'static str), bool>;
+
+fn by_id(mine: &Mine) -> Value {
+    let mut found = json!({});
+    for ((id, key), value) in mine {
+        if found.get(id).is_none() {
+            found[id] = json!({});
+        }
+        found[id][*key] = json!(value);
+    }
+    found
+}
+
+/// Lo que va detrás de `?` en una dirección: unos pocos textos.
+fn is_query(query: &Value) -> bool {
+    let fields = query.as_object();
+    fields.is_some_and(|fields| fields.values().all(Value::is_string))
+        && query.to_string().len() <= MAX_QUERY
 }
 
 /// Espera a que se acabe la sesión; sin usuarios, nunca.

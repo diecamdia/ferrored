@@ -35,7 +35,7 @@ function open(spec, { operate, order, gone }) {
   let busy = false;
   let closed = false;
   let timer;
-  const own = control(content, { operate, disabled: false, order, id: spec.id }, {
+  const own = control(content, { operate, order, id: spec.id }, {
     render() {},
     enable(on, may) {
       connected = on;
@@ -180,7 +180,17 @@ export function notices({ order }) {
     else notice?.update(values[id] ?? {});
   }
 
+  /** El navegador no ha dejado abrir otra página: queda el enlace. */
+  function blocked(url) {
+    const close = () => element.remove();
+    const element = h('section', { className: 'aviso', role: 'region', ariaLabel: 'Página nueva' },
+      h('p', { className: 'texto-aviso' }, 'El navegador no ha dejado abrir una página: ', h('a', { href: url, target: '_blank', rel: 'noopener', onclick: close }, url)),
+      h('div', { className: 'botones' }, h('button', { type: 'button', className: 'boton secundario', onclick: close }, 'Cerrar')));
+    place('top right').append(element);
+  }
+
   return {
+    blocked,
     /** El panel ha cambiado o se ha vuelto a conectar. */
     setup(panel, state) {
       const changed = operate !== state.operate;

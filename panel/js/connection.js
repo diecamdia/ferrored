@@ -161,12 +161,19 @@ export function connection({ onMessage, onLost, onLogin }) {
       } else if (message.auth === 'fail') {
         sessionStorage.removeItem(TOKEN);
         stop();
-      } else if (message.layout || message.values || message.events) {
+      } else if (message.layout || message.values || message.events || message.mine) {
         wait = 500;
         onMessage(message);
       } else answer(own, message);
     };
   }
 
-  return { connect, order };
+  /** Dice qué página se ve; si no hay conexión, `false`. */
+  function look(view) {
+    const ready = socket?.readyState === WebSocket.OPEN;
+    if (ready) socket.send(JSON.stringify(view));
+    return ready;
+  }
+
+  return { connect, order, look };
 }

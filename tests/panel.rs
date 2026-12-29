@@ -1873,3 +1873,249 @@ async fn a_notification_can_change_for_one_screen() {
     }
     assert_eq!(server.shown().await["props"]["confirm"], "Confirmar");
 }
+
+/// Dos páginas con un grupo cada una, un enlace, un `ui-control` («w») y un
+/// `ui-event`; todo sale al `sink`.
+fn steered(fields: Value) -> Value {
+    let mut node = json!({"id": "w", "type": "ui-control", "z": "tab", "ui": "base",
+        "events": "none", "inputMode": "payload", "wires": [["sink"]]});
+    let fields = fields.as_object().unwrap().clone();
+    node.as_object_mut().unwrap().extend(fields);
+    panel(json!([
+        node,
+        {"id": "link", "type": "ui-link", "ui": "base", "name": "Manual", "path": "https://example.com", "order": 2, "target": "_blank"},
+        {"id": "page2", "type": "ui-page", "name": "Lotes", "ui": "base", "path": "/lotes", "order": 3},
+        {"id": "group2", "type": "ui-group", "name": "Sala", "page": "page2", "order": 1, "visible": "false"},
+        {"id": "button", "type": "ui-button", "z": "tab", "group": "group", "name": "Marcha", "payload": "ya", "wires": [["sink"]]},
+        {"id": "button2", "type": "ui-button", "z": "tab", "group": "group2", "name": "Marcha", "payload": "dos", "wires": [["sink"]]},
+        {"id": "sink", "type": "sink", "z": "tab", "wires": []}
+    ]))
+}
+
+#[tokio::test]
+async fn ui_control_shows_hides_and_disables() {
+    let mut server = start(steered(json!({})), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let layout = browser.next("layout").await["layout"].clone();
+    assert_eq!(layout["pages"][1]["groups"][0]["visible"], false);
+    assert_eq!(layout["links"][0]["at"], 1);
+    let click = json!({"type": "click"});
+    assert!(browser.order("button2", click.clone()).await.is_err());
+    let payload = json!({"groups": {"show": ["Lotes:Sala"]}, "pages": {"disable": [{"page": "Bombas"}]},
+        "widgets": {"hide": ["text"]}});
+    server.message(json!({"payload": payload})).await;
+    // Como en Dashboard 2, avisa por su salida de que ha hecho algo.
+    for _ in 0..2 {
+        let payload = server.arrival().await.get("payload").cloned();
+        assert_eq!(payload, Some(variant!("input")));
+    }
+    let values = browser.next("values").await["values"].clone();
+    assert_eq!(values["group2"], json!({"visible": true}));
+    assert_eq!(values["page"], json!({"enabled": false}));
+    assert_eq!(values["text"]["visible"], false);
+    browser.order("button2", click.clone()).await.unwrap();
+    server.arrival().await;
+    assert!(browser.order("button", click.clone()).await.is_err());
+    // Por los widgets también, y sigue tras un despliegue.
+    let payload =
+        json!({"pages": {"enable": ["Bombas"]}, "widgets": {"disable": ["Lotes:Sala:Marcha"]}});
+    server.message(json!({"payload": payload})).await;
+    server.arrival().await;
+    server.redeploy(steered(json!({}))).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.order("button", click.clone()).await.unwrap();
+    server.arrival().await;
+    assert!(browser.order("button2", click).await.is_err());
+}
+
+#[tokio::test]
+async fn ui_control_only_for_one_screen() {
+    let mut server = start(steered(json!({})), PanelSettings::default()).await;
+    let mut one = Browser::connect(server.addr).await;
+    let mut two = Browser::connect(server.addr).await;
+    one.next("layout").await;
+    two.next("layout").await;
+    let click = json!({"type": "click"});
+    one.order("button", click.clone()).await.unwrap();
+    let client = server.arrival().await.get("_client").unwrap().to_json();
+    let payload = json!({"page": "Lotes", "groups": {"hide": ["group"], "show": ["group2"]}});
+    server
+        .message(json!({"payload": payload, "_client": client}))
+        .await;
+    server.arrival().await;
+    let mine = one.next("mine").await["mine"].clone();
+    assert_eq!(mine["group"], json!({"visible": false}));
+    let event = one.next("events").await["events"][0].clone();
+    assert_eq!(event["page"], "page2");
+    assert!(one.order("button", click.clone()).await.is_err());
+    one.order("button2", click.clone()).await.unwrap();
+    server.arrival().await;
+    // La otra sigue igual, y las que se abran después también.
+    two.order("button", click.clone()).await.unwrap();
+    server.arrival().await;
+    assert!(two.order("button2", click.clone()).await.is_err());
+    // Lo último que se dice para todas también vale para esa.
+    let payload = json!({"groups": {"show": ["group"]}});
+    server.message(json!({"payload": payload})).await;
+    server.arrival().await;
+    one.order("button", click).await.unwrap();
+    // Un `clientId` no se atiende, en vez de ir a todas.
+    server
+        .message(json!({"payload": "Bombas", "_client": {"clientId": "x"}}))
+        .await;
+    server.message(json!({"payload": "+1"})).await;
+    let event = two.next("events").await["events"][0].clone();
+    assert_eq!(event["page"], "+1");
+}
+
+#[tokio::test]
+async fn ui_control_navigates() {
+    let server = start(steered(json!({})), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    for (payload, expected) in [
+        (json!("Lotes"), json!("page2")),
+        // El enlace cuenta, como en Dashboard 2.
+        (json!(2), json!("page2")),
+        (json!({"tab": 0, "query": {"n": 1}}), json!("page")),
+        (json!({"page": "-1"}), json!("-1")),
+        (json!(""), json!("")),
+    ] {
+        server.message(json!({"payload": payload})).await;
+        let event = browser.next("events").await["events"][0].clone();
+        assert_eq!(event["page"], expected, "{payload}");
+    }
+    let payload = json!({"url": "https://example.com/a", "target": "_blank"});
+    server.message(json!({"payload": payload})).await;
+    let event = browser.next("events").await["events"][0].clone();
+    assert_eq!(event["url"], "https://example.com/a");
+    // Lo que no vale no llega a ninguna pantalla.
+    for payload in [
+        json!("Nada"),
+        json!(1),
+        json!(9),
+        json!(-1),
+        json!([1]),
+        json!(null),
+        json!({"url": "javascript:alert(1)"}),
+        json!({"groups": {"show": "Sala"}}),
+        json!({"groups": {"show": ["Nada:Sala"]}}),
+        json!({"widgets": {"hide": ["a:b:c:d"]}}),
+        json!({"pages": {"hide": [""]}}),
+    ] {
+        server.message(json!({"payload": payload})).await;
+    }
+    server.message(json!({"payload": "Bombas"})).await;
+    let events = browser.next("events").await["events"].clone();
+    assert_eq!(events[0]["page"], "page");
+}
+
+#[tokio::test]
+async fn ui_control_runs_its_actions() {
+    let actions = json!([
+        {"action": "hide", "targetType": "group", "target": "group"},
+        {"action": "show", "targetType": "msg", "target": "ver"},
+        {"action": "navigate", "targetType": "page", "target": "page2"},
+    ]);
+    let flow = steered(json!({"inputMode": "actions", "actions": actions}));
+    let server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    server
+        .message(json!({"payload": "da igual", "ver": ["Lotes:Sala", "button2"]}))
+        .await;
+    let values = browser.next("values").await["values"].clone();
+    assert_eq!(values["group"]["visible"], false);
+    assert_eq!(values["group2"]["visible"], true);
+    assert_eq!(values["button2"]["visible"], true);
+    assert_eq!(browser.next("events").await["events"][0]["page"], "page2");
+    // Un nombre que es de dos cosas distintas no se adivina.
+    for ver in [json!("Nada"), json!(null)] {
+        server.message(json!({"ver": ver})).await;
+    }
+    browser.assert_quiet().await;
+}
+
+impl Browser {
+    /// No llega nada más que los latidos.
+    async fn assert_quiet(&mut self) {
+        let next = timeout(Duration::from_millis(300), self.next("events")).await;
+        assert!(next.is_err(), "ha llegado {next:?}");
+    }
+}
+
+#[tokio::test]
+async fn screens_are_reported_to_the_flow() {
+    let mut flow = steered(json!({"events": "all"}));
+    flow.as_array_mut().unwrap().push(
+        json!({"id": "event", "type": "ui-event", "z": "tab", "ui": "base", "wires": [["sink"]]}),
+    );
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("payload"), Some(&variant!("connect")));
+    let screen = msg.get("_client.socketId").cloned();
+    assert!(screen.is_some());
+    browser
+        .send(json!({"at": "page", "query": {"lote": "7"}}))
+        .await;
+    let seen = server.two_arrivals().await;
+    assert_eq!(seen[0]["payload"], "change");
+    assert_eq!(
+        (&seen[0]["tab"], &seen[0]["name"]),
+        (&json!(0), &json!("Bombas"))
+    );
+    assert_eq!(seen[1]["topic"], "$pageview");
+    assert_eq!(seen[1]["payload"]["page"]["name"], "Bombas");
+    assert_eq!(seen[1]["payload"]["query"], json!({"lote": "7"}));
+    browser
+        .send(json!({"at": "page2", "query": {"a": [1]}}))
+        .await;
+    let mut seen = server.two_arrivals().await;
+    seen.push(server.json().await);
+    seen.sort_by_key(|msg| msg["topic"].to_string());
+    assert_eq!(seen[0]["topic"], "$pageleave");
+    assert_eq!(seen[0]["payload"]["page"]["id"], "page");
+    assert_eq!(seen[1]["topic"], "$pageview");
+    // La consulta no es de textos.
+    assert_eq!(seen[1]["payload"]["query"], json!({}));
+    assert_eq!(seen[2]["tab"], 2);
+    // La misma tras un corte no cuenta, ni una que no existe.
+    browser.send(json!({"at": "page2", "again": true})).await;
+    browser.send(json!({"at": "nada"})).await;
+    drop(browser);
+    let msg = server.arrival().await;
+    assert_eq!(msg.get("payload"), Some(&variant!("lost")));
+    assert_eq!(msg.get("_client.socketId").cloned(), screen);
+}
+
+impl Server {
+    async fn json(&mut self) -> Value {
+        let msg = self.arrival().await;
+        ferrored::Variant::Object(msg.as_object().clone()).to_json()
+    }
+
+    /// Dos mensajes, con el que lleva `topic` detrás: salen de nodos distintos.
+    async fn two_arrivals(&mut self) -> Vec<Value> {
+        let mut found = vec![self.json().await, self.json().await];
+        found.sort_by_key(|msg| msg.get("topic").is_some());
+        found
+    }
+}
+
+#[tokio::test]
+async fn invalid_controls_are_rejected() {
+    let settings = HttpSettings::default();
+    for (fields, expected) in [
+        (json!({"ui": "nada"}), "no existe el ui-base"),
+        (json!({"events": "clients"}), "no están soportados"),
+        (
+            json!({"inputMode": "actions", "actions": [{"action": "saltar", "targetType": "page", "target": "page"}]}),
+            "no está soportada",
+        ),
+    ] {
+        let error = try_start(&settings, &steered(fields)).err().unwrap();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+}

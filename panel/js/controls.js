@@ -15,7 +15,7 @@ export const nextId = () => `mando-${++ids}`;
  * una falla. `render(estado)` pinta lo último confirmado y `enable(si, permiso)`
  * lo bloquea o desbloquea; `permiso` no cuenta si hay conexión.
  */
-export function control(element, { operate, disabled, order, id }, { render, enable }) {
+export function control(element, { operate, order, id }, { render, enable }) {
   const notice = h('p', { className: 'fallo', role: 'alert', hidden: true });
   const wrapper = h('div', { className: 'mando' }, element, notice);
   let state = {};
@@ -23,7 +23,7 @@ export function control(element, { operate, disabled, order, id }, { render, ena
   let running = 0;
 
   const refresh = () => {
-    const allowed = operate && !disabled && state.enabled !== false;
+    const allowed = operate && state.enabled !== false;
     enable(connected && allowed, allowed);
   };
   const settle = () => { if (!running) render(state); };
