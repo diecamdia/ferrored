@@ -9,7 +9,7 @@ license = "MIT"
 default = ["opcua", "tls"]
 # Nodos OPC UA (cliente). Casi duplican el tamaño del binario: sin ellos,
 # `cargo build --no-default-features`.
-opcua = ["dep:async-opcua"]
+opcua = ["dep:async-opcua", "dep:futures-util"]
 # Nodos de SQL Server (MSSQL-CN y MSSQL), con tiberius y un pool bb8:
 # `cargo build --features mssql`.
 mssql = ["dep:tiberius", "dep:bb8", "dep:futures-util", "tokio-util/compat"]

@@ -746,8 +746,9 @@ binario pasa de unos 23 MB a 13 MB.
 - **`OpcUa-Item`** pone el NodeId en `msg.topic`, el tipo en `msg.datatype`
   (también `Extension Object`) y el nombre en `msg.browseName`. Si tiene un valor y el payload llega vacío,
   lo usa como payload.
-- **`OpcUa-Client`** abre una sesión al desplegar y la mantiene: si el servidor
-  se cae, reconecta y recrea las suscripciones. El NodeId va en `msg.topic`
+- **`OpcUa-Client`** abre una sesión al desplegar y la mantiene: si se pierde la
+  conexión, abre otra y recrea las suscripciones (ver
+  [cortes](#cortes-y-reconexión)). El NodeId va en `msg.topic`
   (`ns=2;s=Temperatura`, `i=2258`…) o como ruta desde la carpeta raíz
   (`br=/Objects/3:Simulation/3:Counter`; `/` sigue referencias jerárquicas y
   `.` propiedades y componentes), y la acción del nodo se puede cambiar en un
@@ -798,6 +799,27 @@ Los valores que llegan del servidor se convierten así:
 | LocalizedText, QualifiedName | `{"locale", "text"}`, `{"namespaceIndex", "name"}` |
 | Arrays | arrays; los multidimensionales, anidados |
 | ExtensionObject | un objeto con un campo por campo de la estructura (ver abajo); si el servidor no da la definición del tipo, solo `{"typeId", "type"}` |
+
+### Cortes y reconexión
+
+El cliente pregunta al servidor cada 5 s si sigue ahí. Si se cierra la
+conexión, si pasa 20 s sin recibir nada (un cable suelto, un PLC sin
+corriente) o si el servidor ya no reconoce la sesión, abre una nueva, y lo
+intenta sin límite, con esperas de 1 a 15 s.
+
+- Durante el corte el estado del nodo es `disconnected` (o `connecting`), y los
+  mensajes que llegan fallan en el momento por la salida de errores y los
+  `catch`. No se guardan ni se repiten: una escritura que falla la tiene que
+  repetir el flujo, si le conviene. Una que estaba a medias al cortarse pudo
+  llegar al servidor o no.
+- Al volver, las suscripciones se crean otra vez y llega el valor actual de cada
+  variable. Los cambios y los eventos que hubo durante el corte se pierden.
+- Si el servidor rechaza alguna suscripción porque todavía no tiene la variable,
+  las demás funcionan, sale un aviso por la salida de errores y los `catch`, y
+  el estado pasa a `connected (1 subscription pending)`. Se reintenta hasta que
+  la acepta.
+- Lo que se cierra con `disconnect` o `reconnect` no se recupera: hay que enviar
+  otra vez las suscripciones.
 
 ### Estructuras (ExtensionObject)
 

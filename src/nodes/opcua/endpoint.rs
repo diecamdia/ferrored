@@ -11,6 +11,7 @@ use opcua::client::{ClientBuilder, ClientEndpoint, IdentityToken, Session, Sessi
 use opcua::crypto::SecurityPolicy;
 use opcua::types::MessageSecurityMode;
 use serde::Deserialize;
+use tokio::time::timeout;
 
 use crate::flow::NodeConfig;
 use crate::lenient;
@@ -89,6 +90,11 @@ pub struct ClientOptions {
 /// Directorio de certificados del cliente, relativo al directorio de trabajo.
 const PKI_DIR: &str = "pki";
 
+/// Cada cuánto se pregunta al servidor por su estado, para saber que sigue ahí.
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// Lo que tiene el servidor para contestar qué endpoints ofrece.
+const DISCOVERY_LIMIT: Duration = Duration::from_secs(20);
+
 /// Los clientes se crean de uno en uno: el primero genera el certificado y
 /// los demás lo leen, en vez de escribirlo todos a la vez.
 static CREATING_CLIENT: Mutex<()> = Mutex::new(());
@@ -144,7 +150,7 @@ impl Endpoint {
     }
 
     /// Prepara la sesión. No conecta todavía: eso pasa al hacer correr el
-    /// bucle de eventos que se devuelve, que además reconecta si se cae.
+    /// bucle de eventos que se devuelve (lo hace `link`).
     pub async fn connect(
         &self,
         options: &ClientOptions,
@@ -161,9 +167,7 @@ impl Endpoint {
             .endpoint("ferrored", ClientEndpoint::new(self.url.as_str()))
             // Como node-red-contrib-opcua, que acepta certificados desconocidos.
             .trust_server_certs(true)
-            .session_retry_limit(-1)
-            .session_retry_initial(Duration::from_millis(500))
-            .session_retry_max(Duration::from_secs(30));
+            .keep_alive_interval(KEEP_ALIVE);
         if let Some((cert, key)) = &options.certificate {
             // Las rutas relativas lo son al directorio de trabajo, no a `pki`.
             let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
@@ -209,9 +213,10 @@ impl Endpoint {
         })
         .await??;
         let endpoint = (self.url.as_str(), self.policy.to_str(), self.mode);
-        client
-            .connect_to_matching_endpoint(endpoint, identity)
+        let connecting = client.connect_to_matching_endpoint(endpoint, identity);
+        timeout(DISCOVERY_LIMIT, connecting)
             .await
+            .map_err(|_| anyhow!("no se pudo conectar a {}: no contesta", self.url))?
             .map_err(|e| anyhow!("no se pudo conectar a {}: {e}", self.url))
     }
 }

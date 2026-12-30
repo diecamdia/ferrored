@@ -10,26 +10,24 @@
 //! errores (`{error, endpoint, status}`); la 3, todos los valores de
 //! `readmultiple` en un solo mensaje.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use opcua::client::{MonitoredItem, OnSubscriptionNotification, Session};
+use opcua::client::Session;
 use opcua::types::{
     AttributeId, BrowseDescription, BrowseDirection, BrowseResultMask, ByteString,
     DataChangeFilter, DataChangeTrigger, DataValue, ExpandedNodeId, ExtensionObject,
-    MonitoredItemCreateRequest, MonitoringMode, MonitoringParameters, NodeId, NumericRange,
-    QualifiedName, ReadValueId, ReferenceDescription, TimestampsToReturn, Variant as Ua,
+    MonitoringParameters, NodeId, NumericRange,
+    QualifiedName, ReadValueId, ReferenceDescription, TimestampsToReturn,
     WriteValue,
 };
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{sleep, timeout};
-use tracing::warn;
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 use super::alarms::{self, Acknowledged};
 use super::convert::{
@@ -39,8 +37,10 @@ use super::convert::{
 use super::endpoint::{ClientOptions, Endpoint};
 use super::files;
 use super::item::{datatype_suffix, item_id, type_id_suffix};
+use super::link::{self, Keeper, Link};
 use super::services::{self, ReadItems, WriteItems, resolve_node_id, set_data_value};
 use super::structures::{Decoder, TypeCache, data_type_of};
+use super::subscriptions::{Delivery, Notification, Subscriptions};
 use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::msg::Msg;
@@ -119,39 +119,6 @@ const ACTIONS: &[&str] = &[
 /// Lo que espera un mensaje a que haya sesión antes de darse por fallido.
 const SESSION_WAIT: Duration = Duration::from_secs(5);
 
-/// Lo que llega de una suscripción, con el identificador que le dimos al
-/// elemento vigilado: un valor nuevo o los campos de un evento.
-enum Notification {
-    Data(u32, DataValue),
-    Event(u32, Vec<Ua>),
-}
-
-/// Pasa lo que llega de la suscripción a la tarea que envía los mensajes.
-struct Notifier(mpsc::UnboundedSender<Notification>);
-
-impl OnSubscriptionNotification for Notifier {
-    fn on_data_value(&mut self, dv: DataValue, item: &MonitoredItem) {
-        let _ = self.0.send(Notification::Data(item.client_handle(), dv));
-    }
-
-    fn on_event(&mut self, fields: Option<Vec<Ua>>, item: &MonitoredItem) {
-        let fields = fields.unwrap_or_default();
-        let _ = self.0.send(Notification::Event(item.client_handle(), fields));
-    }
-}
-
-/// Qué mensaje sale por cada aviso de un elemento vigilado.
-#[derive(Clone)]
-enum Delivery {
-    /// Una copia de este mensaje con el valor, como en `read`.
-    Value(Msg),
-    /// `{topic, payload}` con el DataValue entero: `subscribe` con
-    /// `msg.topic = "multiple"`.
-    DataValue(String),
-    /// Un mensaje con estos campos del evento.
-    Event(Vec<String>),
-}
-
 /// La banda muerta de `monitor`.
 #[derive(Clone, Copy)]
 struct Deadband {
@@ -165,28 +132,16 @@ struct Client {
     action: String,
     interval: Duration,
     deadband: Deadband,
-    session: watch::Receiver<Option<Arc<Session>>>,
-    session_tx: Arc<watch::Sender<Option<Arc<Session>>>>,
-    /// Cada intento de conexión lleva un número; uno que ya no es el último
-    /// (porque llegó `disconnect` o `reconnect`) se abandona.
-    attempt: Arc<AtomicU64>,
+    link: Arc<watch::Sender<Link>>,
+    /// Para la tarea que mantiene la conexión actual (`Keeper`).
+    cancel: CancellationToken,
     started: bool,
-    subscription: Option<Subscription>,
-    /// Por cada elemento vigilado, qué hay que enviar cuando avise.
-    deliveries: Arc<Mutex<HashMap<u32, Delivery>>>,
-    next_handle: u32,
-    changes_tx: mpsc::UnboundedSender<Notification>,
+    subscriptions: Arc<Subscriptions>,
     changes_rx: Option<mpsc::UnboundedReceiver<Notification>>,
     read_items: ReadItems,
     write_items: WriteItems,
     /// Los tipos de datos del servidor, para las estructuras.
     types: TypeCache,
-}
-
-struct Subscription {
-    id: u32,
-    /// Por NodeId: el id del elemento vigilado en el servidor y el nuestro.
-    items: HashMap<String, (u32, u32)>,
 }
 
 pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
@@ -227,7 +182,6 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         max_incoming_chunk_size: size(c.receive_buffer_size).filter(|_| transport),
         max_chunk_size: size(c.send_buffer_size).filter(|_| transport),
     };
-    let (session_tx, session) = watch::channel(None);
     let (changes_tx, changes_rx) = mpsc::unbounded_channel();
     Ok(Box::new(Client {
         endpoint: Arc::new(endpoint),
@@ -235,14 +189,10 @@ pub fn build(cfg: &NodeConfig) -> Result<Box<dyn Node>> {
         action: c.action,
         interval,
         deadband,
-        session,
-        session_tx: Arc::new(session_tx),
-        attempt: Arc::default(),
+        link: Arc::new(watch::channel(Link::Closed).0),
+        cancel: CancellationToken::new(),
         started: false,
-        subscription: None,
-        deliveries: Arc::default(),
-        next_handle: 1,
-        changes_tx,
+        subscriptions: Arc::new(Subscriptions::new(changes_tx)),
         changes_rx: Some(changes_rx),
         read_items: ReadItems::default(),
         write_items: WriteItems::default(),
@@ -270,17 +220,17 @@ impl Node for Client {
             self.connect(ctx);
         }
         if let Some(mut rx) = self.changes_rx.take() {
-            let (deliveries, out) = (self.deliveries.clone(), ctx.clone());
-            let (session, types) = (self.session.clone(), self.types.clone());
+            let (subscriptions, out) = (self.subscriptions.clone(), ctx.clone());
+            let (link, types) = (self.link.clone(), self.types.clone());
             ctx.spawn(async move {
                 while let Some(notification) = rx.recv().await {
                     let handle = match &notification {
                         Notification::Data(handle, _) | Notification::Event(handle, _) => *handle,
                     };
-                    let delivery = deliveries.lock().unwrap().get(&handle).cloned();
+                    let delivery = subscriptions.delivery(handle);
                     let decoder = match &notification {
                         Notification::Data(_, dv) if dv.value.as_ref().is_some_and(has_structure) => {
-                            let current = session.borrow().clone();
+                            let current = link.borrow().session();
                             match current {
                                 Some(session) => types.decoder(&session, true).await,
                                 None => Decoder::plain(),
@@ -320,7 +270,7 @@ impl Node for Client {
             .map_or_else(|| self.action.clone(), str::to_string);
         let result = self.run(&action, &mut msg, ctx).await;
         if let Err(e) = &result {
-            let status = if self.session.borrow().is_some() {
+            let status = if self.link.borrow().session().is_some() {
                 "connected"
             } else {
                 "disconnected"
@@ -334,101 +284,60 @@ impl Node for Client {
     }
 
     async fn stop(&mut self, _ctx: &NodeContext) -> Result<()> {
-        self.attempt.fetch_add(1, Ordering::SeqCst);
-        let session = self.session_tx.send_replace(None);
-        if let Some(session) = session {
-            let _ = timeout(Duration::from_secs(3), session.disconnect()).await;
-        }
+        self.close().await;
         Ok(())
     }
 }
 
-/// Abre la sesión, reintentando si el servidor no responde, y la publica.
-/// Si mientras tanto empieza otro intento (`attempt` deja de ser `mine`),
-/// lo deja.
-async fn connect(
-    endpoint: Arc<Endpoint>,
-    options: Arc<ClientOptions>,
-    tx: Arc<watch::Sender<Option<Arc<Session>>>>,
-    attempt: Arc<AtomicU64>,
-    mine: u64,
-    ctx: NodeContext,
-) {
-    let current = || attempt.load(Ordering::SeqCst) == mine;
-    let mut delay = Duration::from_secs(1);
-    while current() {
-        ctx.status(variant!({"fill": "yellow", "shape": "ring", "text": "connecting"}))
-            .await;
-        match endpoint.connect(&options).await {
-            Ok((session, event_loop)) => {
-                let label = ctx.label().to_string();
-                ctx.spawn(async move {
-                    let code = event_loop.run().await;
-                    if code.is_bad() {
-                        warn!("[{label}] sesión OPC UA terminada: {code}");
-                    }
-                });
-                if session.wait_for_connection().await {
-                    if !current() {
-                        let _ = timeout(Duration::from_secs(3), session.disconnect()).await;
-                        return;
-                    }
-                    // Primero la sesión y luego el estado: quien vea
-                    // «connected» ya puede usarla.
-                    let _ = tx.send(Some(session));
-                    ctx.status(variant!({"fill": "green", "shape": "dot", "text": "connected"}))
-                        .await;
-                }
-                return;
-            }
-            Err(e) => {
-                warn!(
-                    "[{}] {e:#}; reintento en {} s",
-                    ctx.label(),
-                    delay.as_secs()
-                );
-                ctx.status(variant!({"fill": "red", "shape": "ring", "text": "disconnected"}))
-                    .await;
-                sleep(delay).await;
-                delay = (delay * 2).min(Duration::from_secs(30));
-            }
-        }
-    }
-}
-
 impl Client {
-    /// Empieza un intento de conexión nuevo; el anterior, si lo hay, se
-    /// abandona.
-    fn connect(&self, ctx: &NodeContext) {
-        let mine = self.attempt.fetch_add(1, Ordering::SeqCst) + 1;
-        ctx.spawn(connect(
-            self.endpoint.clone(),
-            self.options.clone(),
-            self.session_tx.clone(),
-            self.attempt.clone(),
-            mine,
-            ctx.clone(),
-        ));
+    /// Abre la conexión y deja una tarea que la mantiene.
+    fn connect(&mut self, ctx: &NodeContext) {
+        self.cancel = CancellationToken::new();
+        self.link.send_replace(Link::Starting);
+        let keeper = Keeper {
+            endpoint: self.endpoint.clone(),
+            options: self.options.clone(),
+            link: self.link.clone(),
+            subscriptions: self.subscriptions.clone(),
+            ctx: ctx.clone(),
+            cancel: self.cancel.clone(),
+        };
+        ctx.spawn(keeper.run());
+    }
+
+    /// Cierra la sesión, si la hay, y deja de mantener la conexión.
+    async fn close(&mut self) {
+        let link = self.link.send_replace(Link::Closed);
+        if let Some(session) = link.session() {
+            let _ = timeout(Duration::from_secs(3), session.disconnect()).await;
+        }
+        self.cancel.cancel();
     }
 
     /// Cierra la sesión (y con ella las suscripciones) y no reconecta.
     async fn disconnect(&mut self, ctx: &NodeContext) {
-        self.attempt.fetch_add(1, Ordering::SeqCst);
-        let session = self.session_tx.send_replace(None);
-        self.subscription = None;
-        self.deliveries.lock().unwrap().clear();
-        if let Some(session) = session {
-            let _ = timeout(Duration::from_secs(3), session.disconnect()).await;
-        }
-        ctx.status(variant!({"fill": "red", "shape": "ring", "text": "disconnected"}))
-            .await;
+        self.close().await;
+        self.subscriptions.clear().await;
+        ctx.status(link::status("red", "ring", "disconnected")).await;
     }
 
+    /// La sesión. La primera vez se espera un poco a que se abra; si se ha
+    /// perdido, no: los mensajes se acumularían y, al volver, se escribirían
+    /// de golpe valores ya viejos.
     async fn session(&self) -> Result<Arc<Session>> {
-        let mut rx = self.session.clone();
-        match timeout(SESSION_WAIT, rx.wait_for(Option::is_some)).await {
-            Ok(Ok(session)) => Ok(session.clone().expect("comprobado por wait_for")),
-            _ => bail!("no hay sesión con {}", self.endpoint.url),
+        let mut rx = self.link.subscribe();
+        let ready = rx.wait_for(|link| !matches!(link, Link::Starting));
+        let link = match timeout(SESSION_WAIT, ready).await {
+            Ok(Ok(link)) => link.clone(),
+            _ => Link::Starting,
+        };
+        match link {
+            Link::Up(session) => Ok(session),
+            Link::Down => bail!(
+                "no hay sesión con {}: se ha perdido la conexión y se está recuperando",
+                self.endpoint.url
+            ),
+            Link::Starting | Link::Closed => bail!("no hay sesión con {}", self.endpoint.url),
         }
     }
 
@@ -440,7 +349,7 @@ impl Client {
             if action != "connect" {
                 self.disconnect(ctx).await;
             }
-            if action != "disconnect" && self.session.borrow().is_none() {
+            if action != "disconnect" && matches!(*self.link.borrow(), Link::Closed) {
                 self.connect(ctx);
             }
             return Ok(());
@@ -452,9 +361,12 @@ impl Client {
             "subscribe" => return self.subscribe(&session, msg, ctx).await,
             "monitor" => return self.monitor(&session, msg).await,
             "events" => return self.events(&session, msg).await,
-            "unsubscribe" => return self.unsubscribe(&session, msg).await,
+            "unsubscribe" => {
+                let (node_id, _) = target(&session, msg).await?;
+                return self.subscriptions.unwatch(&session, &node_id.to_string()).await;
+            }
             "deletesubscription" | "deletesubscribtion" => {
-                return self.delete_subscription(&session).await;
+                return self.subscriptions.delete(&session).await;
             }
             "browse" => browse(&session, &self.types, msg, ctx).await?,
             "readmultiple" => {
@@ -560,90 +472,7 @@ impl Client {
         Ok(())
     }
 
-    /// La suscripción del nodo; se crea con el primer elemento vigilado.
-    /// Con `announce`, al crearla envía `{topic: "subscriptionId"}`.
-    async fn subscription_id(
-        &mut self,
-        session: &Session,
-        publishing_ms: f64,
-        announce: Option<&NodeContext>,
-    ) -> Result<u32> {
-        if let Some(subscription) = &self.subscription {
-            return Ok(subscription.id);
-        }
-        let publishing = Duration::try_from_secs_f64(publishing_ms / 1000.0)
-            .unwrap_or(Duration::from_millis(100));
-        let id = session
-            .create_subscription(
-                publishing,
-                60,
-                10,
-                0,
-                0,
-                true,
-                Notifier(self.changes_tx.clone()),
-            )
-            .await
-            .map_err(|e| anyhow!("no se pudo crear la suscripción: {e}"))?;
-        self.subscription = Some(Subscription {
-            id,
-            items: HashMap::new(),
-        });
-        if let Some(ctx) = announce {
-            let mut notice = Msg::with_payload(id);
-            notice.set("topic", "subscriptionId")?;
-            ctx.send(notice).await;
-        }
-        Ok(id)
-    }
-
-    /// Vigila un nodo en la suscripción (que ya tiene que existir). Si ya se
-    /// vigilaba con esa clave, no hace nada.
-    async fn watch(
-        &mut self,
-        session: &Session,
-        key: String,
-        item: ReadValueId,
-        mut parameters: MonitoringParameters,
-        delivery: Delivery,
-    ) -> Result<()> {
-        let subscription = self
-            .subscription
-            .as_mut()
-            .context("no hay ninguna suscripción")?;
-        if subscription.items.contains_key(&key) {
-            return Ok(());
-        }
-        let handle = self.next_handle;
-        self.next_handle += 1;
-        parameters.client_handle = handle;
-        let request = MonitoredItemCreateRequest::new(item, MonitoringMode::Reporting, parameters);
-        // Se apunta antes de crearlo: el primer valor puede llegar enseguida.
-        self.deliveries.lock().unwrap().insert(handle, delivery);
-        let created = session
-            .create_monitored_items(subscription.id, TimestampsToReturn::Both, vec![request])
-            .await
-            .map_err(|e| anyhow!("no se pudo suscribir a {key}: {e}"))
-            .and_then(|items| {
-                let result = items.into_iter().next().context("respuesta vacía")?.result;
-                if result.status_code.is_bad() {
-                    bail!("no se pudo suscribir a {key}: {}", result.status_code);
-                }
-                Ok(result.monitored_item_id)
-            });
-        match created {
-            Ok(item_id) => {
-                subscription.items.insert(key, (item_id, handle));
-                Ok(())
-            }
-            Err(e) => {
-                self.deliveries.lock().unwrap().remove(&handle);
-                Err(e)
-            }
-        }
-    }
-
-    async fn subscribe(&mut self, session: &Session, msg: &Msg, ctx: &NodeContext) -> Result<()> {
+    async fn subscribe(&self, session: &Session, msg: &Msg, ctx: &NodeContext) -> Result<()> {
         let millis = |key: &str| {
             msg.get(key)
                 .and_then(Variant::as_f64)
@@ -667,7 +496,11 @@ impl Client {
         } else {
             vec![(String::new(), target(session, msg).await?.0)]
         };
-        self.subscription_id(session, sampling, Some(ctx)).await?;
+        if let Some(id) = self.subscriptions.ensure(session, sampling).await? {
+            let mut notice = Msg::with_payload(id);
+            notice.set("topic", "subscriptionId")?;
+            ctx.send(notice).await;
+        }
         for (text, node_id) in nodes {
             let (queue_size, delivery) = if multiple {
                 (1, Delivery::DataValue(text))
@@ -682,7 +515,8 @@ impl Client {
                 ..Default::default()
             };
             let key = node_id.to_string();
-            self.watch(session, key, ReadValueId::from(node_id), parameters, delivery)
+            self.subscriptions
+            .watch(session, key, ReadValueId::from(node_id), parameters, delivery)
                 .await?;
         }
         Ok(())
@@ -690,7 +524,7 @@ impl Client {
 
     /// Como `subscribe`, pero con banda muerta y con mensajes nuevos
     /// (`{topic, payload, statusCode, …}`) en vez de copias del de entrada.
-    async fn monitor(&mut self, session: &Session, msg: &Msg) -> Result<()> {
+    async fn monitor(&self, session: &Session, msg: &Msg) -> Result<()> {
         let (node_id, _) = target(session, msg).await?;
         let number = |key: &str| match msg.get(key) {
             Some(Variant::String(s)) => s.trim().parse::<f64>().ok(),
@@ -723,19 +557,20 @@ impl Client {
             ..Default::default()
         };
         let publishing = self.interval.as_secs_f64() * 1000.0;
-        self.subscription_id(session, publishing, None).await?;
+        self.subscriptions.ensure(session, publishing).await?;
         let mut template = Msg::new();
         template.set("topic", msg.get("topic").cloned().unwrap_or_default())?;
         let key = node_id.to_string();
         let delivery = Delivery::Value(template);
-        self.watch(session, key, ReadValueId::from(node_id), parameters, delivery)
+        self.subscriptions
+            .watch(session, key, ReadValueId::from(node_id), parameters, delivery)
             .await
     }
 
     /// Vigila los eventos del nodo de `msg.topic` (normalmente el objeto
     /// Server, `i=2253`) del tipo `msg.eventTypeIds`, con los campos de ese
     /// tipo y los de `msg.customEventFields`.
-    async fn events(&mut self, session: &Session, msg: &Msg) -> Result<()> {
+    async fn events(&self, session: &Session, msg: &Msg) -> Result<()> {
         let (node_id, _) = target(session, msg).await?;
         let event_type = match msg.get("eventTypeIds") {
             Some(Variant::String(s)) if !s.is_empty() => Some(resolve_node_id(session, s).await?),
@@ -764,7 +599,7 @@ impl Client {
             ..Default::default()
         };
         let publishing = self.interval.as_secs_f64() * 1000.0;
-        self.subscription_id(session, publishing, None).await?;
+        self.subscriptions.ensure(session, publishing).await?;
         let item = ReadValueId {
             node_id: node_id.clone(),
             attribute_id: AttributeId::EventNotifier as u32,
@@ -772,45 +607,9 @@ impl Client {
             data_encoding: QualifiedName::null(),
         };
         let key = node_id.to_string();
-        self.watch(session, key, item, parameters, Delivery::Event(fields))
+        self.subscriptions
+            .watch(session, key, item, parameters, Delivery::Event(fields))
             .await
-    }
-
-    async fn unsubscribe(&mut self, session: &Session, msg: &Msg) -> Result<()> {
-        let (node_id, _) = target(session, msg).await?;
-        let key = node_id.to_string();
-        let subscription = self
-            .subscription
-            .as_mut()
-            .context("no hay ninguna suscripción")?;
-        let (item_id, handle) = subscription
-            .items
-            .remove(&key)
-            .with_context(|| format!("{key} no está suscrito"))?;
-        self.deliveries.lock().unwrap().remove(&handle);
-        session
-            .delete_monitored_items(subscription.id, &[item_id])
-            .await
-            .map_err(|e| anyhow!("no se pudo anular la suscripción a {key}: {e}"))?;
-        Ok(())
-    }
-
-    async fn delete_subscription(&mut self, session: &Session) -> Result<()> {
-        let subscription = self
-            .subscription
-            .take()
-            .context("no hay ninguna suscripción")?;
-        {
-            let mut deliveries = self.deliveries.lock().unwrap();
-            for (_, handle) in subscription.items.values() {
-                deliveries.remove(handle);
-            }
-        }
-        session
-            .delete_subscription(subscription.id)
-            .await
-            .map_err(|e| anyhow!("no se pudo borrar la suscripción: {e}"))?;
-        Ok(())
     }
 }
 
