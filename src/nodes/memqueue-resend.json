@@ -1,6 +1,7 @@
 {
   "type": "memqueue resend",
   "category": "cola",
+  "icon": "M2.5 3.5H9V7H2.5zM2.5 8.3H9v3.5H2.5zM2.5 13H9v3.5H2.5zM12 14.5h3a3 3 0 0 0 0-8.5h-3M14 3.5 11.5 6 14 8.5",
   "inputs": 1,
   "outputs": 0,
   "help": "Vuelve a sacar el primero de la cola, sin quitarlo.",

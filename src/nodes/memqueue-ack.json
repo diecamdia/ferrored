@@ -1,6 +1,7 @@
 {
   "type": "memqueue ack",
   "category": "cola",
+  "icon": "M2.5 3.5H10V7H2.5zM2.5 8.3H10v3.5H2.5zM2.5 13H10v3.5H2.5zM12.3 10.3l2 2 3.7-4.3",
   "inputs": 1,
   "outputs": 0,
   "help": "Da por hecho el primero de la cola: lo quita y sale el siguiente.",

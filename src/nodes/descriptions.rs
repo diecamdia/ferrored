@@ -4,7 +4,9 @@
 //!
 //! Cada una tiene:
 //!
-//! - `type`, `category` (su grupo en la paleta) y `help`.
+//! - `type`, `category` (su familia: el grupo en la paleta y el color) y `help`.
+//! - `icon`: el icono, distinto en cada tipo: un trazo de SVG (el `d` de un `path`)
+//!   sin relleno en un cuadro de 20 × 20.
 //! - `inputs`: 0 o 1.
 //! - `outputs`: cuántas salidas tiene; un número, `{"field": campo}` si lo dice
 //!   un campo o `{"list": campo, "field": campo}` si hay una por elemento de
@@ -16,7 +18,7 @@
 //! - `numbered`: al crearlo se le pone nombre, con su tipo y un número.
 //! - `warning`: algo que hay que saber antes de usarlo.
 //! - `config`: es un nodo de configuración; no va en la paleta ni en el lienzo
-//!   y no tiene `category`, `inputs` ni `outputs`.
+//!   y no tiene `category`, `icon`, `inputs` ni `outputs`.
 //! - `defaults`: los campos de un nodo recién creado, los de Node-RED.
 //! - `fields`: los controles del formulario, en orden: `name` (el campo de
 //!   flows.json), `label`, `kind` y, si solo se enseña a veces, `when` (los

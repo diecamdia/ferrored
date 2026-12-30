@@ -1,6 +1,7 @@
 {
   "type": "trigger",
   "category": "proceso",
+  "icon": "M2 14.5h4.5v-9h7v9H18",
   "inputs": 1,
   "outputs": {"field": "outputs"},
   "help": "Envía algo al llegar un mensaje y, después de un rato sin que lo paren, otra cosa.",

@@ -1,6 +1,7 @@
 {
   "type": "ui-slider",
   "category": "paneles",
+  "icon": "M2 10h7M14 10h4M11.5 7.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM2 7.5v5M18 7.5v5",
   "caption": "label",
   "inputs": 1,
   "outputs": 1,

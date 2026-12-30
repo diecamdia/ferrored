@@ -1,6 +1,7 @@
 {
   "type": "OpcUa-Client",
   "category": "opcua",
+  "icon": "M5 5h10v10H5zM8 8h4v4H8zM7.5 5V2.5M12.5 5V2.5M7.5 17.5V15M12.5 17.5V15M5 7.5H2.5M5 12.5H2.5M17.5 7.5H15M17.5 12.5H15",
   "inputs": 1,
   "outputs": 3,
   "caption": "OPC UA: {action}",

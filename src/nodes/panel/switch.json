@@ -1,6 +1,7 @@
 {
   "type": "ui-switch",
   "category": "paneles",
+  "icon": "M6.5 5.5h7a4.5 4.5 0 0 1 0 9h-7a4.5 4.5 0 0 1 0-9zM13.5 8.2a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6z",
   "caption": "label",
   "inputs": 1,
   "outputs": 1,

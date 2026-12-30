@@ -1,6 +1,7 @@
 {
   "type": "link call",
   "category": "enlaces",
+  "icon": "M3 7h13M12.5 3.5 16 7l-3.5 3.5M17 13.5H4M7.5 10 4 13.5 7.5 17",
   "inputs": 1,
   "outputs": 1,
   "help": "Llama a un link in y espera la respuesta, que devuelve un link out en modo de responder.",

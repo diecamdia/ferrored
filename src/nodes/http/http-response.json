@@ -1,6 +1,7 @@
 {
   "type": "http response",
   "category": "web",
+  "icon": "M13 5a5 5 0 1 0 0 10a5 5 0 1 0 0-10zM8 10h10M13 5c-2.7 3-2.7 7 0 10M13 5c2.7 3 2.7 7 0 10M1.5 10h4M3.5 7.8 5.7 10l-2.2 2.2",
   "inputs": 1,
   "outputs": 0,
   "caption": "http ({statusCode})",

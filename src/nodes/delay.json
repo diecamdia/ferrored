@@ -1,6 +1,7 @@
 {
   "type": "delay",
   "category": "proceso",
+  "icon": "M5 2.5h10M5 17.5h10M6 2.5c0 4.5 4 5 4 7.5s-4 3-4 7.5M14 2.5c0 4.5-4 5-4 7.5s4 3 4 7.5",
   "inputs": 1,
   "outputs": 1,
   "help": "Retiene cada mensaje un tiempo fijo o los milisegundos que diga msg.delay.",

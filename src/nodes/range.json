@@ -1,6 +1,7 @@
 {
   "type": "range",
   "category": "proceso",
+  "icon": "M3.5 3v14M16.5 3v14M3.5 5l13-2M3.5 10h13M3.5 15l13 2",
   "inputs": 1,
   "outputs": 1,
   "help": "Pasa un número de una escala a otra: de 4–20 mA a 0–100 %, por ejemplo.",

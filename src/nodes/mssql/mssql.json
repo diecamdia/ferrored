@@ -1,6 +1,7 @@
 {
   "type": "MSSQL",
   "category": "mssql",
+  "icon": "M4 5c0-3.3 12-3.3 12 0s-12 3.3-12 0v10c0 3.3 12 3.3 12 0V5M4 10c0 3.3 12 3.3 12 0",
   "inputs": 1,
   "outputs": 1,
   "help": "Ejecuta una consulta o un procedimiento en SQL Server y envía el resultado.",

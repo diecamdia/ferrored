@@ -1,6 +1,7 @@
 {
   "type": "ui-button",
   "category": "paneles",
+  "icon": "M2.5 5h15v7h-3M2.5 5v7H7M9.5 9.5l6 3-2.6.9-1 2.6z",
   "caption": "label",
   "inputs": 1,
   "outputs": 1,

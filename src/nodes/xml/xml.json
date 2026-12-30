@@ -1,6 +1,7 @@
 {
   "type": "xml",
   "category": "proceso",
+  "icon": "M6 5.5 2 10l4 4.5M14 5.5 18 10l-4 4.5M11.5 4l-3 12",
   "inputs": 1,
   "outputs": 1,
   "help": "Pasa un texto XML a un objeto, o un objeto a XML.",

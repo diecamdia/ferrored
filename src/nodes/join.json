@@ -1,6 +1,7 @@
 {
   "type": "join",
   "category": "secuencias",
+  "icon": "M18 7v6M18 10h-5M10 4H3M10 10H3M10 16H3M13 10l-3-6M13 10l-3 6",
   "inputs": 1,
   "outputs": 1,
   "help": "Junta varios mensajes en uno.",

@@ -1,6 +1,7 @@
 {
   "type": "template",
   "category": "proceso",
+  "icon": "M4 2.5h12v15H4zM7 6.5h6M7 13.5h6M7 10h.01M10 10h.01M13 10h.01",
   "inputs": 1,
   "outputs": 1,
   "help": "Rellena una plantilla Mustache con el mensaje. Sin plantilla, usa la de msg.template.",

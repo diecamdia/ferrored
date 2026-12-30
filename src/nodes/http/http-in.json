@@ -1,6 +1,7 @@
 {
   "type": "http in",
   "category": "web",
+  "icon": "M7 5a5 5 0 1 0 0 10A5 5 0 1 0 7 5zM2 10h10M7 5c-2.7 3-2.7 7 0 10M7 5c2.7 3 2.7 7 0 10M14 10h4M16 7.8l2.2 2.2-2.2 2.2",
   "inputs": 0,
   "outputs": 1,
   "caption": "[{method}] {url}",

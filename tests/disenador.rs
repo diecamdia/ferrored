@@ -427,6 +427,26 @@ fn every_node_has_a_description() {
     assert_eq!(missing, ["junction"], "les falta su descripción en src/nodes/");
 }
 
+/// Cada tipo de la paleta tiene su icono, y su familia, un título y un color.
+#[test]
+fn every_node_has_an_icon_and_a_color() {
+    let style = include_str!("../disenador/estilo.css");
+    let catalog = include_str!("../disenador/js/catalog.js");
+    let mut icons = std::collections::HashMap::new();
+    // Los de configuración no se dibujan.
+    for node in descriptions::all().iter().filter(|d| d["config"] != true) {
+        let kind = node["type"].as_str().unwrap();
+        let icon = node["icon"].as_str().unwrap_or_else(|| panic!("{kind} no tiene icono"));
+        assert!(icon.starts_with('M'), "el icono de {kind} no es un trazo: {icon}");
+        if let Some(other) = icons.insert(icon.to_string(), kind.to_string()) {
+            panic!("{kind} y {other} tienen el mismo icono");
+        }
+        let family = node["category"].as_str().unwrap();
+        assert!(style.contains(&format!(".f-{family} {{ --familia: #")), "«{family}» no tiene color");
+        assert!(catalog.contains(&format!("{family}: '")), "«{family}» no tiene título");
+    }
+}
+
 struct Server {
     addr: SocketAddr,
     client: reqwest::Client,

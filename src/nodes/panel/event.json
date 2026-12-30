@@ -1,6 +1,7 @@
 {
   "type": "ui-event",
   "category": "paneles",
+  "icon": "M2 3.5h16v13H2zM2 7h16M11 8.5l-3 3.5h4l-3 3",
   "caption": "name",
   "inputs": 0,
   "outputs": 1,

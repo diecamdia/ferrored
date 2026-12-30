@@ -1,6 +1,7 @@
 {
   "type": "catch",
   "category": "comunes",
+  "icon": "M10 3 18 16.5H2zM10 8v4M10 14.3h.01",
   "inputs": 0,
   "outputs": 1,
   "help": "Recibe los errores de otros nodos de la pestaña: el mensaje original, con el fallo en msg.error.",

@@ -1,6 +1,7 @@
 {
   "type": "csv",
   "category": "proceso",
+  "icon": "M2.5 4h5v3.5h-5zM12.5 4h5v3.5h-5zM2.5 12h5v3.5h-5zM12.5 12h5v3.5h-5zM10 7v1.5L9.3 9.5M10 15v1.5L9.3 17.5",
   "inputs": 1,
   "outputs": 1,
   "help": "Pasa un texto CSV a objetos, o unos objetos a CSV, según lo que llegue en msg.payload.",

@@ -1,6 +1,7 @@
 {
   "type": "change",
   "category": "proceso",
+  "icon": "M3 17l1-4L13.5 3.5l3 3L7 16zM11.5 5.5l3 3",
   "inputs": 1,
   "outputs": 1,
   "help": "Fija, cambia, borra o mueve propiedades del mensaje, o del contexto flow y global.",

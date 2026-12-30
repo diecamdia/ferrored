@@ -1,6 +1,7 @@
 {
   "type": "sort",
   "category": "secuencias",
+  "icon": "M3 5h4M3 10h6M3 15h8M15 3.5v13M12.5 14l2.5 2.5 2.5-2.5",
   "inputs": 1,
   "outputs": 1,
   "help": "Ordena un array, o los mensajes de una secuencia.",

@@ -1,6 +1,7 @@
 {
   "type": "tcp out",
   "category": "tcp",
+  "icon": "M9 5.5h9v9H9zM11.5 14.5v-3M13.5 14.5v-3M15.5 14.5v-3 M2 10h5M4.5 7.5 7 10l-2.5 2.5",
   "inputs": 1,
   "outputs": 0,
   "caption": "tcp:{port}",
