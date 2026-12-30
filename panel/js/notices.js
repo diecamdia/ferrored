@@ -32,7 +32,8 @@ function open(spec, { operate, order, gone }) {
   let mark;
   let connected = false;
   let allowed = false;
-  let busy = false;
+  /** El mensaje que se está contestando. */
+  let answering;
   let closed = false;
   let timer;
   const own = control(content, { operate, order, id: spec.id }, {
@@ -56,13 +57,17 @@ function open(spec, { operate, order, gone }) {
     element.remove();
     gone();
   };
-  /** Lo cierra quien lo tiene delante: sigue ahí hasta que ferrored lo confirma. */
+  /**
+   * Lo cierra quien lo tiene delante: sigue ahí hasta que ferrored lo confirma,
+   * y también si mientras tanto ha llegado otro mensaje, que nadie ha visto.
+   */
   async function answer(close, value) {
-    if (busy || closed || !connected) return;
-    busy = true;
+    if (answering === mark || closed || !connected) return;
+    const answered = mark;
+    answering = answered;
     const ok = await own.send({ close, mark, value, secret: props.input === 'password' });
-    busy = false;
-    if (ok) remove();
+    if (answering === answered) answering = undefined;
+    if (ok && mark === answered) remove();
   }
   function accept() {
     if (!field) { answer('confirm_clicked'); return; }
@@ -78,7 +83,7 @@ function open(spec, { operate, order, gone }) {
   /** Se cierra solo: nadie lo ha pulsado, así que no espera a nada. */
   function vanish(close) {
     if (closed) return;
-    if (connected && allowed && !busy) order(spec.id, { close, mark });
+    if (connected && allowed && answering !== mark) order(spec.id, { close, mark });
     remove();
   }
 

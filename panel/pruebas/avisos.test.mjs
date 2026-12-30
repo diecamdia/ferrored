@@ -46,6 +46,8 @@ test('un aviso sale en todas las pantallas y cada una contesta', async () => {
   // `show` lo abre con el último texto, y lo cierra.
   await tell(server, { show: true });
   await notice.getByText('Nivel muy alto').waitFor();
+  // A una pantalla lenta le puede llegar solo lo último: la otra también lo ve.
+  await other.page.getByRole('region', { name: 'Alarma' }).getByText('Nivel muy alto').waitFor();
   await tell(server, { show: false });
   await notice.waitFor({ state: 'detached' });
   await answers(server, 4);
@@ -56,6 +58,37 @@ test('un aviso sale en todas las pantallas y cada una contesta', async () => {
   await pause(300);
   assert.equal(await late.page.locator('.aviso').count(), 0);
   assert.deepEqual([...problems, ...other.problems], []);
+});
+
+test('un mensaje que llega mientras se cierra el anterior no se pierde', async () => {
+  const server = await start(flow({ allowConfirm: true }));
+  const { page, problems } = await server.open();
+  // Las confirmaciones de ferrored se quedan en el camino hasta que se sueltan.
+  const held = [];
+  await page.routeWebSocket('**/ws', (socket) => {
+    const real = socket.connectToServer();
+    real.onMessage((data) => { if (JSON.parse(data).done) held.push(() => socket.send(data)); else socket.send(data); });
+  });
+  await page.reload();
+  await page.getByLabel('Nota').waitFor();
+  const notice = page.getByRole('region', { name: 'Alarma' });
+  await tell(server, { payload: 'Nivel alto', de: 'silo' });
+  await notice.getByText('Nivel alto').waitFor();
+  await notice.getByRole('button', { name: 'Enterado' }).click();
+  await until(() => held.length === 1, 'ferrored confirma el cierre');
+  await tell(server, { payload: 'Bomba parada', de: 'bomba' });
+  await notice.getByText('Bomba parada').waitFor();
+  held[0]();
+  await pause(300);
+  assert.equal(await notice.getByText('Bomba parada').count(), 1);
+  // Y el nuevo se contesta como cualquier otro.
+  await notice.getByRole('button', { name: 'Enterado' }).click();
+  await until(() => held.length === 2, 'ferrored confirma el segundo cierre');
+  held[1]();
+  await notice.waitFor({ state: 'detached' });
+  await answers(server, 2);
+  assert.deepEqual(await server.ask('/ordenes'), [['confirm_clicked', 'silo'], ['confirm_clicked', 'bomba']]);
+  assert.deepEqual(problems, []);
 });
 
 test('un aviso se cierra solo, y puede ir a una sola pantalla', async () => {
