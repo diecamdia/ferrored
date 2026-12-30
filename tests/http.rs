@@ -16,14 +16,6 @@ use tokio::time::{sleep, timeout};
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn try_deploy_on(port: u16, flow: Value) -> anyhow::Result<(Runtime, Arrivals)> {
     let (mut registry, rx) = common::registry();
     let listen = SocketAddr::from(([127, 0, 0, 1], port));
@@ -77,7 +69,7 @@ fn url(port: u16, path: &str) -> String {
 
 #[tokio::test]
 async fn http_in_get_with_params_and_query() {
-    let port = free_port();
+    let port = common::free_port();
     // Configuración tal como la exporta Node-RED 4.
     let (_rt, mut rx) = deploy_on(
         port,
@@ -128,7 +120,7 @@ async fn http_in_get_with_params_and_query() {
 
 #[tokio::test]
 async fn http_in_post_json_and_response_with_status_and_headers() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_on(
         port,
         json!([
@@ -169,7 +161,7 @@ async fn http_in_post_json_and_response_with_status_and_headers() {
 
 #[tokio::test]
 async fn http_in_forms_text_and_status_from_msg() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_on(
         port,
         json!([
@@ -210,7 +202,7 @@ async fn http_in_forms_text_and_status_from_msg() {
 
 #[tokio::test]
 async fn http_in_bytes_round_trip() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_on(
         port,
         json!([
@@ -241,7 +233,7 @@ async fn http_in_bytes_round_trip() {
 
 #[tokio::test]
 async fn unknown_routes_get_404() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, _rx) = deploy_on(
         port,
         json!([
@@ -262,7 +254,7 @@ async fn unknown_routes_get_404() {
 
 #[tokio::test]
 async fn http_request_against_http_in() {
-    let port = free_port();
+    let port = common::free_port();
     // Configuración de http request tal como la exporta Node-RED 4.
     let (rt, mut rx) = deploy_on(
         port,
@@ -309,7 +301,7 @@ async fn http_request_against_http_in() {
 
 #[tokio::test]
 async fn http_request_text_binary_query_and_method_from_msg() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, mut rx) = deploy_on(
         port,
         json!([
@@ -352,7 +344,7 @@ async fn http_request_text_binary_query_and_method_from_msg() {
 
 #[tokio::test]
 async fn http_request_follows_redirects() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, mut rx) = deploy_on(
         port,
         json!([
@@ -393,7 +385,7 @@ async fn http_request_follows_redirects() {
 
 #[tokio::test]
 async fn http_request_connection_error_reaches_catch_and_output() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, mut rx) = deploy_on(
         port,
         json!([
@@ -424,7 +416,7 @@ async fn http_request_connection_error_reaches_catch_and_output() {
 
 #[tokio::test]
 async fn http_request_senderr_sends_non_2xx_to_catch() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, mut rx) = deploy_on(
         port,
         json!([
@@ -448,7 +440,7 @@ async fn http_request_senderr_sends_non_2xx_to_catch() {
 
 #[tokio::test]
 async fn http_response_without_res_is_ignored_and_late_reply_fails() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, mut rx) = deploy_on(
         port,
         json!([
@@ -484,7 +476,7 @@ async fn invalid_or_unsupported_config_fails_to_deploy() {
         json!({"id": "n", "type": "http request", "method": "TRACE", "wires": []}),
     ];
     for node in bad {
-        let result = try_deploy_on(free_port(), json!([node.clone()]));
+        let result = try_deploy_on(common::free_port(), json!([node.clone()]));
         assert!(result.is_err(), "debería fallar al desplegar: {node}");
     }
 }
@@ -492,7 +484,7 @@ async fn invalid_or_unsupported_config_fails_to_deploy() {
 #[tokio::test]
 async fn http_request_without_url_reaches_catch() {
     let (rt, mut rx) = deploy_on(
-        free_port(),
+        common::free_port(),
         json!([
             {"id": "req", "type": "http request", "method": "GET", "url": "", "wires": [["out"]]},
             {"id": "c", "type": "catch", "scope": ["req"], "wires": [["caught"]]},
@@ -515,7 +507,7 @@ async fn http_request_without_url_reaches_catch() {
 #[tokio::test]
 async fn https_needs_the_feature() {
     let (rt, mut rx) = deploy_on(
-        free_port(),
+        common::free_port(),
         json!([
             {"id": "req", "type": "http request", "method": "GET", "url": "https://127.0.0.1:1/", "wires": [[]]},
             {"id": "c", "type": "catch", "scope": ["req"], "wires": [["caught"]]},
@@ -538,7 +530,7 @@ async fn https_needs_the_feature() {
 #[tokio::test]
 async fn tls_config_needs_the_features() {
     let error = try_deploy_on(
-        free_port(),
+        common::free_port(),
         json!([
             {"id": "tls", "type": "tls-config", "name": "", "cert": "", "key": "", "ca": "", "certname": "",
              "keyname": "", "caname": "", "servername": "", "verifyservercert": true, "alpnprotocol": ""},
@@ -558,6 +550,7 @@ async fn tls_config_needs_the_features() {
 /// `21-httprequest.js` y `05-tls.js` del núcleo de Node-RED 4.x.
 #[cfg(all(feature = "https", feature = "tls"))]
 mod tls {
+    use super::common;
     use std::sync::Arc;
 
     use rustls::RootCertStore;
@@ -568,7 +561,7 @@ mod tls {
     use tokio::net::{TcpListener, TcpStream};
     use tokio_rustls::TlsAcceptor;
 
-    use super::{free_port, next, try_deploy_on, wait_listening};
+    use super::{next, try_deploy_on, wait_listening};
     use ferrored::{Msg, Runtime, Variant, variant};
 
     /// Un certificado autofirmado para `localhost` y su clave, en PEM.
@@ -655,7 +648,7 @@ mod tls {
     /// `http request` con el `tls-config` dado hacia `url`, con un `catch`.
     /// Devuelve también el puerto del servidor en claro.
     fn deploy_with(tls: Value, request: Value) -> anyhow::Result<(Runtime, super::Arrivals, u16)> {
-        let port = free_port();
+        let port = common::free_port();
         let mut req = json!({
             "id": "req", "type": "http request", "name": "", "method": "POST", "ret": "bin",
             "paytoqs": "ignore", "url": "", "tls": "tls", "persist": false, "proxy": "",
@@ -730,7 +723,7 @@ mod tls {
         let dir = std::env::temp_dir().join(format!(
             "ferrored-http-tls-{}-{}",
             std::process::id(),
-            free_port()
+            common::free_port()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = |name: &str, data: &str| {
