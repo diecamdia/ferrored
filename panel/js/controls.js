@@ -12,8 +12,8 @@ export const nextId = () => `mando-${++ids}`;
 
 /**
  * Lo común: cuándo se puede usar un mando, las órdenes en marcha y el aviso si
- * una falla. `render(estado)` pinta lo último confirmado y `enable(si)` lo
- * bloquea o desbloquea.
+ * una falla. `render(estado)` pinta lo último confirmado y `enable(si, permiso)`
+ * lo bloquea o desbloquea; `permiso` no cuenta si hay conexión.
  */
 export function control(element, { operate, disabled, order, id }, { render, enable }) {
   const notice = h('p', { className: 'fallo', role: 'alert', hidden: true });
@@ -22,13 +22,18 @@ export function control(element, { operate, disabled, order, id }, { render, ena
   let connected = false;
   let running = 0;
 
-  const refresh = () => enable(connected && operate && !disabled && state.enabled !== false);
+  const refresh = () => {
+    const allowed = operate && !disabled && state.enabled !== false;
+    enable(connected && allowed, allowed);
+  };
   const settle = () => { if (!running) render(state); };
 
   return {
     element: wrapper,
     update(next) { state = next; settle(); refresh(); },
     online(now) { connected = now; refresh(); },
+    /** Quita el aviso de la última orden que falló. */
+    forget() { notice.hidden = true; },
     /** Manda una orden y espera a saber cómo ha ido. */
     async send(args) {
       running += 1;

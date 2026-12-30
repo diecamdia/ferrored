@@ -68,6 +68,12 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("panel/radio-group.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/button-group.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/text-input.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/number-input.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/form.json"),
 ];
 
 /// Todas las descripciones, en el orden de la paleta.

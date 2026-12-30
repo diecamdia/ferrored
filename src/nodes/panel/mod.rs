@@ -7,8 +7,10 @@
 //! `ui-theme`. Los widgets: `ui-text`, `ui-gauge`, `ui-chart` (que guarda sus
 //! puntos en `history`) y los que mandan (ver `control`),
 //! `ui-button`, `ui-switch`, `ui-slider` y los que eligen entre unas opciones
-//! (`choices`): `ui-dropdown`, `ui-radio-group` y `ui-button-group`. Los que no
-//! están soportados dejan un recuadro que lo dice, sin impedir el despliegue.
+//! (`choices`): `ui-dropdown`, `ui-radio-group` y `ui-button-group`; en los
+//! que se escribe (`inputs`), `ui-text-input` y `ui-number-input`, y `ui-form`.
+//! Los que no están soportados dejan un recuadro que lo dice, sin impedir el
+//! despliegue.
 //!
 //! Cada widget apunta lo que tiene que enseñar en un [`Store`] que sobrevive a
 //! los despliegues, y el `ui-base` sirve la página y manda los cambios a los
@@ -19,8 +21,10 @@ mod button;
 mod chart;
 mod choices;
 mod control;
+mod form;
 mod gauge;
 mod history;
+mod inputs;
 mod layout;
 mod server;
 mod slider;
@@ -70,7 +74,7 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         registry.register(kind, config::build);
     }
     type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
-    let widgets: [(&str, Build); 9] = [
+    let widgets: [(&str, Build); 12] = [
         ("ui-text", text::build),
         ("ui-button", button::build),
         ("ui-switch", switch::build),
@@ -78,6 +82,9 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         ("ui-dropdown", choices::build),
         ("ui-radio-group", choices::build),
         ("ui-button-group", choices::build),
+        ("ui-text-input", inputs::build_text),
+        ("ui-number-input", inputs::build_number),
+        ("ui-form", form::build),
         ("ui-gauge", gauge::build),
         ("ui-chart", chart::build),
     ];

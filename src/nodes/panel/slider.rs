@@ -89,7 +89,7 @@ impl Control for Slider {
 }
 
 /// El número como lo escribiría JavaScript: 5 y no 5.0.
-fn plain(value: f64) -> Value {
+pub fn plain(value: f64) -> Value {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         json!(value as i64)
     } else {

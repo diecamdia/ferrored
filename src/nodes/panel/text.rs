@@ -17,7 +17,17 @@ use crate::value::{TypedValue, to_js_string};
 use crate::variant::Variant;
 
 /// Lo que se enseña de un texto, como mucho: es una línea en un panel.
-const MAX_CHARS: usize = 10_000;
+pub const MAX_CHARS: usize = 10_000;
+
+/// Un valor como texto, para enseñarlo.
+pub fn readable(value: &Variant) -> String {
+    match value {
+        Variant::Null => String::new(),
+        // En Dashboard 2 sale «[object Object]».
+        Variant::Object(_) | Variant::Array(_) => value.to_json().to_string(),
+        other => to_js_string(other),
+    }
+}
 
 struct Text {
     value: TypedValue,
@@ -58,12 +68,7 @@ pub fn props(cfg: &NodeConfig) -> Value {
 
 impl Text {
     fn show(&self, value: &Variant, ctx: &NodeContext) {
-        let mut shown = match value {
-            Variant::Null => String::new(),
-            // En Dashboard 2 sale «[object Object]».
-            Variant::Object(_) | Variant::Array(_) => value.to_json().to_string(),
-            other => to_js_string(other),
-        };
+        let mut shown = readable(value);
         if let Some((end, _)) = shown.char_indices().nth(MAX_CHARS) {
             shown.truncate(end);
             shown.push('…');

@@ -20,6 +20,9 @@ let page = null;
 let view = null;
 let operate = false;
 let online = false;
+/** Lo que había a medio escribir en los widgets que ya no están pintados. */
+const drafts = new Map();
+let author;
 
 const link = connection({ onMessage, onLost, onLogin });
 
@@ -27,6 +30,9 @@ function onMessage(message) {
   if (message.layout) {
     const same = JSON.stringify(message.layout) === JSON.stringify(panel);
     const other = operate !== message.operate;
+    // Lo que ha escrito alguien no es para quien entre después.
+    if (author !== undefined && author !== message.user) drafts.clear();
+    author = message.user;
     panel = message.layout;
     operate = message.operate;
     limits = new Map(panel.pages.flatMap((p) => p.groups.flatMap((g) => g.widgets))
@@ -79,6 +85,16 @@ function block() {
 
 const clean = (path) => decodeURIComponent(path).toLowerCase().replace(/\/+/g, '/').replace(/\/$/, '');
 
+/** Quita los widgets de la pantalla y guarda lo que estaba a medio escribir. */
+function leave() {
+  for (const [id, widget] of view?.widgets ?? []) {
+    const draft = widget.draft?.();
+    if (draft) drafts.set(id, draft);
+    widget.destroy?.();
+  }
+  view = null;
+}
+
 /** Pinta la página de la dirección actual o, si no es ninguna, la primera. */
 function show() {
   page = panel.pages.find((p) => clean(p.path) === clean(location.pathname))
@@ -103,9 +119,8 @@ function show() {
       scrollTo(0, 0);
     },
   }, p.name)));
-  for (const widget of view?.widgets.values() ?? []) widget.destroy?.();
+  leave();
   if (!page) {
-    view = null;
     container.replaceChildren(h('p', { className: 'vacio' }, 'Este panel no tiene ninguna página.'));
     return;
   }
@@ -114,6 +129,8 @@ function show() {
   for (const [id, widget] of view.widgets) {
     if (values[id]) widget.update(values[id]);
     widget.online?.(online);
+    if (drafts.has(id)) widget.restore?.(drafts.get(id));
+    drafts.delete(id);
   }
 }
 
@@ -124,8 +141,8 @@ function closeMenu() {
 
 /** Pide usuario y contraseña en lugar del panel, y conecta al acertar. */
 function onLogin() {
+  leave();
   panel = null;
-  view = null;
   values = {};
   closeMenu();
   menu.hidden = true;
@@ -166,7 +183,7 @@ menu.addEventListener('click', () => {
   menu.setAttribute('aria-expanded', String(!nav.hidden));
 });
 // Al revocar la sesión, ferrored corta y se vuelve a pedir la contraseña.
-$('salir').addEventListener('click', () => logout().catch(() => {}));
+$('salir').addEventListener('click', () => { author = null; logout().catch(() => {}); });
 addEventListener('popstate', () => { if (panel) show(); });
 new ResizeObserver(() => view?.resize()).observe(container);
 

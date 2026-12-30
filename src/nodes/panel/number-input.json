@@ -1,0 +1,125 @@
+{
+  "type": "ui-number-input",
+  "category": "paneles",
+  "caption": "label",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Un cuadro en el que se escribe un número.",
+  "defaults": {
+    "group": "",
+    "name": "",
+    "label": "número",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "topic": "topic",
+    "topicType": "msg",
+    "min": 0,
+    "max": 10,
+    "step": 1,
+    "tooltip": "",
+    "delay": 300,
+    "passthru": true,
+    "sendOnDelay": false,
+    "sendOnBlur": true,
+    "sendOnEnter": true,
+    "className": "",
+    "clearable": false,
+    "icon": "",
+    "iconPosition": "left",
+    "iconInnerPosition": "inside",
+    "spinner": "default"
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    { "name": "label", "label": "Texto", "kind": "text" },
+    { "name": "min", "label": "Mínimo", "kind": "number", "text": true },
+    { "name": "max", "label": "Máximo", "kind": "number", "min": 1, "text": true },
+    { "name": "step", "label": "Paso de los botones", "kind": "number", "min": 0, "text": true },
+    { "name": "sendOnEnter", "label": "Enviar con Intro", "kind": "bool" },
+    {
+      "name": "sendOnBlur",
+      "label": "Enviar al salir del campo",
+      "kind": "bool",
+      "help": "Solo si se ha cambiado."
+    },
+    { "name": "sendOnDelay", "label": "Enviar al dejar de escribir", "kind": "bool" },
+    {
+      "name": "delay",
+      "label": "Milisegundos sin escribir",
+      "kind": "number",
+      "min": 0,
+      "when": { "sendOnDelay": [true] }
+    },
+    { "name": "passthru", "label": "Dejar pasar los mensajes que llegan", "kind": "bool" },
+    { "name": "clearable", "label": "Botón para borrarlo", "kind": "bool", "more": true },
+    {
+      "name": "spinner",
+      "label": "Botones de más y menos",
+      "kind": "select",
+      "options": [
+        ["default", "Uno al lado del otro"],
+        ["stacked", "Uno encima del otro"]
+      ],
+      "more": true
+    },
+    { "name": "icon", "label": "Icono", "kind": "icon", "more": true },
+    {
+      "name": "iconPosition",
+      "label": "Sitio del icono",
+      "kind": "select",
+      "options": [
+        ["left", "A la izquierda"],
+        ["right", "A la derecha"]
+      ],
+      "more": true
+    },
+    {
+      "name": "iconInnerPosition",
+      "label": "Marco del icono",
+      "kind": "select",
+      "options": [
+        ["inside", "Dentro del recuadro"],
+        ["outside", "Fuera del recuadro"]
+      ],
+      "more": true
+    },
+    { "name": "tooltip", "label": "Ayuda al pasar por encima", "kind": "text", "more": true },
+    {
+      "name": "topic",
+      "label": "msg.topic",
+      "kind": "typed",
+      "typeName": "topicType",
+      "types": ["msg", "str", "flow", "global"],
+      "more": true
+    },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}

@@ -1,13 +1,16 @@
 // Los widgets. Cada uno es `(props, contexto) => { element, update(estado),
 // online(hayConexion) }`, donde el estado es lo último que ferrored sabe de él.
-// `online` solo la tienen los mandos. Lo que viene de un
-// flujo se pinta siempre como texto, nunca como HTML.
+// `online` solo la tienen los mandos, y `draft()` y `restore(borrador)`, los que
+// guardan algo a medio escribir. Lo que viene de un flujo se pinta siempre como
+// texto, nunca como HTML.
 
 import { chart } from './chart.js';
 import { buttonGroup, dropdown, radioGroup } from './choices.js';
 import { button, slider, toggle } from './controls.js';
 import { h } from './dom.js';
+import { form } from './form.js';
 import { gauge } from './gauge.js';
+import { numberInput, textInput } from './inputs.js';
 import { style } from './style.js';
 
 const LAYOUTS = ['row-left', 'row-center', 'row-right', 'row-spread', 'col-center'];
@@ -50,6 +53,9 @@ const WIDGETS = {
   'ui-dropdown': dropdown,
   'ui-radio-group': radioGroup,
   'ui-button-group': buttonGroup,
+  'ui-text-input': textInput,
+  'ui-number-input': numberInput,
+  'ui-form': form,
   'ui-gauge': gauge,
   'ui-chart': chart,
 };
