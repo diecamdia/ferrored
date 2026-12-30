@@ -204,7 +204,7 @@ pub fn sendable(cfg: &NodeConfig, name: &str, default: Value) -> Result<TypedVal
         ("", _) => "str",
         ("msg", _) => bail!("«{name}» no puede salir de un mensaje"),
         ("navigate" | "popup" | "modal", _) => {
-            bail!("«{name}»: abrir páginas o diálogos no está soportado todavía")
+            bail!("«{name}»: páginas y ventanas solo las abre un botón, al pulsarlo")
         }
         (kind, _) => kind,
     };

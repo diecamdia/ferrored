@@ -114,9 +114,9 @@ la vez, varios hilos.
 | `websocket out` | con la feature `websocket`: a todas las conexiones o solo a la de `msg._session`; bytes como binario y lo demás como texto, o el mensaje entero como JSON | |
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
-| `ui-base`, `ui-page`, `ui-link`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, enlaces, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija y cuaderno; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, pestañas, grupos como diálogo, clases CSS |
+| `ui-base`, `ui-page`, `ui-link`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, enlaces, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija, cuaderno y con pestañas; grupos en una ventana; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, clases CSS |
 | `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata |
-| `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos |
+| `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores; ir a una página o abrir una ventana | |
 | `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | |
 | `ui-slider` | con la feature `panel`: mínimo, máximo, paso, al soltar o mientras se mueve (`outs`), `passthru`, campo de texto, colores | vertical, mínimo mayor que el máximo |
 | `ui-dropdown` | con la feature `panel`: una lista de la que se elige una opción o varias (`multiple`), quitar lo elegido, buscar escribiendo, enviar al cambiar o al cerrar (`msgTrigger`), `passthru`, `msg.options` | |
@@ -129,7 +129,7 @@ la vez, varios hilos.
 | `ui-progress` | con la feature `panel`: barra de 0 a 100 con texto y color | colores de Vuetify como `green-darken-2` |
 | `ui-notification` | con la feature `panel`: siete sitios, tiempo y cuenta atrás, cerrar, confirmar, pedir un dato, `msg.show`, una sola pantalla con `msg._client.socketId` | HTML (sale como texto) |
 | `ui-spacer` | con la feature `panel`: un hueco en un grupo | |
-| `ui-control` | con la feature `panel`: ir a una página, a la siguiente o a la anterior, volver a cargarla, abrir otra dirección, y enseñar, esconder, habilitar o deshabilitar páginas, grupos y widgets, con `msg.payload` o con acciones; en todas las pantallas o en la de `msg._client.socketId`; a la salida, cuándo se conecta, se va o cambia de página cada una | pestañas (`pageTabs`), sucesos «clients» |
+| `ui-control` | con la feature `panel`: ir a una página, a la siguiente o a la anterior, volver a cargarla, abrir otra dirección, abrir y cerrar ventanas, y enseñar, esconder, habilitar o deshabilitar páginas, pestañas (`pageTabs`), grupos y widgets, con `msg.payload` o con acciones; en todas las pantallas o en la de `msg._client.socketId`; a la salida, cuándo se conecta, se va o cambia de página o de pestaña cada una | sucesos «clients» |
 | `ui-event` | con la feature `panel`: `$pageview` y `$pageleave` de cada pantalla, con la página y la consulta de su dirección | |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante |
 | `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` y `msg.ui_update` (ECharts), formato del eje X, forma de los puntos |
@@ -1584,7 +1584,7 @@ apretado, la orden de soltar no llega.
 - `ui-template` y los widgets de terceros no están: su sitio lo ocupa un
   recuadro que dice qué nodo falta, y el resto del panel funciona.
 - Las opciones que solo cambian el aspecto y no están soportadas (iconos, clases
-  CSS, estilos de navegación, pestañas) no impiden el despliegue: avisan en el
+  CSS, estilos de navegación) no impiden el despliegue: avisan en el
   registro y el panel se pinta lo más parecido posible.
 - Un widget sin grupo, o en un grupo sin página, es un error al desplegar; en
   Dashboard 2 no se ve.
@@ -1655,6 +1655,15 @@ apretado, la orden de soltar no llega.
   escribiendo. Un `ui-control` y un `ui-link` solo abren direcciones `http`,
   `https`, `mailto` y `tel`, o del mismo servidor. Si el navegador no deja abrir
   otra pestaña, sale un aviso con el enlace.
+- Escape cierra cualquier ventana; en Dashboard 2, las de tipo `modal` solo se
+  cierran con su botón. Lo que hay dentro sigue recibiendo valores mientras está
+  cerrada, tenga o no `keepLoaded`, y lo que estaba a medio escribir se conserva.
+  Volver de un corte la deja abierta. Los avisos salen por encima.
+- Un botón que va a una página o abre una ventana lo hace cuando ferrored
+  confirma su orden. A quien solo puede mirar también le funciona, sin mandar
+  nada al flujo. Si la página o la ventana no existe, no se despliega.
+- Un widget de una pestaña escondida no acepta órdenes, como los de un grupo
+  escondido.
 - `ui-event` y los cambios de página también cuentan los de quien solo puede
   mirar, pero sin la consulta de la dirección. Volver de un corte no cuenta como
   abrir la página otra vez, y cada pantalla cuenta como mucho uno cada 100 ms.

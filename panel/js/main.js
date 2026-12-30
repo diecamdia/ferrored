@@ -7,10 +7,12 @@ import { applyTheme, renderPage } from './layout.js';
 import { bar } from './nav.js';
 import { notices } from './notices.js';
 import { mergeRows } from './table.js';
+import { windows } from './windows.js';
 
 const $ = (id) => document.getElementById(id);
 const container = $('pagina');
 const nav = bar({ button: $('menu'), list: $('paginas'), go });
+const dialogs = windows($('ventanas'), [document.querySelector('header'), $('paginas'), container]);
 
 /** El panel, como lo describe ferrored; `null` hasta que llega. */
 let panel = null;
@@ -81,8 +83,8 @@ function refresh(ids) {
   if (panel?.pages.some((p) => [...ids].includes(p.id))) paintMenu();
 }
 
-/** Lo que pide un `ui-control`: ir a una página o abrir otra dirección. */
-function steer({ page: to, query, url, target }) {
+/** Lo que pide un `ui-control`: ir a una página, abrir ventanas u otra dirección. */
+function steer({ page: to, query, windows: some, url, target }) {
   if (to === '') {
     // Volver a cargar se llevaría lo que alguien está escribiendo.
     if (view && [...view.widgets.values()].some((widget) => widget.writing())) show();
@@ -96,6 +98,7 @@ function steer({ page: to, query, url, target }) {
     const next = step ? pages[(at + step + pages.length) % pages.length] : pages.find((p) => p.id === to);
     if (next) go(next, new URLSearchParams(query ?? {}).toString());
   }
+  for (const [id, open] of Object.entries(some ?? {})) (open ? dialogs.open : dialogs.close)(id);
   if (!url) return;
   if (target === undefined || target === '_self') { location.href = url; return; }
   const opened = open(url, target);
@@ -103,11 +106,28 @@ function steer({ page: to, query, url, target }) {
   else alerts.blocked(url);
 }
 
+/** Lo que hace un botón, además de mandar: ir a una página o abrir una ventana. */
+function act({ type, target }) {
+  if (!panel) return;
+  if (type === 'navigate' && target === '_back') {
+    if (history.state?.inside) history.back();
+    return;
+  }
+  const inMenu = panel.pages.filter((p) => (stateOf(p.id).visible ?? p.visible) && (stateOf(p.id).enabled ?? !p.disabled));
+  const at = inMenu.indexOf(page);
+  const step = { _next: inMenu[(at + 1) % inMenu.length], _prev: inMenu.at(at < 0 ? -1 : at - 1) };
+  const next = type !== 'navigate' ? panel.pages.find((p) => p.groups.some(({ id }) => id === target))
+    : target in step ? step[target] : panel.pages.find((p) => p.id === target);
+  if (!next) return;
+  if (next !== page) go(next);
+  if (type !== 'navigate') dialogs.open(target, type === 'modal');
+}
+
 /** Enseña una página, con su dirección en la barra del navegador. */
 function go(next, query = '') {
   const same = next === page && location.search === (query && `?${query}`);
   if (same) return;
-  history.pushState(null, '', `${next.path || '/'}${query && `?${query}`}`);
+  history.pushState({ inside: true }, '', `${next.path || '/'}${query && `?${query}`}`);
   if (next === page) { look(); return; }
   show();
   scrollTo(0, 0);
@@ -115,11 +135,18 @@ function go(next, query = '') {
 
 /** La página que ferrored sabe que se está viendo. */
 let looking = null;
+/** La pestaña que se ve, y la que sabe ferrored. */
+let tab = null;
+let lookingTab = null;
 /** Se lo dice; al volver de un corte (`back`) la misma no cuenta como otra vez. */
 function look({ back = false } = {}) {
   if (!page) return;
   const query = Object.fromEntries(new URLSearchParams(location.search));
-  if (link.look({ at: page.id, query, again: back && looking === page.id })) looking = page.id;
+  const again = back && looking === page.id;
+  const news = tab && !(again && lookingTab === tab.id) ? { tab } : {};
+  if (!link.look({ at: page.id, query, again, ...news })) return;
+  looking = page.id;
+  lookingTab = tab?.id;
 }
 
 function paintMenu() {
@@ -169,6 +196,7 @@ function leave() {
 
 /** Pinta la página de la dirección actual o, si no es ninguna, la primera. */
 function show({ back = false } = {}) {
+  const before = page?.id;
   page = panel.pages.find((p) => clean(p.path) === clean(location.pathname))
     ?? panel.pages.find((p) => (stateOf(p.id).visible ?? p.visible) && (stateOf(p.id).enabled ?? !p.disabled))
     ?? panel.pages[0];
@@ -176,12 +204,22 @@ function show({ back = false } = {}) {
   document.querySelector('header h1').textContent = page?.name || panel.name;
   paintMenu();
   leave();
+  // Al volver a pintar la misma, siguen la pestaña y las ventanas abiertas.
+  if (page?.id !== before) { tab = null; dialogs.leave(); }
   if (!page) {
     container.replaceChildren(h('p', { className: 'vacio' }, 'Este panel no tiene ninguna página.'));
     return;
   }
   applyTheme(page.theme);
-  view = renderPage(page, container, { operate, order: link.order, stateOf });
+  const was = tab?.id;
+  tab = null;
+  let ready = false;
+  view = renderPage(page, container, {
+    operate, order: link.order, act, stateOf, tab: was,
+    onTab(now) { tab = now; if (ready) look({ back: true }); },
+  });
+  ready = true;
+  dialogs.mount(view.windows);
   for (const [id, widget] of view.widgets) {
     widget.online(online);
     if (drafts.has(id)) widget.restore?.(drafts.get(id));
@@ -193,11 +231,14 @@ function show({ back = false } = {}) {
 /** Pide usuario y contraseña en lugar del panel, y conecta al acertar. */
 function onLogin() {
   leave();
+  dialogs.leave();
   alerts.clear();
   panel = null;
   values = {};
   mine = {};
   looking = null;
+  page = null;
+  tab = null;
   nav.hide();
   $('usuario').textContent = '';
   $('salir').hidden = true;

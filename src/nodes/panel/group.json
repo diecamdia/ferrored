@@ -1,7 +1,7 @@
 {
   "type": "ui-group",
   "config": true,
-  "help": "Un recuadro de la página, con sus widgets.",
+  "help": "Un recuadro de la página, o una ventana, con sus widgets.",
   "defaults": {
     "name": "Grupo",
     "page": "",
@@ -12,10 +12,30 @@
     "className": "",
     "visible": true,
     "disabled": false,
-    "groupType": "default"
+    "groupType": "default",
+    "keepLoaded": false,
+    "tab": ""
   },
   "fields": [
     { "name": "page", "label": "Página", "kind": "node", "type": "ui-page" },
+    {
+      "name": "groupType",
+      "label": "Dónde sale",
+      "kind": "select",
+      "options": [
+        ["default", "En la página"],
+        ["dialog", "En una ventana, al abrirla"]
+      ],
+      "help": "La ventana la abren un botón o un «ui-control»."
+    },
+    {
+      "name": "tab",
+      "label": "Pestaña",
+      "kind": "pick",
+      "type": "tab",
+      "of": "page",
+      "when": { "groupType": ["default"] }
+    },
     {
       "name": "width",
       "label": "Ancho en columnas",
@@ -35,7 +55,12 @@
       "text": true
     },
     { "name": "showTitle", "label": "Enseñar el nombre", "kind": "bool" },
-    { "name": "visible", "label": "Visible", "kind": "bool" },
+    {
+      "name": "visible",
+      "label": "Visible",
+      "kind": "bool",
+      "when": { "groupType": ["default"] }
+    },
     {
       "name": "disabled",
       "label": "Deshabilitado: se ve, pero no se puede mandar",

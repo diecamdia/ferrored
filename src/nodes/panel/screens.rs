@@ -27,6 +27,8 @@ pub struct View {
     /// Su puesto en el menú, desde 0.
     pub index: usize,
     pub name: String,
+    /// El nombre de cada pestaña que puede tener, por su id.
+    pub tabs: HashMap<String, String>,
     /// El nodo entero y la consulta de la dirección, para `ui-event`.
     pub payload: Value,
 }
@@ -40,6 +42,18 @@ pub enum Act {
         from: Option<Arc<View>>,
         to: Arc<View>,
     },
+    /// La pestaña que enseña, de la página en la que está.
+    Tab {
+        of: Arc<View>,
+        tab: Tab,
+    },
+}
+
+/// Una pestaña: su id y su puesto entre las que se ven, desde 0.
+#[derive(Clone)]
+pub struct Tab {
+    pub id: String,
+    pub index: usize,
 }
 
 /// Lo que ha hecho una pantalla.
@@ -106,6 +120,12 @@ impl Screens {
                         act,
                         ..seen.clone()
                     });
+                }
+            }
+            Act::Tab { .. } => {
+                if let Some((_, known)) = state.open.get_mut(screen) {
+                    known.truncate(2);
+                    known.push(seen.clone());
                 }
             }
         }

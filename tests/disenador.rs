@@ -102,6 +102,9 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                             None => (
                                 kind["type"].as_str().unwrap(),
                                 kind.get("value").cloned().unwrap_or_else(|| {
+                                    if let Some(pick) = kind.get("pick") {
+                                        return kind.pointer("/options/0/0").unwrap_or(pick).clone();
+                                    }
                                     let json = kind["type"] == "json";
                                     json!(if json { sample("json") } else { "a+" })
                                 }),
@@ -167,6 +170,7 @@ fn surroundings() -> Vec<Value> {
         json!({"id": "ui-theme", "type": "ui-theme"}),
         json!({"id": "ui-page", "type": "ui-page", "ui": "ui-base", "path": "/uno"}),
         json!({"id": "ui-group", "type": "ui-group", "page": "ui-page"}),
+        json!({"id": "window", "type": "ui-group", "page": "ui-page", "groupType": "dialog"}),
     ]
 }
 

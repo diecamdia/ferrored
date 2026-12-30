@@ -26,9 +26,13 @@ pub struct Layout {
     pub widgets: Vec<String>,
     /// En qué página y en qué grupo está cada uno.
     pub places: HashMap<String, (String, String)>,
-    /// Las páginas y los grupos: si se ven y si están habilitados, mientras un
-    /// `ui-control` no diga otra cosa.
+    /// Las páginas, los grupos y las pestañas ([`tab_key`]): si se ven y si están
+    /// habilitados, mientras un `ui-control` no diga otra cosa.
     pub parts: HashMap<String, (bool, bool)>,
+    /// En qué pestaña está cada grupo que está en una.
+    pub tabs: HashMap<String, String>,
+    /// Los grupos que se abren en una ventana: no se esconden, se cierran.
+    pub windows: HashSet<String>,
     /// Cada página, como la cuenta `ui-event`.
     pub views: HashMap<String, View>,
     /// Si los mensajes de las órdenes llevan quién las da (`msg._client`).
@@ -47,6 +51,8 @@ struct Found {
     shown: Vec<String>,
     places: HashMap<String, (String, String)>,
     parts: HashMap<String, (bool, bool)>,
+    tabs: HashMap<String, String>,
+    windows: HashSet<String>,
     images: bool,
 }
 
@@ -106,6 +112,25 @@ pub fn routes<'a>(node: &'a NodeConfig, id: &str) -> Vec<&'a NodeConfig> {
     let mut found = children(node, "ui", id);
     found.retain(|node| node.kind == "ui-page" || node.kind == "ui-link");
     found
+}
+
+/// Las pestañas que declara una página: su id y su nombre.
+pub fn tabs(page: &NodeConfig) -> Vec<(&str, &str)> {
+    let list = page.props.get("tabs").and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(|tab| Some((tab["id"].as_str()?, tab["name"].as_str().unwrap_or(""))))
+        .collect()
+}
+
+/// Con qué id se guarda si una pestaña se ve: no son nodos.
+pub fn tab_key(page: &str, tab: &str) -> String {
+    format!("{page}:{tab}")
+}
+
+/// Si el grupo se abre en una ventana, encima de la página.
+pub fn is_window(group: &NodeConfig) -> bool {
+    text(group, "groupType") == "dialog"
 }
 
 /// Una ruta para compararla: sin `%XX`, en minúsculas, sin barras de más.
@@ -186,7 +211,7 @@ impl Layout {
                 links.push(describe_link(page, pages.len()));
                 continue;
             }
-            views.insert(page.id.clone(), describe_view(page, index));
+            views.insert(page.id.clone(), describe_view(base, page, index));
             let route = format!("{root}{}", clean(text(page, "path")));
             let key = normalize(&route);
             if routes.contains(&key) {
@@ -227,10 +252,18 @@ impl Layout {
             widgets: widgets.shown,
             places: widgets.places,
             parts: widgets.parts,
+            tabs: widgets.tabs,
+            windows: widgets.windows,
             views,
             images: widgets.images,
             client_data: flag(base, "includeClientData", true),
-            known: base.flow_nodes().map(|n| n.id.clone()).collect(),
+            known: base
+                .flow_nodes()
+                .flat_map(|n| {
+                    let tabs = tabs(n).into_iter().map(|(tab, _)| tab_key(&n.id, tab));
+                    std::iter::once(n.id.clone()).chain(tabs)
+                })
+                .collect(),
         })
     }
 
@@ -262,7 +295,17 @@ fn describe_link(link: &NodeConfig, at: usize) -> Value {
     })
 }
 
-fn describe_view(page: &NodeConfig, index: usize) -> View {
+fn describe_view(base: &NodeConfig, page: &NodeConfig, index: usize) -> View {
+    let mut names = HashMap::new();
+    if text(page, "layout") == "tabs" {
+        for (id, name) in tabs(page) {
+            names.insert(id.to_string(), name.to_string());
+        }
+        // Un grupo sin pestaña puede ser una él solo.
+        for group in children(base, "page", &page.id) {
+            names.insert(group.id.clone(), group.name.clone());
+        }
+    }
     let mut node = page.props.clone();
     for (key, value) in [("id", &page.id), ("type", &page.kind), ("name", &page.name)] {
         node.insert(key.into(), json!(value));
@@ -270,24 +313,40 @@ fn describe_view(page: &NodeConfig, index: usize) -> View {
     View {
         index,
         name: page.name.clone(),
+        tabs: names,
         payload: json!({"page": node, "query": {}}),
     }
 }
 
 fn describe_page(base: &NodeConfig, page: &NodeConfig, route: &str, widgets: &mut Found) -> Value {
-    warn_ignored(page, "layout", &["grid", "flex", "notebook"]);
+    warn_ignored(page, "layout", &["grid", "flex", "notebook", "tabs"]);
     warn_ignored(page, "className", &[]);
     let layout = match text(page, "layout") {
-        layout @ ("flex" | "notebook") => layout,
+        layout @ ("flex" | "notebook" | "tabs") => layout,
         _ => "grid",
     };
     let state = |node| (flag(node, "visible", true), !flag(node, "disabled", false));
     widgets.parts.insert(page.id.clone(), state(page));
+    let tabs = if layout == "tabs" {
+        tabs(page)
+    } else {
+        Vec::new()
+    };
+    for (id, _) in &tabs {
+        widgets.parts.insert(tab_key(&page.id, id), (true, true));
+    }
     let groups: Vec<Value> = children(base, "page", &page.id)
         .into_iter()
         .filter(|n| n.kind == "ui-group")
         .map(|group| {
             widgets.parts.insert(group.id.clone(), state(group));
+            let tab = text(group, "tab");
+            if is_window(group) {
+                widgets.windows.insert(group.id.clone());
+            } else if tabs.iter().any(|(id, _)| *id == tab) {
+                let key = tab_key(&page.id, tab);
+                widgets.tabs.insert(group.id.clone(), key);
+            }
             describe_group(base, page, group, widgets)
         })
         .collect();
@@ -296,6 +355,12 @@ fn describe_page(base: &NodeConfig, page: &NodeConfig, route: &str, widgets: &mu
         "name": page.name,
         "path": route,
         "layout": layout,
+        "tabs": tabs
+            .iter()
+            .map(|(id, name)| json!({"id": id, "key": tab_key(&page.id, id), "name": name}))
+            .collect::<Vec<_>>(),
+        // Los grupos sin pestaña, encima de las pestañas; si no, cada uno es una.
+        "above": text(page, "untabbedGroups") == "above",
         "visible": flag(page, "visible", true),
         "disabled": flag(page, "disabled", false),
         "breakpoints": breakpoints(page),
@@ -311,7 +376,7 @@ fn describe_group(
     widgets: &mut Found,
 ) -> Value {
     warn_ignored(group, "className", &[]);
-    warn_ignored(group, "groupType", &["default"]);
+    warn_ignored(group, "groupType", &["default", "dialog"]);
     let items: Vec<Value> = children(base, "group", &group.id)
         .into_iter()
         .filter(|n| n.kind.starts_with("ui-"))
@@ -360,6 +425,8 @@ fn describe_group(
         "title": flag(group, "showTitle", flag(group, "disp", true)),
         "visible": flag(group, "visible", true),
         "disabled": flag(group, "disabled", false),
+        "window": is_window(group),
+        "tab": widgets.tabs.get(&group.id),
         "width": cells(group, "width").max(1),
         "height": cells(group, "height"),
         "widgets": items,

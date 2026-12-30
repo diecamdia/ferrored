@@ -68,8 +68,15 @@ export function choices(model, type) {
   const tops = model.nodes.filter((node) => node.type === 'ui-base');
   // Un widget cualquiera: todo lo que un `ui-control` puede enseñar o esconder.
   if (type === 'widget') return tops.flatMap((base) => descendants(model, base)).filter((node) => !isPanelConfig(node) && !FLOATING[node.type]);
+  if (type === 'window') return choices(model, 'ui-group').filter((node) => node.groupType === 'dialog');
   const placed = tops.flatMap((base) => [base, ...descendants(model, base)]).filter((node) => node.type === type);
   return [...new Set([...placed, ...model.nodes.filter((node) => node.type === type)])];
+}
+
+/** Las pestañas que se pueden elegir: su página, su id y su nombre. */
+export function tabsOf(model, page = null) {
+  return choices(model, 'ui-page').filter((node) => node.layout === 'tabs' && (!page || node.id === page))
+    .flatMap((node) => (node.tabs ?? []).map((tab) => ({ page: node, id: tab.id, name: tab.name || tab.id })));
 }
 
 /** Un nombre o una ruta que no usa nadie: «Página 2», «/pagina2». */
@@ -153,6 +160,9 @@ export function tree(model, catalog, { open, add, move }) {
   const icon = (text, label, disabled, onclick) => h('button', { type: 'button', className: 'icono', title: label, ariaLabel: label, disabled, onclick }, text);
   const adder = (type, parent, text) => editable && h('button', { type: 'button', className: 'anadir', onclick: () => add(type, parent) }, text);
 
+  /** Dónde sale un grupo, si no es sin más en su página. */
+  const whereabouts = (group) => (group.groupType === 'dialog' ? 'ventana'
+    : tabsOf(model, group.page).find(({ id }) => id === group.tab)?.name ?? '');
   const row = (node, siblings) => {
     const name = catalog.label(node, model);
     const at = siblings?.indexOf(node) ?? -1;
@@ -160,7 +170,7 @@ export function tree(model, catalog, { open, add, move }) {
       && h('a', { href: address(model, node), target: '_blank', rel: 'noopener', title: `Abrir ${address(model, node)}` }, 'Abrir');
     return h('div', { className: `rama ${node.type}` }, ...[
       h('button', { type: 'button', className: 'nombre', onclick: () => open(node.id) }, name),
-      isPanelConfig(node) ? null : h('small', {}, node.type.slice(3)),
+      h('small', {}, !isPanelConfig(node) ? node.type.slice(3) : node.type === 'ui-group' ? whereabouts(node) : ''),
       link,
       editable && at >= 0 && icon('↑', `Subir ${name}`, at === 0, () => move(node, -1)),
       editable && at >= 0 && icon('↓', `Bajar ${name}`, at === siblings.length - 1, () => move(node, 1)),

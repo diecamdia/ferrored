@@ -20,10 +20,13 @@
 //!
 //! Las clases (`kind`) son `text`, `number` (con `text`, se guarda como
 //! cadena), `bool`, `select`, `code`, `typed` (un valor y, en `typeName`, su
-//! tipo; con `native`, los números y booleanos no se guardan como cadena), `list` (elementos con sus propios `fields`), `nodes` (el ámbito de
+//! tipo; con `native`, los números y booleanos no se guardan como cadena; un
+//! tipo con `pick` y `options` es algo que se elige, como en `pick`), `list`
+//! (elementos con sus propios `fields`; con `ids`, cada uno lleva un `id`), `nodes` (el ámbito de
 //! `catch` y `status`), `node` (un nodo de configuración de tipo `type`; con
 //! `optional`, el texto de no elegir ninguno), `pick` (una página, un grupo o,
-//! con `type` `widget`, un widget de un panel), `object` (un objeto con sus
+//! con `type`, `widget`, una ventana (`window`) o una pestaña (`tab`; con `of`,
+//! solo las de la página que dice ese campo) de un panel), `object` (un objeto con sus
 //! propios `fields`), `color`, `colors` (un array de colores), `icon` (uno de
 //! los de los paneles) y las propias de `inject`, `props` y `schedule`.
 //!

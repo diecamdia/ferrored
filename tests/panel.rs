@@ -577,7 +577,15 @@ async fn invalid_configurations_are_rejected() {
         (text("text", json!({"valueType": "jsonata"})), "jsonata"),
         (
             json!({"id": "b", "type": "ui-button", "group": "group", "payload": "x", "payloadType": "navigate"}),
-            "no está soportado todavía",
+            "no existe en este panel la página «x»",
+        ),
+        (
+            json!({"id": "b", "type": "ui-button", "group": "group", "payload": "group", "payloadType": "popup"}),
+            "no existe en este panel el grupo de tipo ventana",
+        ),
+        (
+            json!({"id": "b", "type": "ui-button", "group": "group", "enablePointerup": true, "pointerupPayload": "_next", "pointerupPayloadType": "navigate"}),
+            "solo las abre un botón, al pulsarlo",
         ),
         (
             json!({"id": "s", "type": "ui-slider", "group": "group", "min": 10, "max": 1}),
@@ -2034,6 +2042,109 @@ async fn ui_control_runs_its_actions() {
         server.message(json!({"ver": ver})).await;
     }
     browser.assert_quiet().await;
+}
+
+#[tokio::test]
+async fn tabs_and_windows_are_steered() {
+    let mut flow = steered(json!({"events": "change"}));
+    let nodes = flow.as_array_mut().unwrap();
+    let page = nodes.iter_mut().find(|n| n["id"] == "page").unwrap();
+    page["layout"] = json!("tabs");
+    page["tabs"] = json!([{"id": "t1", "name": "Uno"}, {"id": "t2", "name": "Dos"}]);
+    let group = nodes.iter_mut().find(|n| n["id"] == "group").unwrap();
+    group["tab"] = json!("t1");
+    nodes.extend([
+        json!({"id": "window", "type": "ui-group", "name": "Límites", "page": "page", "groupType": "dialog", "visible": "false"}),
+        json!({"id": "inside", "type": "ui-button", "z": "tab", "group": "window", "payload": "Límites", "payloadType": "str"}),
+        json!({"id": "opens", "type": "ui-button", "z": "tab", "group": "group", "payload": "window", "payloadType": "modal",
+               "topic": "", "topicType": "str", "wires": [["sink"]]}),
+    ]);
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let layout = browser.next("layout").await["layout"].clone();
+    let page = &layout["pages"][0];
+    assert_eq!(page["layout"], "tabs");
+    assert_eq!(
+        page["tabs"][0],
+        json!({"id": "t1", "key": "page:t1", "name": "Uno"})
+    );
+    let groups = page["groups"].as_array().unwrap();
+    let group = groups.iter().find(|g| g["id"] == "group").unwrap();
+    assert_eq!(group["tab"], "page:t1");
+
+    // Un botón que abre una ventana manda su nombre.
+    let click = || json!({"type": "click"});
+    browser.order("opens", click()).await.unwrap();
+    assert_eq!(server.json().await["payload"], "Límites");
+    // Lo de una ventana vale aunque la configuración diga que no se ve.
+    browser.order("inside", click()).await.unwrap();
+
+    // Lo que cuenta la página de sus pestañas; una que no existe, no.
+    browser
+        .send(json!({"at": "page", "query": {}, "tab": {"id": "t1", "index": 0}}))
+        .await;
+    assert_eq!(server.json().await["payload"], "change");
+    let seen = server.json().await;
+    assert_eq!(
+        (
+            &seen["payload"],
+            &seen["tab"],
+            &seen["id"],
+            &seen["name"],
+            &seen["page"]
+        ),
+        (
+            &json!("tab"),
+            &json!(0),
+            &json!("t1"),
+            &json!("Uno"),
+            &json!("Bombas")
+        )
+    );
+    for tab in [
+        json!({"id": "nada", "index": 0}),
+        json!({"id": "t1", "index": 99}),
+        json!("t1"),
+    ] {
+        let message = json!({"at": "page", "query": {}, "again": true, "tab": tab});
+        browser.send(message).await;
+        tokio::time::sleep(Duration::from_millis(110)).await;
+    }
+
+    // Una ventana se abre ahora; no se guarda para quien venga después.
+    let payload = json!({"groups": {"show": ["Bombas:Límites"]}});
+    server.message(json!({"payload": payload})).await;
+    let event = browser.next("events").await["events"][0].clone();
+    assert_eq!(event["windows"], json!({"window": true}));
+    assert_eq!(server.json().await["payload"], "input");
+    // Una pestaña escondida no acepta órdenes.
+    for hide in [
+        json!("Bombas:Uno"),
+        json!({"page": "page", "tab": "t1"}),
+        json!("t1"),
+    ] {
+        let payload = json!({"pageTabs": {"hide": [hide]}});
+        server.message(json!({"payload": payload})).await;
+        let values = browser.next("values").await["values"].clone();
+        assert_eq!(values, json!({"page:t1": {"visible": false}}));
+        let refused = browser.order("opens", click()).await;
+        assert!(refused.unwrap_err().contains("deshabilitado"));
+        let payload = json!({"pageTabs": {"show": ["Uno"]}});
+        server.message(json!({"payload": payload})).await;
+        browser.next("values").await;
+    }
+    for wrong in [
+        json!("Tres"),
+        json!("Nada:Uno"),
+        json!({"page": "page"}),
+        json!("a:b:c"),
+        json!(1),
+    ] {
+        let payload = json!({"pageTabs": {"hide": [wrong]}, "groups": {"hide": ["Sala"]}});
+        server.message(json!({"payload": payload})).await;
+    }
+    browser.assert_quiet().await;
+    browser.order("opens", click()).await.unwrap();
 }
 
 impl Browser {
