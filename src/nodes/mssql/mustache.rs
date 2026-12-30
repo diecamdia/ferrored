@@ -65,7 +65,7 @@ fn lookup(name: &str, msg: &Msg, scopes: &Scopes) -> Result<Variant> {
         return Ok(v.clone());
     }
     if let Some(var) = name.strip_prefix("env.") {
-        return Ok(std::env::var(var).map_or(Variant::Null, Variant::String));
+        return Ok(scopes.env.get(var).unwrap_or(Variant::Null));
     }
     for (prefix, scope) in [("flow", Scope::Flow), ("global", Scope::Global)] {
         let Some(rest) = name.strip_prefix(prefix) else {

@@ -33,6 +33,7 @@ mod relay;
 mod rhai;
 mod sort;
 mod split;
+pub(crate) mod subflow;
 mod switch;
 pub mod tcp;
 mod template;

@@ -167,8 +167,11 @@ struct Target {
     id: String,
     /// Su nombre o, si no tiene, su id.
     name: String,
-    /// Está en la misma pestaña que quien llama.
+    /// Está en la misma pestaña, o en la misma instancia de un subflujo, que
+    /// quien llama.
     near: bool,
+    /// Está en un subflujo: desde fuera no se encuentra por su nombre.
+    nested: bool,
 }
 
 /// Los `link in` a los que puede llamar un nodo.
@@ -188,6 +191,7 @@ impl Targets {
                     node.name.clone()
                 },
                 near: node.z == cfg.z,
+                nested: node.alias.is_some(),
             })
             .collect();
         Targets(targets)
@@ -211,7 +215,7 @@ impl Targets {
             if let (Some(target), None) = (near.next(), near.next()) {
                 return Ok(&target.id);
             }
-            let mut all = named();
+            let mut all = named().filter(|t| !t.nested);
             match (all.next(), all.next()) {
                 (Some(target), None) => return Ok(&target.id),
                 (Some(_), Some(_)) => bail!("hay varios nodos link in con el nombre «{wanted}»"),

@@ -17,6 +17,7 @@ use jsonata_rs::{ArrayFlags, Error, FunctionContext, JsonAta, Value};
 use serde_json::{Map, Number, Value as Json};
 
 use crate::context::{ContextKey, Scope, Scopes};
+use crate::subflow::Env;
 
 /// Profundidad máxima de evaluación: una recursión sin fin da un error en
 /// vez de desbordar la pila del hilo (2 MiB en los hilos de tokio). Da para
@@ -162,8 +163,13 @@ fn env<'a>(
     let Some(Value::String(name)) = args.first().copied() else {
         return Err(Error::D3137Error("$env necesita un nombre de texto".into()));
     };
-    let value = std::env::var(name.as_str()).unwrap_or_default();
-    Ok(Value::string(ctx.arena, &value))
+    // En un subflujo, también las suyas.
+    let value = SCOPES.with(|s| match s.borrow().as_ref() {
+        Some(scopes) => scopes.env.get(name.as_str()),
+        None => Env::default().get(name.as_str()),
+    });
+    let value = value.map_or_else(|| Json::from(""), |v| v.to_json());
+    Ok(to_value(ctx.arena, &value))
 }
 
 /// Un valor JSON como valor de JSONata.

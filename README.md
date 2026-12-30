@@ -27,6 +27,7 @@ cargo run -- examples/lotes.json     # batch: mensajes agrupados por número (co
 cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latido que se para
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
 cargo run -- examples/enlaces.json   # link in, link out y link call: llamar a flujos de otra pestaña
+cargo run -- examples/subflujo.json   # un subflujo usado dos veces, con variables, contexto propio, error y estado
 cargo run -- examples/linkcall.json   # node.linkcall: llamar a otros flujos desde un function
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
@@ -98,9 +99,10 @@ la vez, varios hilos.
 | `status`   | toda la pestaña, nodos elegidos, mismo grupo                               |                                             |
 | `complete` | nodos elegidos, `msg.complete.source`                                      | ver [más abajo](#errores-estado-y-parada)   |
 | `junction` | completo                                                                   |                                             |
-| `link in`  | enlaces desde cualquier pestaña, y destino de un `link call`               | dentro de un subflujo                       |
-| `link out` | a todos los `link in` enlazados, o devolver a quien llamó (`return`)       | dentro de un subflujo                       |
-| `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | `link in` dentro de un subflujo |
+| `link in`  | enlaces desde cualquier pestaña, y destino de un `link call`               |                                             |
+| `link out` | a todos los `link in` enlazados, o devolver a quien llamó (`return`)       |                                             |
+| `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | |
+| `subflow:…` | instancias de un subflujo, también dentro de otros: varias salidas, salida de estado, variables, contexto propio, `catch` y `status` dentro y fuera: ver [más abajo](#subflujos) | variables de tipo `cred` y `jsonata`, subflujos publicados como módulo |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `exec`     | con la feature `exec` (no va por defecto: da acceso al sistema): modos `exec` (con shell) y `spawn` (sin él, la salida según llega); stdout, stderr y código de retorno por sus tres salidas; `addpay`, `append`, `timer`, `oldrc`, `msg.kill` y `msg.pid`: ver [más abajo](#el-nodo-exec) | `execMaxBufferSize` (el tope son 10 MB); Windows |
@@ -170,7 +172,7 @@ Disponible dentro de la función:
 | `await node.linkcall(destino, msg, opciones)` | llama a un `link in` y espera la respuesta: ver [más abajo](#llamar-a-otros-flujos) |
 | `node.id`, `node.name`, `node.outputCount` | |
 | `context`, `flow`, `global` | `get(clave)`, `set(clave, valor)`, `keys()`, como en Node-RED: con almacén (`get(clave, "file")`), varias claves a la vez (`get(["a", "b"])`) o callback (`get(clave, (err, valor) => …)`); la clave admite rutas (`a.b[0]`) |
-| `env.get(nombre)` | variables de entorno del proceso |
+| `env.get(nombre)` | variables del [subflujo](#subflujos) en el que está y de entorno del proceso |
 | `setTimeout`, `setInterval` y sus `clear…` | siguen vivos entre mensaje y mensaje |
 | `RED.util.cloneMessage` | |
 | `TextEncoder`, `TextDecoder` | solo UTF-8: para pasar de texto a bytes y al revés |
@@ -475,6 +477,11 @@ reemplazar en `flow.` y `global.`), `switch` (como propiedad a evaluar o como
 valor de una regla), `inject` (como valor de una propiedad) y `template`
 (`{{flow.clave}}` en la plantilla y como destino del resultado).
 
+En un [subflujo](#subflujos), `flow` es de cada instancia, y `$parent.clave` es la
+clave del flujo que la contiene (`$parent.$parent.clave`, un nivel más). En una
+pestaña, que no está dentro de nada, leer con `$parent.` no encuentra nada y
+escribir no hace nada, como en Node-RED.
+
 **Almacenes.** Sin opciones, todo vive en memoria y se pierde al parar. Con
 `--contexto fichero.json` el almacén predeterminado pasa a ser `file`, que
 guarda en ese fichero cada 30 s y al parar (Ctrl-C o SIGTERM), y lo vuelve a
@@ -493,7 +500,6 @@ Diferencias con Node-RED:
   nunca se cruza con otro nodo. Aquí los nodos van en paralelo: un nodo
   procesa sus mensajes de uno en uno, pero dos nodos distintos que
   incrementen la misma clave de `flow` o `global` a la vez pueden pisarse.
-- No hay subflujos, así que tampoco `$parent.`.
 
 ## Programar inject
 
@@ -513,6 +519,59 @@ al arrancar», ese primer disparo va antes y la repetición empieza después.
 Si el reloj del sistema cambia o el equipo se suspende, no se repiten ni se
 recuperan los disparos perdidos: se sigue con el siguiente.
 
+## Variables de entorno
+
+Como en Node-RED, un campo de un nodo que sea entero `${NOMBRE}` (o `$(NOMBRE)`)
+se cambia al desplegar por el valor de esa variable de entorno; si no existe, se
+queda como está. Vale en cualquier nodo, también en los de configuración, en las
+credenciales y dentro de listas y reglas. En los campos con tipo, `env` lee una variable al usarla:
+su nombre a secas o un texto con varias, `http://${HOST}:${PUERTO}/`. Dentro de
+un subflujo se ven, además, las suyas.
+
+Las variables que Node-RED deja poner en una pestaña, en un grupo o en los
+ajustes globales no se leen todavía, ni las `NR_NODE_…`, `NR_GROUP_…` y
+`NR_FLOW_…`.
+
+## Subflujos
+
+Un subflujo se comporta como en Node-RED (5.0.10). Al desplegar, cada instancia
+recibe su propia copia de los nodos de la plantilla, con el id
+`<instancia>-<nodo>`: no comparten ni `context` ni `flow`. Una plantilla que no
+se usa no se ejecuta, y no importa si tiene algo mal configurado.
+
+- **Entrada y salidas**: una entrada o ninguna, y las salidas que hagan falta.
+  Los cables, los `junction` y los nodos link de dentro son de cada instancia.
+- **Variables** (`env`): la plantilla pone su valor por defecto y la instancia lo
+  cambia. Tipos: texto, número, booleano, JSON, bytes, fecha, otra variable
+  (`env`) y nodos de configuración (`conf-type`, `ui-group`…). Se leen con
+  `env.get("NOMBRE")` en `function` y `rhai` (también en «Al iniciar»),
+  `{{env.NOMBRE}}` en `template`, el tipo `env` y `${NOMBRE}` en cualquier campo:
+  así un `ui-text` de dentro elige su grupo del panel con `"group": "${GRUPO}"`.
+  `$parent.NOMBRE` se salta las del propio subflujo.
+- **De serie** están `NR_SUBFLOW_NAME` y `NR_SUBFLOW_ID` (el nombre y el id de la
+  instancia) y `NR_SUBFLOW_PATH` (por dónde se llega: `pestaña/instancia`).
+- **Contexto**: `flow` es de la instancia; `flow.get("$parent.clave")`, del flujo que
+  la contiene.
+- **Errores y estados**: `catch`, `status` y `complete` dentro escuchan a los nodos
+  de su instancia. Lo que ningún `catch` o `status` de dentro recoge sube al flujo
+  de fuera, donde lo reciben los que escuchan a la instancia o a todo;
+  `msg.error.source` dice qué nodo de dentro fue. Si la plantilla tiene salida
+  de estado, el estado de la instancia es lo que llegue a ella, y los de dentro no suben.
+- **Dentro de otros**: sin límite de niveles. Uno que se contiene a sí mismo, o
+  más de 100 000 nodos en total, falla al desplegar.
+
+Si un nodo de dentro está mal configurado, el error dice cuál es, de qué
+subflujo y en qué instancia, y el editor y el diseñador señalan esa instancia.
+
+Diferencias con Node-RED:
+
+- Una variable con un valor que no se entiende (un número o un JSON mal escrito)
+  o de tipo `cred` o `jsonata` falla al desplegar.
+- `${NOMBRE}` en un campo de tipo texto da un texto, aunque la variable sea un
+  número.
+- En la salida de estado, un mensaje que no es un estado ni un texto se enseña
+  como JSON, recortado a 32 caracteres.
+
 ## Los nodos link
 
 `link in`, `link out` y `link call` leen los mismos campos que los del núcleo
@@ -527,8 +586,9 @@ que construya un mensaje nuevo tiene que conservar esa propiedad, igual que en
 Node-RED.
 
 - **Destino dinámico.** `msg.target` es el id o el nombre de un `link in`.
-  Primero se busca por id; después, por nombre en la pestaña del `link call` y,
-  si allí no hay exactamente uno, en todas. Si no existe o el nombre se repite,
+  Primero se busca por id; después, por nombre en la pestaña del `link call` (o
+  en su instancia de subflujo) y, si allí no hay exactamente uno, en todas las
+  pestañas, sin mirar dentro de los subflujos. Si no existe o el nombre se repite,
   el error va a `catch`.
 - **Sin respuesta** en el tiempo máximo (30 s si no se indica), `catch` recibe
   el mensaje como entró con el error `timeout`. Una respuesta que llega tarde, o
@@ -1483,8 +1543,11 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 - **Arreglar un fichero que no arranca**: si un nodo de `flows.json` está mal
   configurado, el diseñador se abre igual, con los flujos parados, y dice qué
   nodo es. Al corregirlo y desplegar, arrancan.
-- **Lo que no conoce lo conserva**: subflujos, grupos y nodos de terceros
-  vuelven al fichero tal como estaban.
+- **Subflujos**: se ven las instancias y se conservan sus plantillas, que por
+  ahora se crean y se cambian en Node-RED. Lo que mandan los `debug` de dentro sale con
+  el nombre de la instancia delante.
+- **Lo que no conoce lo conserva**: grupos y nodos de terceros vuelven al
+  fichero tal como estaban.
 
 La página (`disenador/`) son módulos de JavaScript sin compilación ni
 dependencias, incrustados en el binario. Al compilar sin `--release` se leen
@@ -1810,7 +1873,6 @@ buenos ejemplos.
 - Suscripción dinámica en `mqtt in`.
 
 - OPC UA: `msg.OpcUaEndpoint` y estructuras en `writemultiple`.
-- Subflujos.
 - Despliegues parciales («solo nodos modificados») en la API de administración.
 - Nodos como módulos WASM cargados en caliente.
 

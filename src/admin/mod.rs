@@ -421,7 +421,9 @@ impl Inner {
     /// Lo que publican los nodos, camino del editor.
     fn on_event(&self, topic: &str, data: Variant) {
         if topic == "debug" {
-            let id = data.get("id").and_then(Variant::as_str).unwrap_or_default();
+            // De un nodo de un subflujo, el editor solo conoce el de la plantilla.
+            let id = data.get("_alias").or_else(|| data.get("id"));
+            let id = id.and_then(Variant::as_str).unwrap_or_default();
             let deployed = self.deployed.lock().unwrap_or_else(|e| e.into_inner());
             // Los errores (con `level`) se ven siempre; lo de los `debug`, si están activos.
             if data.get("level").is_none()

@@ -10,7 +10,7 @@ use crate::flow::NodeConfig;
 use crate::msg::Msg;
 use crate::runtime::{Node, NodeContext};
 
-struct Relay;
+pub(super) struct Relay;
 
 pub fn build(_cfg: &NodeConfig) -> Result<Box<dyn Node>> {
     Ok(Box::new(Relay))

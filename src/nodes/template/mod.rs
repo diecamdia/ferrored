@@ -135,7 +135,7 @@ impl TemplateNode {
 /// `global.clave` o, con almacén, `flow[almacen].clave`.
 fn context_value(name: &str, scopes: &Scopes) -> Result<Option<Variant>> {
     if let Some(var) = name.strip_prefix("env.").filter(|v| !v.is_empty()) {
-        return Ok(std::env::var(var).ok().map(Variant::String));
+        return Ok(scopes.env.get(var));
     }
     let (scope, rest) = if let Some(rest) = name.strip_prefix("flow") {
         (Scope::Flow, rest)

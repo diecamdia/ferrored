@@ -95,12 +95,18 @@ export class DebugPanel {
 
   #row(event, at, tab) {
     const error = event.level === 20;
-    const row = h('li', { className: error ? 'error' : '', hidden: this.filter.value === 'tab' && event.z !== tab },
+    // `path` es pestaña/instancia/…: lo de dentro de un subflujo no está dibujado,
+    // así que se señala la instancia.
+    const [top = event.z ?? '', instance] = event.path?.split('/') ?? [];
+    const name = instance
+      ? `${this.actions.label(instance) ?? instance} › ${event.name || event._alias}`
+      : this.actions.label(event.id) ?? event.name ?? event.id;
+    const row = h('li', { className: error ? 'error' : '', hidden: this.filter.value === 'tab' && top !== tab },
       h('time', {}, at.toLocaleTimeString('es', { hour12: false })),
-      h('button', { type: 'button', title: 'Ver el nodo', onclick: () => this.actions.reveal(event.id) }, this.actions.label(event.id) ?? event.name ?? event.id),
+      h('button', { type: 'button', title: 'Ver el nodo', onclick: () => this.actions.reveal(instance ?? event.id) }, name),
       h('span', { className: 'propiedad' }, error ? 'error' : event.property ? `msg.${event.property}` : 'msg'),
       h('div', {}, tree(decode(event))));
-    row.dataset.z = event.z ?? '';
+    row.dataset.z = top;
     return row;
   }
 

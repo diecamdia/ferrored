@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::Value as Json;
 
+use crate::subflow::Env;
 use crate::msg::{get_path, parse_path, remove_path, set_path};
 use crate::variant::{Object, Variant};
 
@@ -255,6 +256,7 @@ impl ContextStores {
             storage: self.stores[self.default].1.clone(),
             stores: self.clone(),
             scope: scope.into(),
+            parents: Arc::default(),
         }
     }
 
@@ -280,20 +282,43 @@ pub struct Context {
     stores: Arc<ContextStores>,
     storage: Arc<dyn ContextStorage>,
     scope: Arc<str>,
+    /// Los flujos a los que llega `$parent.`, de dentro afuera: solo los tiene
+    /// el contexto `flow` de un subflujo.
+    parents: Arc<[String]>,
 }
 
 impl Context {
     /// Admite rutas, como los mensajes: `contador`, `config.limites[0]`.
+    /// En un subflujo, `$parent.contador` es del flujo que lo contiene.
     pub fn get(&self, path: &str) -> Option<Variant> {
-        self.storage.get(&self.scope, path)
+        let (scope, path) = self.follow(path)?;
+        self.storage.get(scope, path)
     }
 
+    /// Fuera de un subflujo no hay `$parent.`: como en Node-RED, no se guarda.
     pub fn set(&self, path: &str, value: impl Into<Variant>) -> Result<()> {
-        self.storage.set(&self.scope, path, value.into())
+        match self.follow(path) {
+            Some((scope, path)) => self.storage.set(scope, path, value.into()),
+            None => Ok(()),
+        }
     }
 
     pub fn remove(&self, path: &str) -> Option<Variant> {
-        self.storage.remove(&self.scope, path)
+        let (scope, path) = self.follow(path)?;
+        self.storage.remove(scope, path)
+    }
+
+    /// El ámbito y la clave a los que lleva una ruta con `$parent.` delante.
+    fn follow<'a>(&'a self, path: &'a str) -> Option<(&'a str, &'a str)> {
+        if !path.starts_with("$parent") {
+            return Some((&self.scope, path));
+        }
+        let mut found = (&*self.scope, path);
+        let mut parents = self.parents.iter();
+        while let Some(rest) = found.1.strip_prefix("$parent.") {
+            found = (parents.next()?, rest);
+        }
+        (found.1 != "$parent").then_some(found)
     }
 
     pub fn keys(&self) -> Vec<String> {
@@ -309,16 +334,18 @@ impl Context {
             storage: self.stores.find(name)?.clone(),
             stores: self.stores.clone(),
             scope: self.scope.clone(),
+            parents: self.parents.clone(),
         })
     }
 }
 
-/// Los tres ámbitos que ve un nodo.
+/// Los tres ámbitos que ve un nodo, y sus variables de entorno.
 #[derive(Clone)]
 pub struct Scopes {
     pub node: Context,
     pub flow: Context,
     pub global: Context,
+    pub env: Env,
 }
 
 impl Scopes {
@@ -327,7 +354,15 @@ impl Scopes {
             node: stores.scope(format!("node:{node_id}")),
             flow: stores.scope(format!("flow:{flow_id}")),
             global: stores.scope("global"),
+            env: Env::default(),
         }
+    }
+
+    /// Los de un nodo que está en un subflujo, si lo está.
+    pub(crate) fn with_env(mut self, env: &Env) -> Self {
+        self.flow.parents = env.outer_flows().map(|id| format!("flow:{id}")).collect();
+        self.env = env.clone();
+        self
     }
 
     pub fn get(&self, scope: Scope) -> &Context {

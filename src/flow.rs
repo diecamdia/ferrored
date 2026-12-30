@@ -9,6 +9,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use crate::subflow::{Env, Role};
+
 /// Una entrada de flows.json: los campos comunes a todos los nodos y, en
 /// `props`, el resto de la configuración propia de cada tipo.
 #[derive(Debug, Clone, Deserialize)]
@@ -32,6 +34,14 @@ pub struct NodeConfig {
     /// Todos los nodos del flujo, para resolver nodos de configuración.
     #[serde(skip)]
     all: Arc<HashMap<String, NodeConfig>>,
+    /// El id en la plantilla de un nodo que sale de un subflujo.
+    #[serde(skip)]
+    pub(crate) alias: Option<String>,
+    /// Las variables que ve: las de sus subflujos y las del proceso.
+    #[serde(skip)]
+    pub(crate) env: Env,
+    #[serde(skip)]
+    pub(crate) role: Role,
 }
 
 impl NodeConfig {
@@ -54,6 +64,12 @@ impl NodeConfig {
         self.all.values()
     }
 
+    /// Las variables de entorno como las ve el nodo: si está en un subflujo,
+    /// también las suyas.
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
     /// Deserializa la configuración propia del tipo de nodo.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_value(Value::Object(self.props.clone()))
@@ -62,7 +78,7 @@ impl NodeConfig {
 }
 
 /// Entradas que organizan el editor pero no se ejecutan.
-const STRUCTURAL: &[&str] = &["tab", "group", "comment", "subflow", "global-config"];
+pub(crate) const STRUCTURAL: &[&str] = &["tab", "group", "comment", "subflow", "global-config"];
 
 /// Pone los enlaces de los `link out` como cables hacia sus `link in`, que es
 /// lo que hace Node-RED al cargar los flujos. El enlace está normalmente en los
@@ -105,12 +121,20 @@ impl Flow {
             })
             .collect::<Result<_>>()?;
         connect_links(&mut nodes);
+        Ok(Self::linked(nodes))
+    }
+
+    /// Un flujo en el que cada nodo conoce a los demás.
+    pub(crate) fn linked(mut nodes: Vec<NodeConfig>) -> Self {
+        for node in &mut nodes {
+            node.all = Arc::default();
+        }
         let all: Arc<HashMap<String, NodeConfig>> =
             Arc::new(nodes.iter().map(|n| (n.id.clone(), n.clone())).collect());
         for node in &mut nodes {
             node.all = all.clone();
         }
-        Ok(Flow { nodes })
+        Flow { nodes }
     }
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {

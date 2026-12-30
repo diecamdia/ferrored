@@ -46,6 +46,7 @@ use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::msg::Msg;
 use crate::runtime::{Node, NodeContext, Registry};
+use crate::subflow::Env;
 use crate::value::to_js_string;
 use crate::variant;
 use crate::variant::{Object, Variant};
@@ -181,7 +182,7 @@ impl Settings {
                     http: http.clone(),
                 }
             }
-            "websocket-client" => Mode::Client(Arc::new(client_settings(user, path, &raw)?)),
+            "websocket-client" => Mode::Client(Arc::new(client_settings(node, user, path, &raw)?)),
             other => bail!(
                 "el nodo «{}» no es un websocket-listener ni un websocket-client sino un «{other}»",
                 node.id
@@ -196,7 +197,12 @@ impl Settings {
     }
 }
 
-fn client_settings(user: &NodeConfig, url: &str, raw: &RawConfig) -> Result<ClientSettings> {
+fn client_settings(
+    node: &NodeConfig,
+    user: &NodeConfig,
+    url: &str,
+    raw: &RawConfig,
+) -> Result<ClientSettings> {
     if !is_url(url) {
         bail!("la URL debe empezar por ws:// o wss://: «{url}»");
     }
@@ -261,7 +267,7 @@ fn client_settings(user: &NodeConfig, url: &str, raw: &RawConfig) -> Result<Clie
             for item in items {
                 let header: RawHeader = serde_json::from_value(item.clone())
                     .map_err(|e| anyhow!("cabecera no válida en headers: {e}"))?;
-                if let Some(header) = header_pair(&header)? {
+                if let Some(header) = header_pair(&header, node.env())? {
                     headers.push(header);
                 }
             }
@@ -283,7 +289,7 @@ fn client_settings(user: &NodeConfig, url: &str, raw: &RawConfig) -> Result<Clie
 
 /// Una cabecera del `websocket-client`; `None` si el nombre o el valor
 /// quedan vacíos (Node-RED la omite).
-fn header_pair(header: &RawHeader) -> Result<Option<(HeaderName, HeaderValue)>> {
+fn header_pair(header: &RawHeader, env: &Env) -> Result<Option<(HeaderName, HeaderValue)>> {
     let name = match header.key_type.as_str() {
         "other" => header.key_value.trim(),
         other => other,
@@ -291,7 +297,7 @@ fn header_pair(header: &RawHeader) -> Result<Option<(HeaderName, HeaderValue)>> 
     let value = match header.value_type.as_str() {
         "other" => header.value_value.clone(),
         // Se lee al desplegar.
-        "env" => std::env::var(header.value_value.trim()).unwrap_or_default(),
+        "env" => env.text(header.value_value.trim()),
         other => other.to_string(),
     };
     if name.is_empty() || value.is_empty() {
@@ -950,11 +956,11 @@ mod tests {
             value_type: v.into(),
             value_value: vv.into(),
         };
-        let (name, value) = header_pair(&header("other", "X-Uno", "other", "1"))
+        let (name, value) = header_pair(&header("other", "X-Uno", "other", "1"), &Env::default())
             .unwrap()
             .unwrap();
         assert_eq!((name.as_str(), value.to_str().unwrap()), ("x-uno", "1"));
-        let (name, value) = header_pair(&header("Content-Type", "", "application/json", ""))
+        let (name, value) = header_pair(&header("Content-Type", "", "application/json", ""), &Env::default())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -962,10 +968,10 @@ mod tests {
             ("content-type", "application/json")
         );
         assert!(
-            header_pair(&header("other", "", "other", "x"))
+            header_pair(&header("other", "", "other", "x"), &Env::default())
                 .unwrap()
                 .is_none()
         );
-        assert!(header_pair(&header("other", "mal nombre", "other", "x")).is_err());
+        assert!(header_pair(&header("other", "mal nombre", "other", "x"), &Env::default()).is_err());
     }
 }

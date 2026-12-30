@@ -19,6 +19,7 @@ pub enum TypedValue {
     Date,
     /// Propiedad del mensaje en curso.
     MsgProp(String),
+    /// Una variable de entorno, o un texto con varias: `${NOMBRE}`.
     Env(String),
     /// Una clave del contexto `flow` o `global`.
     Context(Scope, ContextKey),
@@ -66,7 +67,7 @@ impl TypedValue {
             Self::Const(v) => v.clone(),
             Self::Date => Variant::from(now_ms()),
             Self::MsgProp(path) => msg.get(path).cloned().unwrap_or(Variant::Null),
-            Self::Env(name) => Variant::String(std::env::var(name).unwrap_or_default()),
+            Self::Env(text) => scopes.env.eval(text),
             Self::Context(scope, key) => {
                 key.context(scopes, *scope)?.get(&key.path).unwrap_or(Variant::Null)
             }
