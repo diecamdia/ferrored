@@ -278,3 +278,21 @@ main { padding: var(--page-padding); }
 .fichas .nombre { display: block; flex: none; max-width: 45%; font-weight: 600; }
 .fichas .celda { min-width: 0; justify-content: flex-end; text-align: end; }
 .fichas .celda .avance { width: 100px; flex: none; }
+
+/* Los avisos, por encima de la página. */
+.avisos { position: fixed; z-index: 5; display: flex; flex-direction: column; gap: 10px; width: min(420px, 100vw); max-height: 100dvh; padding: 12px; overflow: auto; pointer-events: none; }
+.avisos:empty { display: none; }
+.avisos.top { top: 52px; max-height: calc(100dvh - 52px); }
+.avisos.bottom { bottom: 0; }
+.avisos.right { right: 0; }
+.avisos.left { left: 0; }
+.avisos.center { left: 50%; translate: -50% 0; }
+.avisos.center:not(.top, .bottom) { top: 50%; translate: -50% -50%; }
+.aviso { position: relative; flex: none; padding: 14px 16px; background: var(--group); color: var(--on-group); border: 1px solid var(--borde); border-left: 6px solid var(--primary); border-radius: 6px; box-shadow: 0 8px 28px rgb(0 0 0 / .35); overflow: hidden; pointer-events: auto; }
+.aviso .mando > div { display: flex; flex-direction: column; gap: 12px; }
+.texto-aviso { max-height: 40dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.aviso .botones { justify-content: flex-end; }
+.aviso .boton { box-shadow: none; }
+.aviso.enviando .boton { outline: none; }
+.cuenta { --avance: var(--primary); position: absolute; top: 0; left: 0; right: 0; height: 4px; }
+.cuenta i { display: block; width: 100%; height: 100%; background: var(--avance); }

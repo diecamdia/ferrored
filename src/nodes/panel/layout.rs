@@ -8,7 +8,10 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::{button, chart, choices, form, gauge, inputs, progress, slider, switch, table, text};
+use super::{
+    button, chart, choices, form, gauge, inputs, notification, progress, slider, switch, table,
+    text,
+};
 use crate::flow::NodeConfig;
 
 /// Un panel, a partir de su `ui-base`.
@@ -149,6 +152,15 @@ impl Layout {
             routes.push(key);
             pages.push(describe_page(base, page, &route, &mut widgets));
         }
+        let notices: Vec<Value> = children(base, "ui", &base.id)
+            .into_iter()
+            .filter(|node| node.kind == "ui-notification")
+            .map(|node| {
+                widgets.shown.push(node.id.clone());
+                warn_ignored(node, "className", &[]);
+                json!({"id": node.id, "name": node.label(), "props": notification::props(node)})
+            })
+            .collect();
         if pages.is_empty() {
             warn!("[{}] el panel no tiene ninguna página", base.label());
         }
@@ -158,7 +170,7 @@ impl Layout {
             base.name.clone()
         };
         Ok(Layout {
-            json: json!({"name": name, "root": root, "pages": pages}),
+            json: json!({"name": name, "root": root, "pages": pages, "notices": notices}),
             name,
             root,
             pages: routes,

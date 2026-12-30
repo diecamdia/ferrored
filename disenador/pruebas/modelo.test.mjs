@@ -130,7 +130,7 @@ test('los valores de la depuración', () => {
 });
 
 const read = (name) => JSON.parse(readFileSync(new URL(`../../src/nodes/panel/${name}.json`, import.meta.url), 'utf8'));
-const catalog = new Catalog({ nodes: ['base', 'page', 'group', 'theme', 'text', 'gauge', 'spacer'].map(read), types: [] });
+const catalog = new Catalog({ nodes: ['base', 'page', 'group', 'theme', 'text', 'gauge', 'spacer', 'notification'].map(read), types: [] });
 
 test('el primer widget crea su panel, y los siguientes van detrás', () => {
   const it = model();
@@ -161,6 +161,14 @@ test('el primer widget crea su panel, y los siguientes van detrás', () => {
   it.add([gap]);
   assert.deepEqual([gap.group, gap.order, gap.z], [first.widget.group, 3, undefined]);
   assert.deepEqual(children(it, it.get(first.widget.group)).map(({ type }) => type), ['ui-text', 'ui-gauge', 'ui-spacer']);
+
+  // Un aviso es del panel, no de un grupo, y no cambia el orden de las páginas.
+  const notice = place(it, catalog, catalog.create('ui-notification', 'aviso', 't', 0, 0));
+  assert.deepEqual([notice.created, notice.widget.ui, notice.widget.group], [[], base.id, undefined]);
+  it.add([notice.widget, ...page]);
+  reorder(it, page[0], -1);
+  assert.deepEqual(children(it, base).filter(({ type }) => type === 'ui-page').map(({ name }) => name), ['Página 2', 'Página']);
+  assert.equal(it.get('aviso').order, undefined);
 
   // Con dos paneles, el nombre dice en cuál está.
   it.add([build(it, catalog, 'ui-base')[0]]);

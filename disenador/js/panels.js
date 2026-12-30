@@ -7,6 +7,8 @@ import { newId } from './model.js';
 
 /** En qué campo dice cada tipo dentro de qué está; los demás `ui-*`, en `group`. */
 const PARENT = { 'ui-page': 'ui', 'ui-group': 'page', 'ui-spacer': 'group', 'ui-base': null, 'ui-theme': null };
+/** Los widgets que no están en un grupo, sino en el panel entero. */
+const FLOATING = { 'ui-notification': 'ui' };
 const CHILD = { 'ui-base': 'ui-page', 'ui-page': 'ui-group', 'ui-group': 'ui-spacer' };
 const NAMES = { 'ui-base': 'Panel', 'ui-page': 'Página', 'ui-group': 'Grupo', 'ui-spacer': 'Hueco', 'ui-theme': 'Tema' };
 
@@ -22,7 +24,7 @@ export const isPanelNode = (node) => Boolean(node?.type.startsWith('ui-'));
 export const isPanelConfig = (node) => Object.hasOwn(PARENT, node?.type ?? '');
 
 /** El campo que dice en qué está un nodo de panel; `null` si no está en ninguno. */
-const parentField = (node) => (isPanelConfig(node) ? PARENT[node.type] : 'group');
+const parentField = (node) => (isPanelConfig(node) ? PARENT[node.type] : FLOATING[node.type] ?? 'group');
 
 /** El nodo en el que está otro, si existe y es del tipo que toca. */
 function parentOf(model, node) {
@@ -111,7 +113,12 @@ export function build(model, catalog, type, parent = null) {
  * hay, el último grupo. Devuelve el widget y los nodos que ha hecho falta crear.
  */
 export function place(model, catalog, widget) {
-  const groupOf = (node) => (isPanelNode(node) && !isPanelConfig(node) ? parentOf(model, node) : null);
+  if (FLOATING[widget.type]) {
+    const created = choices(model, 'ui-base').length ? [] : build(model, catalog, 'ui-group');
+    const base = choices(model, 'ui-base').at(-1) ?? created.find((node) => node.type === 'ui-base');
+    return { widget: { ...widget, [FLOATING[widget.type]]: base.id }, created };
+  }
+  const groupOf = (node) => (isPanelNode(node) && !isPanelConfig(node) && !FLOATING[node.type] ? parentOf(model, node) : null);
   const neighbour = model.nodes.findLast((node) => node.z === widget.z && groupOf(node));
   let group = neighbour ? groupOf(neighbour) : choices(model, 'ui-group').at(-1);
   const created = group ? [] : build(model, catalog, 'ui-group');
@@ -121,7 +128,7 @@ export function place(model, catalog, widget) {
 
 /** Sube (-1) o baja (1) un nodo entre los que están con él. */
 export function reorder(model, node, step) {
-  const siblings = children(model, parentOf(model, node));
+  const siblings = children(model, parentOf(model, node)).filter((other) => !FLOATING[other.type]);
   const from = siblings.findIndex(({ id }) => id === node.id);
   if (!siblings[from + step]) return;
   [siblings[from], siblings[from + step]] = [siblings[from + step], siblings[from]];
@@ -160,7 +167,9 @@ export function tree(model, catalog, { open, add, move }) {
   const branch = (parent) => {
     const inside = children(model, parent);
     const next = CHILD[parent.type];
-    const items = inside.map((node) => h('li', {}, row(node, inside), ...branch(node)));
+    const ordered = inside.filter((node) => !FLOATING[node.type]);
+    const floating = inside.filter((node) => FLOATING[node.type]);
+    const items = [...ordered, ...floating].map((node) => h('li', {}, row(node, FLOATING[node.type] ? undefined : ordered), ...branch(node)));
     const more = next && adder(next, parent, `+ ${NAMES[next]}`);
     if (parent.type === 'ui-group' && !items.length) return [h('p', { className: 'nada' }, 'Vacío: añade widgets desde la paleta.')];
     return [items.length ? h('ul', {}, items) : null, more].filter(Boolean);

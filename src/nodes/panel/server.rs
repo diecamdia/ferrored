@@ -7,7 +7,10 @@
 //! Por el WebSocket todo es JSON. Al conectar, ferrored dice `{"hello":
 //! {"name", "auth"}}`. Si `auth` es cierto, espera `{"auth": token}` y contesta
 //! `{"auth": "ok"}`, o `{"auth": "fail"}` y cierra. Después manda `{"layout",
-//! "values", "user", "operate"}` y, con cada cambio, `{"values": {id: estado}}`.
+//! "values", "user", "operate", "events"}` y, con cada cambio, `{"values": {id:
+//! estado}}`. Lo que pasa una vez, como un aviso, va en `{"events": [{"widget",
+//! "mark", …}]}`; los del primer mensaje son los que acaban de pasar, que una
+//! página recién abierta no enseña.
 //!
 //! Una orden va en dos pasos, para que una red que se atasca no la entregue
 //! tarde: la página manda `{"order": n, "widget": id, "args"}`, ferrored
@@ -31,6 +34,7 @@ use hyper::header::{ALLOW, CONTENT_TYPE, HOST, HeaderMap, HeaderValue, ORIGIN};
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::TokioIo;
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::io::AsyncWrite;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -41,6 +45,7 @@ use tracing::{info, warn};
 use super::PanelSettings;
 use super::control::{Controls, ORDER_TIMEOUT, Order};
 use super::layout::Layout;
+use super::store::Event;
 use crate::admin::{Session, guard};
 use crate::assets::{Asset, assets};
 use crate::nodes::http::{HttpResponse, HttpSettings, Pages, mount_pages};
@@ -76,6 +81,7 @@ const ASSETS: &[Asset] = assets![
     "js/inputs.js" => "panel/js/inputs.js",
     "js/layout.js" => "panel/js/layout.js",
     "js/main.js" => "panel/js/main.js",
+    "js/notices.js" => "panel/js/notices.js",
     "js/progress.js" => "panel/js/progress.js",
     "js/style.js" => "panel/js/style.js",
     "js/table.js" => "panel/js/table.js",
@@ -338,7 +344,8 @@ impl Panel {
             Some(user) => format!("«{user}» ({})", addr.ip()),
             None => format!("alguien desde {}", addr.ip()),
         };
-        let client = self.client_data(user, addr);
+        let screen = format!("{:016x}", fastrand::u64(..));
+        let client = self.client_data(&screen, user, addr);
         // Las que esperan a que la página confirme, y las que ya han salido.
         let mut waiting: HashMap<u64, (Instant, String, Value)> = HashMap::new();
         let mut running: JoinSet<(u64, Result<(), String>)> = JoinSet::new();
@@ -346,6 +353,11 @@ impl Panel {
         // Antes de mirar los valores, para no perder ningún cambio.
         let mut changes = self.settings.store.watch();
         changes.mark_unchanged();
+        let (mut events, recent) = self.settings.store.events();
+        // Lo último de cada widget, si ha pasado algo desde el último envío.
+        let mut happened: IndexMap<String, Arc<Event>> = IndexMap::new();
+        let recent = recent.iter().filter(|event| self.shows(event));
+        let recent: Vec<Value> = recent.map(|event| describe(event)).collect();
         let (values, mut seen) = self.changes(0);
         send(
             &mut writer,
@@ -354,6 +366,7 @@ impl Panel {
                 "values": values,
                 "user": user,
                 "operate": operate,
+                "events": recent,
             }),
         )
         .await?;
@@ -438,12 +451,27 @@ impl Panel {
                     changed?;
                     pending = true;
                 }
+                event = events.recv() => {
+                    // Si se ha quedado atrás, se pierde los más viejos.
+                    if let Ok(event) = event
+                        && self.shows(&event)
+                        && event.screen.as_ref().is_none_or(|only| *only == screen)
+                    {
+                        happened.insert(event.widget.clone(), event);
+                        pending = true;
+                    }
+                }
                 _ = sleep_until(next_send), if pending => {
                     pending = false;
                     let (values, version) = self.changes(seen);
                     seen = version;
                     if !values.is_empty() {
                         send(&mut writer, json!({"values": values})).await?;
+                        next_send = Instant::now() + PACE;
+                    }
+                    if !happened.is_empty() {
+                        let events: Vec<Value> = happened.drain(..).map(|(_, event)| describe(&event)).collect();
+                        send(&mut writer, json!({"events": events})).await?;
                         next_send = Instant::now() + PACE;
                     }
                 }
@@ -456,6 +484,11 @@ impl Panel {
                 }
             }
         }
+    }
+
+    /// Si un suceso es de este panel.
+    fn shows(&self, event: &Event) -> bool {
+        self.layout.widgets.contains(&event.widget)
     }
 
     /// Por qué no se puede mandar ahora en un widget.
@@ -471,15 +504,12 @@ impl Panel {
     }
 
     /// Lo que va en `msg._client` de las órdenes de un navegador.
-    fn client_data(&self, user: Option<&str>, addr: SocketAddr) -> Variant {
+    fn client_data(&self, screen: &str, user: Option<&str>, addr: SocketAddr) -> Variant {
         if !self.layout.client_data {
             return Variant::Null;
         }
         let mut data = Object::new();
-        data.insert(
-            "socketId".into(),
-            format!("{:016x}", fastrand::u64(..)).into(),
-        );
+        data.insert("socketId".into(), screen.into());
         data.insert(
             "socketIp".into(),
             addr.ip().to_canonical().to_string().into(),
@@ -502,6 +532,14 @@ async fn ended(session: Option<&Session>) {
         Some(session) => session.ended().await,
         None => std::future::pending().await,
     }
+}
+
+/// Un suceso, como lo recibe la página.
+fn describe(event: &Event) -> Value {
+    let mut described = event.body.clone();
+    described["widget"] = json!(event.widget);
+    described["mark"] = json!(event.mark);
+    described
 }
 
 async fn send<W: AsyncWrite + Unpin>(writer: &mut W, message: Value) -> Result<()> {

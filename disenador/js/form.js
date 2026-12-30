@@ -437,7 +437,7 @@ export class Form {
       const parent = field.type === 'ui-group' ? this.model.get(current?.page) : null;
       const nodes = build(this.model, this.catalog, field.type, parent?.type === 'ui-page' ? parent : null);
       const { id } = nodes.at(-1);
-      this.model.addFor(node.id, nodes, { [field.name]: id, ...(field.optional ? {} : { order: 1 }) });
+      this.model.addFor(node.id, nodes, { [field.name]: id, ...('order' in node && !field.optional ? { order: 1 } : {}) });
       this.openPanels(id, this.panel ? null : node.id);
       this.element.querySelector('[data-key="name"]')?.select();
     };

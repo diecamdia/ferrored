@@ -127,6 +127,7 @@ la vez, varios hilos.
 | `ui-form` | con la feature `panel`: campos de texto, varias líneas, contraseña, correo, número, fecha, hora, casilla, interruptor y listas de una o varias opciones; obligatorios, dos columnas, vaciar al enviar, rellenar con `msg.payload` | campos de fichero, `msg.ui_update` |
 | `ui-table` | con la feature `panel`: añadir o sustituir filas, propiedad que las identifica, columnas elegidas o sacadas de los datos, ordenar, buscar, páginas, elegir una fila o varias, y celdas con fecha, enlace, color, sí o no, barra, minigráfica, botón, número de fila e imagen; fichas en pantallas estrechas | HTML en las celdas (sale como texto) |
 | `ui-progress` | con la feature `panel`: barra de 0 a 100 con texto y color | `msg.ui_update`, colores de Vuetify como `green-darken-2` |
+| `ui-notification` | con la feature `panel`: siete sitios, tiempo y cuenta atrás, cerrar, confirmar, pedir un dato, `msg.show`, una sola pantalla con `msg._client.socketId` | HTML (sale como texto), `msg.ui_update` |
 | `ui-spacer` | con la feature `panel`: un hueco en un grupo | |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante, `msg.ui_update` |
 | `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` (ECharts), formato del eje X, forma de los puntos |
@@ -1619,6 +1620,13 @@ apretado, la orden de soltar no llega.
 - Una tabla que se añade deja lo que había si llega un mensaje sin `payload`;
   Dashboard 2 la vacía. El corte de 576 píxeles para ponerla en fichas funciona;
   en Dashboard 2 no hace nada.
+- Un aviso no pone el cursor en su campo si alguien está escribiendo en otro. Lo
+  cierra quien lo tiene delante cuando ferrored confirma su orden. A quien solo
+  puede mirar se le cierra sin mandar nada. Si la conexión se corta un momento, el
+  último de cada nodo sale al volver (hasta 15 segundos después).
+- Cada nodo tiene un aviso a la vez en cada pantalla, como en Dashboard 2, con
+  10 000 caracteres como mucho. Los más viejos que los últimos 50 ya no se pueden
+  contestar.
 - `ui-progress` admite un número escrito como texto; Dashboard 2 se queda a cero.
 - Un `msg.payload` que no es ninguna de las opciones da un aviso. Como en
   Dashboard 2, el grupo de botones se queda sin marcar y los demás no cambian.

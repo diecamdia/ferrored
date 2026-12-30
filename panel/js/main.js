@@ -4,6 +4,7 @@ import { mergePoints } from './chart.js';
 import { connection, login, logout } from './connection.js';
 import { h } from './dom.js';
 import { applyTheme, renderPage } from './layout.js';
+import { notices } from './notices.js';
 import { mergeRows } from './table.js';
 
 const $ = (id) => document.getElementById(id);
@@ -26,6 +27,7 @@ const drafts = new Map();
 let author;
 
 const link = connection({ onMessage, onLost, onLogin });
+const alerts = notices({ order: link.order });
 
 function onMessage(message) {
   if (message.layout) {
@@ -53,10 +55,14 @@ function onMessage(message) {
         widget.online?.(true);
       }
     } else show();
+    alerts.setup(panel, { operate, values, events: message.events });
     return;
   }
+  message.events?.forEach(alerts.happen);
+  if (!message.values) return;
   receive(message.values);
   for (const id of Object.keys(message.values)) view?.widgets.get(id)?.update(values[id]);
+  alerts.update(message.values);
 }
 
 /** Guarda lo que llega; de las gráficas y las tablas solo viene lo nuevo. */
@@ -82,6 +88,7 @@ function onLost() {
 /** Bloquea los mandos: sin conexión no se puede mandar nada. */
 function block() {
   online = false;
+  alerts.online(false);
   for (const widget of view?.widgets.values() ?? []) widget.online?.(false);
 }
 
@@ -144,6 +151,7 @@ function closeMenu() {
 /** Pide usuario y contraseña en lugar del panel, y conecta al acertar. */
 function onLogin() {
   leave();
+  alerts.clear();
   panel = null;
   values = {};
   closeMenu();

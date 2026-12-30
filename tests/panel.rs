@@ -1581,3 +1581,118 @@ async fn progress_shows_a_percentage() {
     assert!(browser.order("w", json!({"value": 1})).await.is_err());
     server.assert_no_arrivals();
 }
+
+/// Un aviso con salida al `sink`.
+fn notification(fields: Value) -> Value {
+    let mut node = json!({"id": "w", "type": "ui-notification", "z": "tab", "ui": "base",
+        "name": "Aviso", "displayTime": "3", "wires": [["sink"]]});
+    let fields = fields.as_object().unwrap().clone();
+    node.as_object_mut().unwrap().extend(fields);
+    panel(json!([node, {"id": "sink", "type": "sink", "z": "tab", "wires": []}]))
+}
+
+#[tokio::test]
+async fn notifications_are_events_and_remember_their_message() {
+    let flow = notification(json!({"allowConfirm": true}));
+    let mut server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let first = browser.next("layout").await;
+    assert_eq!(first["events"], json!([]));
+    let props = &first["layout"]["notices"][0]["props"];
+    assert_eq!(
+        (&props["position"], &props["seconds"], &props["input"]),
+        (&json!("top right"), &json!(3.0), &Value::Null)
+    );
+    let mut msg = ferrored::Msg::with_payload(variant!("Nivel alto"));
+    msg.set("topic", "silo").unwrap();
+    server.runtime.send("w", msg).await.unwrap();
+    let event = browser.next("events").await["events"][0].clone();
+    assert_eq!(
+        (&event["widget"], &event["open"], &event["text"]),
+        (&json!("w"), &json!(true), &json!("Nivel alto"))
+    );
+    // Lo que entra también sale.
+    assert_eq!(
+        server.arrival().await.get("payload"),
+        Some(&variant!("Nivel alto"))
+    );
+    for close in ["confirm_clicked", "dismiss_clicked", "timeout"] {
+        let args = json!({"close": close, "mark": event["mark"]});
+        browser.order("w", args).await.unwrap();
+        let msg = server.arrival().await;
+        assert_eq!(msg.get("payload").and_then(|p| p.as_str()), Some(close));
+        assert_eq!(msg.get("topic"), Some(&variant!("silo")));
+    }
+    for args in [
+        json!({"close": "timeout", "mark": 1}),
+        json!({"close": "otra", "mark": event["mark"]}),
+        json!({"mark": event["mark"]}),
+    ] {
+        assert!(browser.order("w", args.clone()).await.is_err(), "{args}");
+    }
+    // A quien conecta ahora se le dice que acaba de pasar; no es un valor.
+    let mut other = Browser::connect(server.addr).await;
+    let first = other.next("layout").await;
+    assert_eq!(first["values"], json!({}));
+    assert_eq!(first["events"][0]["mark"], event["mark"]);
+    server.assert_no_arrivals();
+}
+
+#[tokio::test]
+async fn notifications_can_go_to_one_screen() {
+    let mut server = start(notification(json!({})), PanelSettings::default()).await;
+    let mut one = Browser::connect(server.addr).await;
+    let mut two = Browser::connect(server.addr).await;
+    two.next("layout").await;
+    one.next("layout").await;
+    server.send("w", variant!("a todas")).await;
+    server.arrival().await;
+    let mark = one.next("events").await["events"][0]["mark"].clone();
+    two.next("events").await;
+    let args = json!({"close": "dismiss_clicked", "mark": mark});
+    one.order("w", args).await.unwrap();
+    // Con el mensaje de esa pantalla, la contestación solo va a ella.
+    let mut msg = server.arrival().await;
+    msg.set("payload", "solo a ti").unwrap();
+    server.runtime.send("w", msg).await.unwrap();
+    let event = one.next("events").await["events"][0].clone();
+    assert_eq!(event["text"], "solo a ti");
+    server.send("w", variant!("otra vez a todas")).await;
+    let event = two.next("events").await["events"][0].clone();
+    assert_eq!(event["text"], "otra vez a todas");
+}
+
+#[tokio::test]
+async fn notifications_check_what_is_written() {
+    let fields = json!({"showInput": true, "inputType": "number", "allowDismiss": false,
+        "displayTime": "0"});
+    let mut server = start(notification(fields), PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    server.send("w", variant!("¿Cuántos?")).await;
+    server.arrival().await;
+    let mark = browser.next("events").await["events"][0]["mark"].clone();
+    let args = |close: &str, value: Value| json!({"close": close, "mark": mark, "value": value});
+    for value in [json!(12.5), json!(null)] {
+        let args = args("confirm_clicked", value.clone());
+        browser.order("w", args).await.unwrap();
+        let msg = server.arrival().await;
+        assert_eq!(msg.get("payload").unwrap().to_json(), value);
+    }
+    for args in [
+        args("confirm_clicked", json!("12")),
+        args("dismiss_clicked", json!(null)),
+        args("timeout", json!(null)),
+    ] {
+        assert!(browser.order("w", args.clone()).await.is_err(), "{args}");
+    }
+    server.assert_no_arrivals();
+    for (fields, expected) in [
+        (json!({"ui": ""}), "falta elegir el ui-base"),
+        (json!({"showInput": true, "inputType": "file"}), "«file»"),
+    ] {
+        let result = try_start(&HttpSettings::default(), &notification(fields));
+        let error = format!("{:#}", result.err().expect("se ha desplegado"));
+        assert!(error.contains(expected), "«{error}» no dice «{expected}»");
+    }
+}

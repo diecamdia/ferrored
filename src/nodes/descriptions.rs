@@ -80,6 +80,8 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("panel/progress.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/spacer.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/notification.json"),
 ];
 
 /// Todas las descripciones, en el orden de la paleta.
