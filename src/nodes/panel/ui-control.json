@@ -1,0 +1,114 @@
+{
+  "type": "ui-control",
+  "category": "paneles",
+  "caption": "name",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Cambia de página, y enseña, esconde o deshabilita páginas, grupos y widgets. Con msg._client.socketId, solo en esa pantalla.",
+  "defaults": {
+    "name": "",
+    "ui": "",
+    "events": "none",
+    "outputs": 1,
+    "inputMode": "actions",
+    "actions": [{ "action": "navigate", "targetType": "next", "target": "" }]
+  },
+  "fields": [
+    { "name": "ui", "label": "Panel", "kind": "node", "type": "ui-base" },
+    {
+      "name": "inputMode",
+      "label": "Al llegar un mensaje",
+      "kind": "select",
+      "options": [
+        ["actions", "Hacer estas acciones"],
+        ["payload", "Hacer lo que diga msg.payload"]
+      ],
+      "help": "Las acciones se hacen todas a la vez, no en orden."
+    },
+    {
+      "name": "actions",
+      "label": "Acciones",
+      "kind": "list",
+      "item": { "action": "show", "targetType": "group", "target": "" },
+      "when": { "inputMode": ["actions"] },
+      "fields": [
+        {
+          "name": "action",
+          "label": "Acción",
+          "kind": "select",
+          "options": [
+            ["navigate", "Ir a"],
+            ["show", "Enseñar"],
+            ["hide", "Esconder"],
+            ["enable", "Habilitar"],
+            ["disable", "Deshabilitar"]
+          ]
+        },
+        {
+          "name": "targetType",
+          "label": "Página",
+          "kind": "select",
+          "options": [
+            ["page", "Una página"],
+            ["next", "La siguiente"],
+            ["prev", "La anterior"],
+            ["refresh", "La misma, cargándola otra vez"],
+            ["msg", "La que diga el mensaje"]
+          ],
+          "when": { "action": ["navigate"] }
+        },
+        {
+          "name": "targetType",
+          "label": "Qué",
+          "kind": "select",
+          "options": [
+            ["page", "Una página"],
+            ["group", "Un grupo"],
+            ["widget", "Un widget"],
+            ["msg", "Lo que diga el mensaje"]
+          ],
+          "when": { "action": ["show", "hide", "enable", "disable"] }
+        },
+        {
+          "name": "target",
+          "label": "Página",
+          "kind": "pick",
+          "type": "ui-page",
+          "when": { "targetType": ["page"] }
+        },
+        {
+          "name": "target",
+          "label": "Grupo",
+          "kind": "pick",
+          "type": "ui-group",
+          "when": { "targetType": ["group"] }
+        },
+        {
+          "name": "target",
+          "label": "Widget",
+          "kind": "pick",
+          "type": "widget",
+          "when": { "targetType": ["widget"] }
+        },
+        {
+          "name": "target",
+          "label": "Propiedad del mensaje, con su nombre o su id",
+          "kind": "text",
+          "prefix": "msg.",
+          "when": { "targetType": ["msg"] }
+        }
+      ]
+    },
+    {
+      "name": "events",
+      "label": "A la salida",
+      "kind": "select",
+      "options": [
+        ["none", "Nada"],
+        ["all", "Cuándo se conecta, se va o cambia de página cada pantalla"],
+        ["connect", "Cuándo se conecta o se va cada pantalla"],
+        ["change", "Cuándo cambia de página cada pantalla"]
+      ]
+    }
+  ]
+}

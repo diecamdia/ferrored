@@ -1,0 +1,10 @@
+{
+  "type": "ui-event",
+  "category": "paneles",
+  "caption": "name",
+  "inputs": 0,
+  "outputs": 1,
+  "help": "Un mensaje cada vez que una pantalla abre una página ($pageview en msg.topic) o la deja ($pageleave).",
+  "defaults": { "name": "", "ui": "" },
+  "fields": [{ "name": "ui", "label": "Panel", "kind": "node", "type": "ui-base" }]
+}

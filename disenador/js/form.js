@@ -183,6 +183,7 @@ export class Form {
       const widgets = inside.filter((other) => !isPanelConfig(other)).length;
       const parts = [
         [inside.filter((other) => other.type === 'ui-page').length, 'página', 'páginas'],
+        [inside.filter((other) => other.type === 'ui-link').length, 'enlace', 'enlaces'],
         [inside.filter((other) => other.type === 'ui-group').length, 'grupo', 'grupos'],
         [inside.filter((other) => other.type === 'ui-spacer').length, 'hueco', 'huecos'],
         [widgets, 'widget, con sus cables', 'widgets, con sus cables'],
@@ -389,6 +390,7 @@ export class Form {
           this.#field(part, inner, key, (patch, rebuild) => save({ [field.name]: { ...values[field.name], ...patch } }, rebuild), field, node)));
       }
       case 'node': return this.#reference(key, field, value ?? '', save, node);
+      case 'pick': return this.#labelled(field.label, this.#pick(key, field, value ?? '', (id) => save({ [field.name]: id })), field.help);
       case 'list': return this.#list(field, node);
       case 'nodes': return this.#scope(field, node, save);
       case 'props': return this.#props(field, node, save);
@@ -444,6 +446,16 @@ export class Form {
     return h('div', {}, this.#labelled(field.label, select, field.help), h('div', { className: 'enlaces' },
       value && !missing ? h('button', { type: 'button', className: 'anadir', onclick: () => this.openPanels(value, this.panel ? null : node.id) }, 'Editar') : null,
       h('button', { type: 'button', className: 'anadir', onclick: create }, '+ Nuevo')));
+  }
+
+  /** Una parte de un panel, por su id. */
+  #pick(key, field, value, save) {
+    const found = choices(this.model, field.type);
+    const name = (node) => (isPanelConfig(node) ? title(this.model, node) : `${title(this.model, this.model.get(node.group))} › ${this.catalog.label(node, this.model)}`);
+    return this.#select(key, value, [
+      ...(found.some(({ id }) => id === value) ? [] : [[value, value ? 'Uno que ya no existe' : 'Elige uno']]),
+      ...found.map((node) => [node.id, name(node)]),
+    ], save);
   }
 
   /**

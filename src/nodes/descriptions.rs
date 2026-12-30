@@ -22,7 +22,8 @@
 //! cadena), `bool`, `select`, `code`, `typed` (un valor y, en `typeName`, su
 //! tipo; con `native`, los números y booleanos no se guardan como cadena), `list` (elementos con sus propios `fields`), `nodes` (el ámbito de
 //! `catch` y `status`), `node` (un nodo de configuración de tipo `type`; con
-//! `optional`, el texto de no elegir ninguno), `object` (un objeto con sus
+//! `optional`, el texto de no elegir ninguno), `pick` (una página, un grupo o,
+//! con `type` `widget`, un widget de un panel), `object` (un objeto con sus
 //! propios `fields`), `color`, `colors` (un array de colores), `icon` (uno de
 //! los de los paneles) y las propias de `inject`, `props` y `schedule`.
 //!
@@ -82,6 +83,12 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("panel/spacer.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/notification.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/ui-control.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/event.json"),
+    #[cfg(feature = "panel")]
+    include_str!("panel/link.json"),
 ];
 
 /// Todas las descripciones, en el orden de la paleta.

@@ -160,6 +160,18 @@
         "disabled": "false"
     },
     {
+        "id": "9a0e1000000000d3",
+        "type": "ui-link",
+        "name": "Dashboard 2",
+        "ui": "9a0e1000000000b1",
+        "path": "https://dashboard.flowfuse.com",
+        "icon": "",
+        "order": 3,
+        "target": "_blank",
+        "visible": true,
+        "disabled": false
+    },
+    {
         "id": "9a0e1000000000e4",
         "type": "ui-group",
         "name": "Preparación",
@@ -198,6 +210,20 @@
         "showTitle": true,
         "className": "",
         "visible": "true",
+        "disabled": "false",
+        "groupType": "default"
+    },
+    {
+        "id": "9a0e1000000000e7",
+        "type": "ui-group",
+        "name": "Ritmo",
+        "page": "9a0e1000000000d2",
+        "width": "6",
+        "height": "1",
+        "order": 4,
+        "showTitle": true,
+        "className": "",
+        "visible": "false",
         "disabled": "false",
         "groupType": "default"
     },
@@ -930,8 +956,8 @@
         "type": "function",
         "z": "f1a0c0de00000028",
         "name": "valores iniciales",
-        "func": "return [{payload: 'Ana'}, {payload: 40}];",
-        "outputs": 2,
+        "func": "return [{payload: 'Ana'}, {payload: 40}, {payload: false}];",
+        "outputs": 3,
         "timeout": 0,
         "noerr": 0,
         "initialize": "",
@@ -945,6 +971,9 @@
             ],
             [
                 "9a0e10000000002a"
+            ],
+            [
+                "9a0e100000000036"
             ]
         ]
     },
@@ -983,10 +1012,10 @@
         "id": "9a0e10000000002a",
         "type": "ui-number-input",
         "z": "f1a0c0de00000028",
-        "group": "9a0e1000000000e4",
+        "group": "9a0e1000000000e7",
         "name": "",
         "label": "Cajas por minuto",
-        "order": 6,
+        "order": 1,
         "width": 0,
         "height": 0,
         "topic": "ritmo",
@@ -1371,5 +1400,73 @@
         "wires": [
             []
         ]
+    },
+    {
+        "id": "9a0e100000000036",
+        "type": "ui-switch",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e4",
+        "width": 0,
+        "height": 0,
+        "className": "",
+        "topic": "topic",
+        "topicType": "msg",
+        "name": "",
+        "label": "Enseñar el ritmo",
+        "order": 6,
+        "passthru": true,
+        "decouple": false,
+        "style": "",
+        "layout": "row-spread",
+        "clickableArea": "switch",
+        "onvalue": "true",
+        "onvalueType": "bool",
+        "onicon": "",
+        "oncolor": "",
+        "offvalue": "false",
+        "offvalueType": "bool",
+        "officon": "",
+        "offcolor": "",
+        "x": 330,
+        "y": 620,
+        "wires": [
+            [
+                "9a0e100000000037"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000037",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "enseña o esconde",
+        "func": "// Con el msg._client del interruptor, solo cambia en esta pantalla.\nmsg.payload = { groups: { [msg.payload ? 'show' : 'hide']: ['Ritmo'] } };\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 570,
+        "y": 620,
+        "wires": [
+            [
+                "9a0e100000000038"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000038",
+        "type": "ui-control",
+        "z": "f1a0c0de00000028",
+        "name": "",
+        "ui": "9a0e1000000000b1",
+        "events": "none",
+        "outputs": 0,
+        "inputMode": "payload",
+        "actions": [],
+        "x": 770,
+        "y": 620,
+        "wires": []
     }
 ]

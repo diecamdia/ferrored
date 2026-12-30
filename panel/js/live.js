@@ -57,6 +57,7 @@ export function live(spec, context) {
     },
     online(now) { online = now; widget.online?.(now); },
     draft: () => widget.draft?.(),
+    writing: () => Boolean(widget.writing?.()),
     restore(draft) { widget.restore?.(draft); },
     destroy() { clearTimeout(timer); widget.destroy?.(); },
   };

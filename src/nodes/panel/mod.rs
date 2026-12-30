@@ -3,15 +3,17 @@
 //! (`@flowfuse/node-red-dashboard` 1.41.0), con sus mismos campos, y una
 //! página propia (carpeta `panel/`).
 //!
-//! De configuración: `ui-base` (el panel y su ruta), `ui-page`, `ui-group` y
-//! `ui-theme`. Los widgets: `ui-text`, `ui-gauge`, `ui-chart` (que guarda sus
+//! De configuración: `ui-base` (el panel y su ruta), `ui-page`, `ui-link` (un
+//! enlace en el menú), `ui-group` y `ui-theme`. Los widgets: `ui-text`, `ui-gauge`, `ui-chart` (que guarda sus
 //! puntos en `history`) y los que mandan (ver `control`),
 //! `ui-button`, `ui-switch`, `ui-slider` y los que eligen entre unas opciones
 //! (`choices`): `ui-dropdown`, `ui-radio-group` y `ui-button-group`; en los
 //! que se escribe (`inputs`), `ui-text-input` y `ui-number-input`, y `ui-form`.
 //! `ui-table` enseña filas (`rows`) y también manda; `ui-progress` es una barra,
 //! y `ui-spacer`, un hueco. `ui-notification` no está en ningún grupo: es un
-//! suceso que sale por encima de la página.
+//! suceso que sale por encima de la página. `ui-control` (`steer`) cambia de
+//! página y enseña o esconde cosas, y con `ui-event` (`screens`) cuenta qué
+//! pantallas hay y qué miran.
 //! Los que no están soportados dejan un recuadro que lo dice, sin impedir el
 //! despliegue.
 //!
@@ -35,8 +37,10 @@ mod live;
 mod notification;
 mod progress;
 mod rows;
+mod screens;
 mod server;
 mod slider;
+mod steer;
 mod store;
 mod switch;
 mod table;
@@ -80,11 +84,11 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
             settings: settings.clone(),
         }))
     });
-    for kind in ["ui-page", "ui-group", "ui-theme"] {
+    for kind in ["ui-page", "ui-group", "ui-theme", "ui-link"] {
         registry.register(kind, config::build);
     }
     type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
-    let widgets: [(&str, Build); 16] = [
+    let widgets: [(&str, Build); 18] = [
         ("ui-text", text::build),
         ("ui-button", button::build),
         ("ui-switch", switch::build),
@@ -101,6 +105,8 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         ("ui-progress", progress::build),
         ("ui-spacer", spacer),
         ("ui-notification", notification::build),
+        ("ui-control", steer::build),
+        ("ui-event", screens::build_event),
     ];
     for (kind, build) in widgets {
         let store = http.panel.store.clone();
@@ -144,8 +150,13 @@ fn check_place(cfg: &NodeConfig) -> Result<()> {
         ("page", "ui-page"),
         ("ui", "ui-base"),
     ];
-    // Un aviso es del panel entero.
-    let skip = if cfg.kind == "ui-notification" { 2 } else { 0 };
+    // Estos son del panel entero.
+    let whole = ["ui-notification", "ui-control", "ui-event"];
+    let skip = if whole.contains(&cfg.kind.as_str()) {
+        2
+    } else {
+        0
+    };
     for (field, kind) in &path[skip..] {
         let id = node
             .props

@@ -1,0 +1,36 @@
+{
+  "type": "ui-link",
+  "config": true,
+  "help": "Un enlace en el menú del panel, entre sus páginas.",
+  "defaults": {
+    "name": "Enlace",
+    "ui": "",
+    "path": "https://",
+    "icon": "",
+    "order": 0,
+    "target": "_blank",
+    "visible": true,
+    "disabled": false
+  },
+  "fields": [
+    { "name": "ui", "label": "Panel", "kind": "node", "type": "ui-base" },
+    {
+      "name": "path",
+      "label": "Dirección",
+      "kind": "text",
+      "placeholder": "https://…",
+      "help": "Con http, https, mailto o tel, o una ruta de este mismo servidor."
+    },
+    {
+      "name": "target",
+      "label": "Se abre en",
+      "kind": "select",
+      "options": [
+        ["_self", "La misma pestaña"],
+        ["_blank", "Otra pestaña"]
+      ]
+    },
+    { "name": "visible", "label": "Visible en el menú", "kind": "bool" },
+    { "name": "disabled", "label": "Deshabilitado", "kind": "bool" }
+  ]
+}

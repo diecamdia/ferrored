@@ -14,7 +14,7 @@ use tracing::warn;
 
 use super::control::{Command, Control, serve};
 use super::inputs::{HIDDEN, Mode};
-use super::layout::{flag, number, text};
+use super::layout::{accepts_client, flag, number, text};
 use super::live::{Live, Widget, receive, tell};
 use super::store::Store;
 use super::text::{MAX_CHARS, readable};
@@ -72,14 +72,6 @@ struct NoticeNode {
 /// Los segundos que dura; 0, hasta que se cierre.
 fn seconds(cfg: &NodeConfig) -> f64 {
     number(cfg, "displayTime").unwrap_or(0.0).max(0.0)
-}
-
-/// Si el panel deja que `msg._client` elija a quién le llegan los mensajes de
-/// un tipo de nodo.
-fn accepts_client(cfg: &NodeConfig) -> bool {
-    let base = cfg.config_node(text(cfg, "ui"));
-    let kinds = base.and_then(|base| base.props.get("acceptsClientConfig")?.as_array());
-    kinds.is_none_or(|kinds| kinds.iter().any(|kind| *kind == cfg.kind))
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {

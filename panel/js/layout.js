@@ -34,27 +34,29 @@ function columnsFor(page, width) {
 }
 
 /**
- * Pinta `page` en `container`. Devuelve sus widgets por id, y `resize()` para
- * cuando cambia el ancho.
+ * Pinta `page` en `container`. `stateOf(id)` es lo último que se sabe de un
+ * widget, de un grupo o de la página. Devuelve sus widgets por id, `refresh(id)`
+ * para cuando cambia uno, y `resize()` para cuando cambia el ancho.
  */
-export function renderPage(page, container, context) {
+export function renderPage(page, container, { stateOf, ...context }) {
+  const isOn = (spec) => stateOf(spec.id).enabled ?? !spec.disabled;
   const widgets = new Map();
   const placed = [];
   const groups = page.groups.map((group) => {
-    const disabled = page.disabled || group.disabled;
     const items = group.widgets.map((spec) => {
-      const widget = live(spec, { ...context, disabled });
+      const widget = live(spec, context);
       widgets.set(spec.id, widget);
       const box = h('div', { className: 'widget' });
       widget.mount(box);
       const { update } = widget;
-      widget.update = (state) => {
+      widget.refresh = () => {
+        const state = stateOf(spec.id);
+        const enabled = state.enabled !== false && isOn(group) && isOn(page);
         // `msg.visible` y `msg.enabled` valen para todos.
         box.hidden = state.visible === false;
-        box.classList.toggle('apagado', disabled || state.enabled === false);
-        update(state);
+        box.classList.toggle('apagado', !enabled);
+        update({ ...state, enabled });
       };
-      widget.update({});
       placed.push({ box, group, spec, rows: spec.height || widget.rows || 1 });
       return box;
     });
@@ -62,8 +64,18 @@ export function renderPage(page, container, context) {
       group.title && group.name ? h('h2', {}, group.name) : null,
       h('div', { className: 'widgets' }, items));
     element.style.setProperty('--units', group.width);
-    return { element, group };
+    const refresh = () => {
+      element.hidden = !(stateOf(group.id).visible ?? group.visible);
+      for (const spec of group.widgets) widgets.get(spec.id).refresh();
+    };
+    refresh();
+    return { element, group, refresh };
   });
+  const refresh = (id) => {
+    if (id === page.id) for (const group of groups) group.refresh();
+    else if (widgets.has(id)) widgets.get(id).refresh();
+    else groups.find(({ group }) => group.id === id)?.refresh();
+  };
   const kind = { flex: 'suelta', notebook: 'rejilla cuaderno' }[page.layout] ?? 'rejilla';
   container.replaceChildren(page.groups.length
     ? h('div', { className: kind }, groups.map(({ element }) => element))
@@ -86,5 +98,5 @@ export function renderPage(page, container, context) {
     }
   }
   resize();
-  return { widgets, resize };
+  return { widgets, refresh, resize };
 }

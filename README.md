@@ -114,7 +114,7 @@ la vez, varios hilos.
 | `websocket out` | con la feature `websocket`: a todas las conexiones o solo a la de `msg._session`; bytes como binario y lo demás como texto, o el mensaje entero como JSON | |
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
 | `websocket-client` | con la feature `websocket`: URL `ws://` o `wss://` (con la feature `tls` y un `tls-config` opcional), `wholemsg`, latido (`hb`), subprotocolos, cabeceras (también de variables de entorno); reconexión cada 3 s | proxy (`http_proxy`) |
-| `ui-base`, `ui-page`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija y cuaderno; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, pestañas, grupos como diálogo, clases CSS, `msg` a la página (`ui-control`) |
+| `ui-base`, `ui-page`, `ui-link`, `ui-group`, `ui-theme` | con la feature `panel`: paneles web con páginas, enlaces, grupos y temas de Dashboard 2 de FlowFuse; disposición en rejilla, fija y cuaderno; columnas según el ancho: ver [más abajo](#los-paneles) | iconos, pestañas, grupos como diálogo, clases CSS |
 | `ui-text` | con la feature `panel`: etiqueta y valor (propiedad del mensaje, contexto o texto fijo), disposición, letra, tamaño y color | JSONata |
 | `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos |
 | `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | |
@@ -129,6 +129,8 @@ la vez, varios hilos.
 | `ui-progress` | con la feature `panel`: barra de 0 a 100 con texto y color | colores de Vuetify como `green-darken-2` |
 | `ui-notification` | con la feature `panel`: siete sitios, tiempo y cuenta atrás, cerrar, confirmar, pedir un dato, `msg.show`, una sola pantalla con `msg._client.socketId` | HTML (sale como texto) |
 | `ui-spacer` | con la feature `panel`: un hueco en un grupo | |
+| `ui-control` | con la feature `panel`: ir a una página, a la siguiente o a la anterior, volver a cargarla, abrir otra dirección, y enseñar, esconder, habilitar o deshabilitar páginas, grupos y widgets, con `msg.payload` o con acciones; en todas las pantallas o en la de `msg._client.socketId`; a la salida, cuándo se conecta, se va o cambia de página cada una | pestañas (`pageTabs`), sucesos «clients» |
+| `ui-event` | con la feature `panel`: `$pageview` y `$pageleave` de cada pantalla, con la página y la consulta de su dirección | |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante |
 | `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` y `msg.ui_update` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
@@ -1641,6 +1643,23 @@ apretado, la orden de soltar no llega.
   olvida al recargar la página, aquí se queda. Hasta 200 000 caracteres por
   widget. Con `msg._client.socketId` en un `ui-notification`, vale para ese aviso
   en esa pantalla.
+- Con `msg._client.socketId`, un `ui-control` enseña y esconde solo en esa
+  pantalla, hasta que se recargue o pierda la conexión. Dashboard 2 lo deja así
+  además para las que se abran después.
+- Si una parte del mensaje de un `ui-control` no vale (un nombre que no existe,
+  un texto donde va una lista), esa parte no hace nada; las anteriores sí.
+- Un grupo o un widget escondido no acepta órdenes, y una página deshabilitada
+  deshabilita sus widgets. Esconder no es proteger: los valores llegan igual al
+  navegador.
+- Volver a cargar la página desde el flujo no recarga una en la que alguien está
+  escribiendo. Un `ui-control` y un `ui-link` solo abren direcciones `http`,
+  `https`, `mailto` y `tel`, o del mismo servidor. Si el navegador no deja abrir
+  otra pestaña, sale un aviso con el enlace.
+- `ui-event` y los cambios de página también cuentan los de quien solo puede
+  mirar, pero sin la consulta de la dirección. Volver de un corte no cuenta como
+  abrir la página otra vez, y cada pantalla cuenta como mucho uno cada 100 ms.
+- `acceptsClientConfig` solo vale para `ui-notification` y `ui-control`; los
+  mensajes a los demás widgets van a todas las pantallas.
 - Un widget que alguien está usando (arrastrando, con la lista abierta) cambia de
   aspecto al soltarlo, y lo que se está escribiendo en él no se pierde.
 - `msg._client` no lleva `clientId`.
