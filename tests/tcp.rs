@@ -14,10 +14,6 @@ use tokio::time::{sleep, timeout};
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 async fn next(rx: &mut Arrivals) -> Msg {
     timeout(WAIT, rx.recv()).await.expect("no llegó ningún mensaje").expect("canal cerrado").1
 }
@@ -46,7 +42,7 @@ async fn read_exact(stream: &mut TcpStream, n: usize) -> Vec<u8> {
 
 #[tokio::test]
 async fn tcp_in_server_splits_lines_and_replies() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy(json!([
         {"id": "in", "type": "tcp in", "server": "server", "host": "", "port": port.to_string(),
          "datamode": "stream", "datatype": "utf8", "newline": "\\n", "topic": "lineas", "trim": true,
@@ -76,7 +72,7 @@ async fn tcp_in_server_splits_lines_and_replies() {
 
 #[tokio::test]
 async fn tcp_in_single_mode_emits_buffer_on_close() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy(json!([
         {"id": "in", "type": "tcp in", "server": "server", "port": port, "datamode": "single",
          "datatype": "buffer", "newline": "", "topic": "", "wires": [["out"]]},
@@ -137,7 +133,7 @@ async fn tcp_out_client_writes_and_ends() {
 
 #[tokio::test]
 async fn tcp_out_server_broadcasts() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, _rx) = deploy(json!([
         {"id": "out", "type": "tcp out", "beserver": "server", "host": "", "port": port,
          "base64": false, "end": false, "wires": []}
@@ -231,7 +227,7 @@ async fn tcp_request_count_and_time_with_host_from_msg() {
 
 #[tokio::test]
 async fn tcp_request_reports_connection_errors() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, mut rx) = deploy(json!([
         {"id": "req", "type": "tcp request", "server": "127.0.0.1", "port": port, "out": "time",
          "splitc": "0", "wires": [[]]},
@@ -332,7 +328,7 @@ async fn next_with_id(rx: &mut Arrivals) -> (String, Msg) {
 
 #[tokio::test]
 async fn tcp_in_single_mode_closes_over_the_limit() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_with_limit(1000, limited_server(port, "single", "buffer", ""));
 
     let mut client = connect(port).await;
@@ -354,7 +350,7 @@ async fn tcp_in_single_mode_closes_over_the_limit() {
 
 #[tokio::test]
 async fn tcp_in_lines_close_over_the_limit() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_with_limit(1000, limited_server(port, "stream", "utf8", "\\r\\n"));
 
     // Muchas líneas seguidas suman más que el tope, pero cada una cabe.
@@ -379,7 +375,7 @@ async fn tcp_in_lines_close_over_the_limit() {
 
 #[tokio::test]
 async fn tcp_in_without_separator_has_no_limit() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_with_limit(10, limited_server(port, "stream", "buffer", ""));
     let mut client = connect(port).await;
     client.write_all(&[5; 5000]).await.unwrap();
@@ -420,7 +416,7 @@ async fn tcp_in_closes_over_the_limit_while_writing() {
     const BIG: usize = 64 * 1024 * 1024;
     for server in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = if server { free_port() } else { listener.local_addr().unwrap().port() };
+        let port = if server { common::free_port() } else { listener.local_addr().unwrap().port() };
         let mut flow = limited_server(port, "stream", "utf8", "\\n");
         flow[0]["server"] = json!(if server { "server" } else { "client" });
         flow[0]["host"] = json!("127.0.0.1");
@@ -456,7 +452,7 @@ async fn tcp_in_closes_over_the_limit_while_writing() {
 #[tokio::test]
 async fn tcp_in_finishes_writing_after_a_half_close() {
     const BIG: usize = 16 * 1024 * 1024;
-    let port = free_port();
+    let port = common::free_port();
     let mut flow = limited_server(port, "stream", "utf8", "\\n");
     flow.as_array_mut().unwrap().push(json!({"id": "reply", "type": "tcp out", "beserver": "reply", "wires": []}));
     let (rt, mut rx) = deploy_with_limit(1000, flow);
@@ -475,7 +471,7 @@ async fn tcp_in_finishes_writing_after_a_half_close() {
 /// `tcp out` en modo respuesta no acumula: puede escribir más que el tope.
 #[tokio::test]
 async fn the_limit_does_not_affect_replies() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, _rx) = deploy_with_limit(10, json!([
         {"id": "in", "type": "tcp in", "server": "server", "port": port, "datamode": "stream",
          "datatype": "utf8", "newline": "\\n", "trim": false, "wires": [["big"]]},

@@ -129,14 +129,6 @@ async fn next(rx: &mut Arrivals) -> (String, Msg) {
         .expect("canal cerrado")
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Conecta por TLS, reintentando mientras el nodo aún no escucha.
 async fn connect_tls(port: u16, ca: &str) -> tokio_rustls::client::TlsStream<TcpStream> {
     for _ in 0..50 {
@@ -246,7 +238,7 @@ async fn tcp_in_server_and_reply_with_certificate_files() {
     let dir = temp_dir("servidor");
     std::fs::write(dir.join("server.pem"), &server.cert).unwrap();
     std::fs::write(dir.join("server.key"), &server.key).unwrap();
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy(json!([
         tls_node(json!({"cert": dir.join("server.pem"), "key": dir.join("server.key")})),
         {"id": "in", "type": "tcp in", "server": "server", "host": "", "port": port.to_string(),
@@ -275,7 +267,7 @@ async fn tcp_in_server_and_reply_with_certificate_files() {
 #[tokio::test]
 async fn tcp_out_server_over_tls() {
     let server = identity();
-    let port = free_port();
+    let port = common::free_port();
     let (rt, _rx) = deploy(json!([
         tls_node(json!({"credentials": {"certdata": server.cert, "keydata": server.key}})),
         {"id": "out", "type": "tcp out", "beserver": "server", "host": "", "port": port,
@@ -420,7 +412,7 @@ fn invalid_tls_configurations_fail_at_deploy() {
 
 /// Arranca un broker en un puerto libre de 127.0.0.1 y devuelve el puerto.
 fn start_broker() -> u16 {
-    let port = free_port();
+    let port = common::free_port();
     let config: rumqttd::Config = serde_json::from_value(json!({
         "id": 0,
         "router": {"max_connections": 100, "max_outgoing_packet_count": 200,
