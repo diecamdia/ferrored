@@ -4,6 +4,7 @@
 mod batch;
 mod change;
 mod config;
+mod cronplus;
 mod csv;
 mod debug;
 mod delay;
@@ -71,6 +72,7 @@ pub fn register_builtins(registry: &mut Registry) {
     #[cfg(all(feature = "exec", unix))]
     registry.register("exec", exec::build);
     registry.register("memory-queue", config::build);
+    registry.register("cronplus", cronplus::build);
     registry.register("memqueue in", memqueue::build_in);
     registry.register("memqueue out", memqueue::build_out);
     registry.register("memqueue ack", memqueue::build_ack);

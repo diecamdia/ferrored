@@ -29,6 +29,7 @@ cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de tem
 cargo run -- examples/enlaces.json   # link in, link out y link call: llamar a flujos de otra pestaña
 cargo run -- examples/subflujo.json   # un subflujo usado dos veces, con variables, contexto propio, error y estado
 cargo run -- examples/cola.json      # memqueue: una cola en memoria que se atiende de uno en uno
+cargo run -- examples/cronplus.json  # cronplus: programaciones que se añaden y paran con mensajes
 cargo run -- examples/linkcall.json   # node.linkcall: llamar a otros flujos desde un function
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
@@ -105,6 +106,7 @@ la vez, varios hilos.
 | `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | |
 | `subflow:…` | instancias de un subflujo, también dentro de otros: varias salidas, salida de estado, variables, contexto propio, `catch` y `status` dentro y fuera: ver [más abajo](#subflujos) | variables de tipo `cred` y `jsonata`, subflujos publicados como módulo |
 | `memqueue in`, `memqueue out`, `memqueue ack`, `memqueue resend` | una cola en memoria (`memory-queue`) con tamaño máximo y, si se llena, quitar el más viejo o rechazar el nuevo: ver [más abajo](#la-cola-en-memoria) | |
+| `cronplus` | varias programaciones cron en un nodo, fijas o que se añaden, paran, arrancan y quitan con mensajes: ver [más abajo](#cronplus) | zona horaria propia, eventos solares y lunares, fechas sueltas, guardar el estado, payload JSONata |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `exec`     | con la feature `exec` (no va por defecto: da acceso al sistema): modos `exec` (con shell) y `spawn` (sin él, la salida según llega); stdout, stderr y código de retorno por sus tres salidas; `addpay`, `append`, `timer`, `oldrc`, `msg.kill` y `msg.pid`: ver [más abajo](#el-nodo-exec) | `execMaxBufferSize` (el tope son 10 MB); Windows |
@@ -641,6 +643,52 @@ Diferencias con el original:
 - Un nodo sin cola, o con una que no existe, falla al desplegar.
 - La cola se vacía en cada despliegue; en Node-RED, si se despliegan solo los nodos
   cambiados, sigue como estaba.
+
+## cronplus
+
+`cronplus` lee los campos de
+[node-red-contrib-cron-plus](https://flows.nodered.org/node/node-red-contrib-cron-plus)
+3.2.0: las programaciones fijas (`options`), la propiedad de salida y por dónde salen
+las respuestas (la misma salida, una segunda, o una por programación).
+
+Las expresiones tienen 5 campos, 6 (con los segundos delante) o 7 (con el año
+detrás), y da igual cuántos espacios los separen. Se evalúan con la hora del sistema.
+
+Las órdenes van en `msg.payload`, una o una lista de ellas:
+
+```json
+[{"command": "add", "name": "bomba", "expression": "0 */5 * * * *", "expressionType": "cron", "payloadType": "default"}]
+```
+
+| Orden | Qué hace |
+|---|---|
+| `add`, `update` | añade una programación y la arranca; si ya hay una con ese nombre, la cambia |
+| `start`, `stop`, `pause` | arranca o para; `stop` pone además la cuenta a cero |
+| `remove`, `delete`, `clear` | quita una; `clear`, todas |
+| `trigger` | dispara ya |
+| `list`, `status`, `export`, `debug`, `next`, `describe` | responde con la configuración y el estado |
+
+Las que llevan un nombre también se dan con la orden en `msg.topic` y el nombre en
+`msg.payload`. Con `-all` detrás van a todas (`stop-all`, `list-all-dynamic`,
+`pause-all-static`), y las de consulta, `trigger` y `remove` también admiten
+`-active` e `-inactive`. Un mensaje sin `payload` ni `topic` dispara la primera.
+
+No se admiten, y dan un error al desplegar o al llegar la orden: una zona horaria
+propia (haría falta otra dependencia; se puede arrancar ferrored con la variable `TZ`),
+los eventos solares y lunares, las fechas sueltas, guardar el estado entre arranques y el
+payload JSONata. `describe` no admite `time` ni `timeZone`.
+
+Otras diferencias:
+
+- Una programación mal escrita en `options` impide desplegar. En una orden, es
+  un error que recoge un `catch` (en el original, solo un aviso), y las órdenes que van
+  detrás se hacen igual. Una orden que no existe también es un error.
+- Las fechas de las respuestas son textos ISO, no objetos `Date`. La zona horaria es un
+  desfase (`+01:00`), y la descripción de la expresión tiene otra redacción.
+- `next` solo cuenta las que están en marcha.
+- Si lo que hay detrás del nodo se satura, el disparo sale tarde y los que se
+  pierdan mientras no se recuperan. Lo mismo si el reloj cambia o el equipo se suspende.
+- No se publican los estados «Running…» ni «Schedule Started», que duran un instante.
 
 ## Los nodos split y join
 

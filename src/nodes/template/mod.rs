@@ -4,6 +4,8 @@
 
 mod mustache;
 
+pub(super) use mustache::is_truthy;
+
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
