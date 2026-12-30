@@ -132,7 +132,7 @@ la vez, varios hilos.
 | `ui-control` | con la feature `panel`: ir a una página, a la siguiente o a la anterior, volver a cargarla, abrir otra dirección, abrir y cerrar ventanas, y enseñar, esconder, habilitar o deshabilitar páginas, pestañas (`pageTabs`), grupos y widgets, con `msg.payload` o con acciones; en todas las pantallas o en la de `msg._client.socketId`; a la salida, cuándo se conecta, se va o cambia de página o de pestaña cada una | sucesos «clients» |
 | `ui-event` | con la feature `panel`: `$pageview` y `$pageleave` de cada pantalla, con la página y la consulta de su dirección | |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante |
-| `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` y `msg.ui_update` (ECharts), formato del eje X, forma de los puntos |
+| `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas), puntos, tarta, rosquilla e histograma (por tramos o por categorías); eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | `chartOptions` y `msg.ui_update` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
 | `mqtt-broker` | MQTT 3.1.1 y 5, usuario y contraseña, keepalive, sesión limpia, mensajes de nacimiento, cierre y última voluntad; con MQTT 5, propiedades de usuario, duración de la sesión, propiedades de los mensajes fijos y alias de tema en ambos sentidos; una conexión compartida por todos sus nodos; TLS (`usetls` o `mqtts://`) con la feature `tls`; websockets (`ws://` o `wss://` en el broker) con la feature `websocket` | MQTT 3.1 (`protocolVersion` 3 o modo de compatibilidad: falla al desplegar), conexión manual, proxy para websockets |
@@ -1672,9 +1672,13 @@ apretado, la orden de soltar no llega.
 - Un widget que alguien está usando (arrastrando, con la lista abierta) cambia de
   aspecto al soltarlo, y lo que se está escribiendo en él no se pierde.
 - `msg._client` no lleva `clientId`.
-- Las gráficas usan uPlot y no ECharts, así que `chartOptions` no vale. Las de
-  tarta, rosquilla e histograma dejan un recuadro que lo dice; el mensaje sigue
-  saliendo por su salida.
+- Las gráficas usan uPlot y no ECharts, así que `chartOptions` no vale. Las
+  tartas y las rosquillas son un dibujo propio: la leyenda es una tabla con los
+  valores, y sin ella cada trozo lleva su nombre al lado.
+- Un histograma guarda las cuentas, no los puntos, y admite 500 tramos.
+  `stackSeries` apila las series; en Dashboard 2 no hace nada. Con un tope de
+  puntos cuentan solo los últimos de cada serie, 100 000 como mucho; en Dashboard
+  2 ese tope no se nota hasta recargar la página.
 - Una gráfica guarda como mucho 5000 puntos por serie, 50 series y 500
   categorías. Si una serie de tiempo se pasa, se aclara: queda el mínimo y el
   máximo de cada trozo, así que un pico no se pierde. En los demás ejes se van

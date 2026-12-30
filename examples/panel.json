@@ -257,6 +257,21 @@
         "tab": "9a0e1000000000f1"
     },
     {
+        "id": "9a0e1000000000e9",
+        "type": "ui-group",
+        "name": "Kilos",
+        "page": "9a0e1000000000d2",
+        "width": "12",
+        "height": "1",
+        "order": 5,
+        "showTitle": true,
+        "className": "",
+        "visible": "true",
+        "disabled": "false",
+        "groupType": "default",
+        "tab": "9a0e1000000000f2"
+    },
+    {
         "id": "9a0e10000000002f",
         "type": "ui-spacer",
         "group": "9a0e1000000000e6",
@@ -1210,7 +1225,8 @@
                 "9a0e10000000002d"
             ],
             [
-                "9a0e100000000032"
+                "9a0e100000000032",
+                "9a0e10000000003a"
             ]
         ]
     },
@@ -1304,7 +1320,8 @@
         "y": 800,
         "wires": [
             [
-                "9a0e100000000032"
+                "9a0e100000000032",
+                "9a0e10000000003a"
             ],
             [
                 "9a0e100000000034"
@@ -1463,6 +1480,153 @@
         "name": "Lote terminado",
         "x": 990,
         "y": 860,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "9a0e10000000003a",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "suma por envase",
+        "func": "const lotes = [msg.payload].flat();\n// Al arrancar llegan todos juntos: se empieza de cero.\nconst action = Array.isArray(msg.payload) ? 'replace' : 'append';\nconst total = action === 'replace' ? {} : flow.get('envases') ?? {};\nfor (const { envase, kilos } of lotes) total[envase] = (total[envase] ?? 0) + kilos;\nflow.set('envases', total);\nconst envases = Object.entries(total).map(([envase, kilos]) => ({ envase, kilos }));\nreturn [{ payload: envases }, { payload: lotes, action }];",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 560,
+        "y": 920,
+        "wires": [
+            [
+                "9a0e10000000003b"
+            ],
+            [
+                "9a0e10000000003c"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e10000000003b",
+        "type": "ui-chart",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e9",
+        "name": "",
+        "label": "Por envase",
+        "order": 1,
+        "chartType": "doughnut",
+        "category": "Kilos",
+        "categoryType": "str",
+        "xAxisLabel": "",
+        "xAxisProperty": "envase",
+        "xAxisPropertyType": "property",
+        "xAxisType": "radial",
+        "xAxisFormat": "",
+        "xAxisFormatType": "auto",
+        "xmin": "",
+        "xmax": "",
+        "yAxisLabel": "",
+        "yAxisProperty": "kilos",
+        "yAxisPropertyType": "property",
+        "ymin": "",
+        "ymax": "",
+        "bins": 10,
+        "action": "append",
+        "stackSeries": false,
+        "pointShape": "false",
+        "pointRadius": 4,
+        "showLegend": true,
+        "removeOlder": "0",
+        "removeOlderUnit": "60",
+        "removeOlderPoints": "",
+        "colors": [
+            "#0b6e4f",
+            "#c98500",
+            "#c0392b",
+            "#2a78d6",
+            "#7a5cc9",
+            "#d62728",
+            "#ff9896",
+            "#9467bd",
+            "#c5b0d5"
+        ],
+        "textColor": [
+            "#666666"
+        ],
+        "textColorDefault": true,
+        "gridColor": [
+            "#e5e5e5"
+        ],
+        "gridColorDefault": true,
+        "width": "6",
+        "height": "4",
+        "className": "",
+        "interpolation": "linear",
+        "x": 970,
+        "y": 900,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "9a0e10000000003c",
+        "type": "ui-chart",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e9",
+        "name": "",
+        "label": "Lotes según sus kilos",
+        "order": 2,
+        "chartType": "histogram",
+        "category": "Lotes",
+        "categoryType": "str",
+        "xAxisLabel": "",
+        "xAxisProperty": "kilos",
+        "xAxisPropertyType": "property",
+        "xAxisType": "bins",
+        "xAxisFormat": "",
+        "xAxisFormatType": "auto",
+        "xmin": "0",
+        "xmax": "2000",
+        "yAxisLabel": "",
+        "yAxisProperty": "payload",
+        "yAxisPropertyType": "msg",
+        "ymin": "",
+        "ymax": "",
+        "bins": 10,
+        "action": "append",
+        "stackSeries": false,
+        "pointShape": "false",
+        "pointRadius": 4,
+        "showLegend": false,
+        "removeOlder": "0",
+        "removeOlderUnit": "60",
+        "removeOlderPoints": "",
+        "colors": [
+            "#0b6e4f",
+            "#c98500",
+            "#c0392b",
+            "#2a78d6",
+            "#7a5cc9",
+            "#d62728",
+            "#ff9896",
+            "#9467bd",
+            "#c5b0d5"
+        ],
+        "textColor": [
+            "#666666"
+        ],
+        "textColorDefault": true,
+        "gridColor": [
+            "#e5e5e5"
+        ],
+        "gridColorDefault": true,
+        "width": "6",
+        "height": "4",
+        "className": "",
+        "interpolation": "linear",
+        "x": 990,
+        "y": 940,
         "wires": [
             []
         ]

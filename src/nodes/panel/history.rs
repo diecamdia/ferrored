@@ -17,6 +17,9 @@ const MAX_SERIES: usize = 50;
 /// Las categorías del eje X, como mucho.
 const MAX_CATEGORIES: usize = 500;
 
+/// Los últimos puntos que se cuentan en un histograma, como mucho.
+const MAX_COUNTED: usize = 100_000;
+
 /// Qué hay en el eje X.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Axis {
@@ -28,9 +31,20 @@ pub enum Axis {
     Category,
 }
 
+/// Cómo es una gráfica.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Shape {
+    pub axis: Axis,
+    /// No interesa Y, sino cuántos puntos caen en cada categoría.
+    pub count: bool,
+    /// Las categorías que hay siempre; si no, son las que van llegando.
+    pub categories: Vec<String>,
+}
+
 /// Dónde cae un punto en el eje X.
 #[derive(Debug, Clone, PartialEq)]
 pub enum X {
+    /// En un eje de categorías, el número de una de las de [`Shape`].
     Number(f64),
     Category(String),
 }
@@ -66,11 +80,13 @@ struct Series {
     points: VecDeque<Point>,
     /// El ancho de los trozos con los que se aclara; 0 hasta que hace falta.
     bucket: f64,
+    /// En qué categoría cayó cada uno, si solo se cuentan los últimos.
+    counted: VecDeque<u16>,
 }
 
 #[derive(Debug, Default)]
 pub struct History {
-    axis: Axis,
+    shape: Shape,
     series: IndexMap<String, Series>,
     categories: IndexSet<String>,
     /// El último cambio que no se puede contar como «más puntos».
@@ -80,17 +96,17 @@ pub struct History {
 }
 
 impl History {
-    /// La prepara para un nodo: si el eje ya no es el mismo, lo que había no vale.
-    pub fn set_axis(&mut self, axis: Axis, version: u64) {
-        if self.axis != axis {
-            self.axis = axis;
+    /// La prepara para un nodo: si ya no es igual, lo que había no vale.
+    pub fn set_shape(&mut self, shape: &Shape, version: u64) {
+        if self.shape != *shape {
+            self.shape = shape.clone();
             self.clear(version);
         }
     }
 
     pub fn clear(&mut self, version: u64) {
         self.series.clear();
-        self.categories.clear();
+        self.categories = self.shape.categories.iter().cloned().collect();
         self.cut = None;
         self.reset = version;
     }
@@ -116,17 +132,24 @@ impl History {
                 },
             };
             let series = self.series.entry(series).or_default();
-            if self.axis == Axis::Category {
+            if self.shape.count {
+                series.count(x, limits.points);
+                continue;
+            }
+            if self.shape.axis == Axis::Category {
                 series.points.retain(|p| p.x != x);
             }
             let added = version;
             series.points.push_back(Point { x, y, added });
             if series.points.len() > MAX_POINTS {
-                series.thin(self.axis);
+                series.thin(self.shape.axis);
                 self.reset = version;
             }
         }
-        if self.axis == Axis::Time {
+        if self.shape.count {
+            return all_fit;
+        }
+        if self.shape.axis == Axis::Time {
             self.cut = limits.age.map(|age| now - age);
         }
         for series in self.series.values_mut() {
@@ -151,7 +174,7 @@ impl History {
     /// Lo que ha cambiado después de `since`: los puntos nuevos o, con `reset`,
     /// todos los que hay.
     pub fn update(&self, since: u64) -> Value {
-        let reset = since < self.reset || since == 0 || self.axis == Axis::Category;
+        let reset = since < self.reset || since == 0 || self.shape.axis == Axis::Category;
         let mut series = Map::new();
         for (name, data) in &self.series {
             let new = data
@@ -177,6 +200,29 @@ impl History {
 }
 
 impl Series {
+    /// Cuenta uno más en la categoría `x`. Con `last`, solo cuentan los últimos.
+    fn count(&mut self, x: f64, last: Option<usize>) {
+        match self.points.iter_mut().find(|p| p.x == x) {
+            Some(point) => point.y += 1.0,
+            None => self.points.push_back(Point {
+                x,
+                y: 1.0,
+                added: 0,
+            }),
+        }
+        let Some(last) = last else {
+            return;
+        };
+        self.counted.push_back(x as u16);
+        while self.counted.len() > last.min(MAX_COUNTED) {
+            let old = self.counted.pop_front().map(f64::from);
+            if let Some(point) = self.points.iter_mut().find(|p| Some(p.x) == old) {
+                point.y -= 1.0;
+            }
+        }
+        self.points.retain(|p| p.y > 0.0);
+    }
+
     fn thin(&mut self, axis: Axis) {
         if axis != Axis::Time {
             // Sin un orden en el que fiarse, se van los primeros.
@@ -303,7 +349,11 @@ mod tests {
     #[test]
     fn categories_keep_their_latest_value() {
         let mut history = History::default();
-        history.set_axis(Axis::Category, 1);
+        let shape = Shape {
+            axis: Axis::Category,
+            ..Shape::default()
+        };
+        history.set_shape(&shape, 1);
         for (version, name, y) in [(2, "lunes", 1.0), (3, "martes", 2.0), (4, "lunes", 3.0)] {
             let point = NewPoint {
                 series: "a".into(),
@@ -315,6 +365,34 @@ mod tests {
         let update = history.update(3);
         assert_eq!(update["categories"], json!(["lunes", "martes"]));
         assert_eq!(update["series"], json!({"a": [[1.0, 0.0], [2.0, 3.0]]}));
+    }
+
+    #[test]
+    fn a_histogram_counts_and_can_forget() {
+        let mut history = History::default();
+        let shape = Shape {
+            axis: Axis::Category,
+            count: true,
+            categories: vec!["0–5".into(), "5–10".into()],
+        };
+        history.set_shape(&shape, 1);
+        let all = Limits::default();
+        history.add(vec![point("a", 1.0, 7.0); 3], all, 0.0, 2);
+        history.add(vec![point("a", 0.0, 0.0)], all, 0.0, 3);
+        let update = history.update(3);
+        assert_eq!(update["categories"], json!(["0–5", "5–10"]));
+        assert_eq!(update["series"], json!({"a": [[1.0, 0.0], [3.0, 1.0]]}));
+
+        history.clear(4);
+        assert_eq!(history.update(0)["categories"], json!(["0–5", "5–10"]));
+        let last = Limits {
+            points: Some(2),
+            ..Limits::default()
+        };
+        for (version, x) in [(5, 0.0), (6, 1.0), (7, 1.0)] {
+            history.add(vec![point("a", x, 0.0)], last, 0.0, version);
+        }
+        assert_eq!(history.update(0)["series"], json!({"a": [[1.0], [2.0]]}));
     }
 
     #[test]

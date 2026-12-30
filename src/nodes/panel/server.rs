@@ -89,6 +89,7 @@ const ASSETS: &[Asset] = assets![
     "js/main.js" => "panel/js/main.js",
     "js/nav.js" => "panel/js/nav.js",
     "js/notices.js" => "panel/js/notices.js",
+    "js/pie.js" => "panel/js/pie.js",
     "js/progress.js" => "panel/js/progress.js",
     "js/style.js" => "panel/js/style.js",
     "js/table.js" => "panel/js/table.js",

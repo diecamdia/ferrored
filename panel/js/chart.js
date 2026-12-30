@@ -98,7 +98,10 @@ function times(chart, marks, axis, space, step) {
   });
 }
 
-const number = (value) => (value === null || value === undefined ? '–' : String(Number(value.toPrecision(6))));
+/** Las separaciones del eje Y cuando solo hay números enteros. */
+const WHOLE = Array.from({ length: 15 }, (_, i) => [1, 2, 5].map((n) => n * 10 ** i)).flat();
+
+export const number = (value) => (value === null || value === undefined ? '–' : String(Number(value.toPrecision(6))));
 
 export function chart(props, context) {
   if (props.unsupported) {
@@ -107,7 +110,8 @@ export function chart(props, context) {
       update() {},
     };
   }
-  const bars = props.kind === 'bar';
+  const counts = props.kind === 'histogram';
+  const bars = props.kind === 'bar' || counts;
   const plot = h('div', { className: 'lienzo' });
   const empty = h('p', { className: 'sin-dato' }, 'sin datos todavía');
   const element = h('div', { className: 'grafica', role: 'group', ariaLabel: props.label || context.name },
@@ -135,7 +139,7 @@ export function chart(props, context) {
     }
     const names = data.categories;
     const by = list.map(({ x, y }) => {
-      const row = names.map(() => null);
+      const row = names.map(() => (counts ? 0 : null));
       x.forEach((at, i) => { row[at] = y[i]; });
       return row;
     });
@@ -156,6 +160,8 @@ export function chart(props, context) {
   function nearest(chart, series, index) {
     if (series === 0) return index;
     if (slots > 1) return Math.floor(index / slots);
+    // En otra categoría hay otra cosa: el valor de al lado engañaría.
+    if (props.axis === 'category') return index;
     const row = raw[series - 1];
     if (!row || row[index] !== null) return index;
     for (let away = 1; away < row.length; away++) {
@@ -214,7 +220,7 @@ export function chart(props, context) {
             values: (chart, marks) => marks.map((mark) => data.categories[Math.floor(slots > 1 ? mark / (slots + 1) : mark)]),
           } : props.axis === 'time' ? { values: times } : {}),
         },
-        { ...axis, ...(props.yLabel ? { label: props.yLabel } : {}), size: 56, values: (chart, marks) => marks.map(number) },
+        { ...axis, ...(props.yLabel ? { label: props.yLabel } : {}), size: 56, values: (chart, marks) => marks.map(number), ...(counts ? { incrs: WHOLE } : {}) },
       ],
       bands: props.stacked ? names.slice(1).map((_, i) => ({ series: [i + 2, i + 1] })) : [],
       series: [
