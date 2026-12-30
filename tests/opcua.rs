@@ -1536,6 +1536,14 @@ async fn wait_payload(rx: &mut Arrivals, payload: Variant) -> Msg {
     .unwrap_or_else(|_| panic!("no llegó {payload}"))
 }
 
+/// Espera a que vuelva la conexión y llegue otra vez el valor que tenía la
+/// variable. Hasta entonces no se puede cambiar: el servidor de pruebas pierde
+/// un cambio que llegue entre que lee el valor inicial y apunta el elemento.
+async fn wait_resubscribed(rx: &mut Arrivals, current: i32) {
+    let value = |sink: &str, msg: &Msg| sink == "datos" && msg.get("payload") == Some(&variant!(current));
+    wait_both(rx, value, |sink, msg| is_status(sink, msg, "connected")).await;
+}
+
 /// Suscribe el cliente a `contador` y espera su primer valor.
 async fn subscribe_counter(rt: &Runtime, rx: &mut Arrivals, server: &Server) {
     rt.send("cliente", with(&server.node("contador"), &[("action", variant!("subscribe"))]))
@@ -1586,10 +1594,10 @@ async fn keeps_the_subscription_after_a_short_cut() {
     let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
     subscribe_counter(&rt, &mut rx, &server).await;
 
-    for value in [30_i32, 31] {
+    for (before, value) in [(7_i32, 30_i32), (30, 31)] {
         cable.plug(Some(port));
         wait_status_long(&mut rx, "disconnected").await;
-        wait_status_long(&mut rx, "connected").await;
+        wait_resubscribed(&mut rx, before).await;
         server.set("contador", value);
         wait_payload(&mut rx, variant!(value)).await;
         // Llega una sola vez: no quedan suscripciones repetidas.
@@ -1621,7 +1629,7 @@ async fn notices_a_silent_cut() {
     wait_both(&mut rx, |sink, _| sink == "errores", |sink, msg| is_status(sink, msg, "disconnected")).await;
 
     cable.silence(false);
-    wait_status_long(&mut rx, "connected").await;
+    wait_resubscribed(&mut rx, 7).await;
     server.set("contador", 40_i32);
     wait_payload(&mut rx, variant!(40)).await;
     rt.shutdown().await;
@@ -1642,7 +1650,7 @@ async fn keeps_trying_during_a_long_silent_cut() {
     wait_status_long(&mut rx, "connecting").await;
 
     cable.silence(false);
-    wait_status_long(&mut rx, "connected").await;
+    wait_resubscribed(&mut rx, 7).await;
     server.set("contador", 50_i32);
     wait_payload(&mut rx, variant!(50)).await;
     let msg = ask(&rt, &mut rx, topic(&server.node("nombre"))).await;
