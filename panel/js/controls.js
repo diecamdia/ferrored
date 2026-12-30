@@ -7,12 +7,15 @@ import { style, textOn } from './style.js';
 
 let ids = 0;
 
+/** Un id para unir un mando con su etiqueta. */
+export const nextId = () => `mando-${++ids}`;
+
 /**
  * Lo común: cuándo se puede usar un mando, las órdenes en marcha y el aviso si
  * una falla. `render(estado)` pinta lo último confirmado y `enable(si)` lo
  * bloquea o desbloquea.
  */
-function control(element, { operate, disabled, order, id }, { render, enable }) {
+export function control(element, { operate, disabled, order, id }, { render, enable }) {
   const notice = h('p', { className: 'fallo', role: 'alert', hidden: true });
   const wrapper = h('div', { className: 'mando' }, element, notice);
   let state = {};
@@ -85,7 +88,7 @@ export function button(props, context) {
 const LAYOUTS = ['row-left', 'row-center', 'row-right', 'row-spread', 'col-center'];
 
 export function toggle(props, context) {
-  const label = h('span', { className: 'etiqueta', id: `mando-${++ids}` }, props.label);
+  const label = h('span', { className: 'etiqueta', id: nextId() }, props.label);
   const icons = { on: icon(props.onicon), off: icon(props.officon) };
   const unknown = h('span', { className: 'sin-dato' }, 'sin datos todavía');
   const lever = h('button', { type: 'button', className: 'interruptor', role: 'switch' });
@@ -122,7 +125,7 @@ export function toggle(props, context) {
 
 export function slider(props, context) {
   const { min, max, step } = props;
-  const label = h('label', { className: 'etiqueta', htmlFor: `mando-${++ids}` }, props.label);
+  const label = h('label', { className: 'etiqueta', htmlFor: nextId() }, props.label);
   const rail = h('input', { type: 'range', id: label.htmlFor, title: props.tooltip });
   Object.assign(rail, { min, max, step });
   if (!props.label) rail.setAttribute('aria-label', context.name);

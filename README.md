@@ -119,6 +119,9 @@ la vez, varios hilos.
 | `ui-button` | con la feature `panel`: valor al pulsar, al apretar y al soltar, `emulateClick`, icono, colores | abrir páginas o diálogos, `msg.ui_update` |
 | `ui-switch` | con la feature `panel`: dos valores, `passthru`, enseñar el estado de la entrada (`decouple`), iconos, colores, zona que se pulsa | `msg.ui_update` |
 | `ui-slider` | con la feature `panel`: mínimo, máximo, paso, al soltar o mientras se mueve (`outs`), `passthru`, campo de texto, colores | vertical, mínimo mayor que el máximo, `msg.ui_update` |
+| `ui-dropdown` | con la feature `panel`: una lista de la que se elige una opción o varias (`multiple`), quitar lo elegido, buscar escribiendo, enviar al cambiar o al cerrar (`msgTrigger`), `passthru` | `msg.options`, `msg.ui_update` |
+| `ui-radio-group` | con la feature `panel`: opciones a la vista en columnas, `passthru` | `msg.options`, `msg.ui_update` |
+| `ui-button-group` | con la feature `panel`: botones con texto, icono y color, valores con tipo, `passthru` | `msg.ui_update` |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante, `msg.ui_update` |
 | `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
@@ -1540,8 +1543,8 @@ depender de un navegador ni de la red.
 
 ### Las órdenes
 
-Un botón, un interruptor o un deslizador no se quedan donde los pone el dedo:
-enseñan lo que ferrored confirma. Una orden vale 2 segundos. Si en ese tiempo
+Un botón, un interruptor, un deslizador o una lista no se quedan donde los pone
+el dedo: enseñan lo que ferrored confirma. Una orden vale 2 segundos. Si en ese tiempo
 no se confirma, el mando vuelve atrás y la página dice si la orden no ha salido
 o si no se sabe. Sin conexión los mandos se bloquean y **no se guarda nada para
 después**: tres clics con la red cortada no mandan nada al volver.
@@ -1550,7 +1553,7 @@ Al pulsar, la página pide permiso y solo manda la orden si la respuesta llega a
 tiempo, así que tampoco sale tarde una que se haya quedado atascada en la red.
 
 ferrored comprueba cada orden (permiso, widget habilitado, valor dentro de los
-límites) sin fiarse de la página, y la apunta en el registro con quién la ha
+límites, que la opción exista) sin fiarse de la página, y la apunta en el registro con quién la ha
 dado. Al flujo le llega en `msg._client`: `socketId`, `socketIp` y, si hay
 usuarios, `user.username`.
 
@@ -1576,6 +1579,13 @@ apretado, la orden de soltar no llega.
 - Solo hay unos pocos iconos (`alert`, `arrow-*`, `bell`, `check`, `close`,
   `fire`, `home`, `lightbulb`, `lock`, `minus`, `pause`, `play`, `plus`, `power`,
   `refresh`, `stop`, `thermometer`, `water`); los demás no se pintan.
+- En una lista solo se pueden elegir sus opciones; en Dashboard 2, si deja
+  escribir, un texto cualquiera manda un mensaje sin `payload`. El cuadro para
+  buscar sale con más de ocho opciones. Con «enviar al cerrar» solo sale algo si
+  lo elegido ha cambiado, y Escape deja lo que había. Al quitar lo elegido se
+  manda `null` (un array vacío si se pueden elegir varias).
+- Un `msg.payload` que no es ninguna de las opciones da un aviso. Como en
+  Dashboard 2, el grupo de botones se queda sin marcar y los demás no cambian.
 - Los valores de un interruptor o un botón que salen del contexto se leen al
   mandar, no al desplegar. `msg.payload` no numérico en un deslizador da un aviso.
 - `msg._client` no lleva `clientId`.

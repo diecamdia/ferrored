@@ -1,5 +1,5 @@
-//! Lo común a los widgets que mandan (`ui-button`, `ui-switch`, `ui-slider`):
-//! cómo llega una orden del navegador al flujo.
+//! Lo común a los widgets que mandan (`ui-button`, `ui-switch`, `ui-slider`,
+//! los de `choices`): cómo llega una orden del navegador al flujo.
 //!
 //! Una orden vale [`ORDER_TIMEOUT`]. Si no se puede entregar en ese tiempo se
 //! descarta y quien la dio se entera: nunca sale tarde.

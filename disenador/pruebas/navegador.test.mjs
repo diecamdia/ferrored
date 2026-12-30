@@ -366,6 +366,26 @@ test('un panel desde cero: se dibuja, se despliega y se usa', async () => {
   assert.deepEqual(problems, []);
 });
 
+test('las opciones de una lista se guardan con su tipo, como en Dashboard 2', async () => {
+  const { page, saved, problems } = await open([TAB]);
+  await fromPalette(page, 'ui-dropdown', 400, 200);
+  await field(page, 'Texto').first().fill('Receta');
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  const row = (i) => page.locator('.filas li').nth(i);
+  await row(0).getByLabel('Texto', { exact: true }).fill('Tomate');
+  await row(0).getByLabel('Valor', { exact: true }).fill('tomate');
+  await row(1).getByLabel('Valor: tipo').selectOption('num');
+  await row(1).getByLabel('Valor', { exact: true }).fill('2.5');
+  await row(2).getByLabel('Valor: tipo').selectOption('bool');
+  await row(2).getByLabel('Valor', { exact: true }).selectOption('false');
+  await deploy(page);
+  assert.deepEqual(saved().find((node) => node.type === 'ui-dropdown').options, [
+    { label: 'Tomate', value: 'tomate', type: 'str' }, { label: '', value: 2.5, type: 'num' }, { label: '', value: false, type: 'bool' },
+  ]);
+  assert.deepEqual(problems, []);
+});
+
 test('un widget nuevo y lo que crea se deshacen de una vez', async () => {
   const { page } = await open([TAB, at('a', 'inject', 300, 200)]);
   await drag(page, await middle(nodeOf(page, 'a').locator('.salida')), { x: 600, y: 300 });
@@ -401,18 +421,18 @@ test('el ejemplo de los paneles se abre, se cambia y no pierde nada', async () =
   const gauge = flows.find((node) => node.title === 'Ahora');
   const segments = gauge.segments.with(2, { ...gauge.segments[2], text: 'peligro', color: '#ff0000' });
   assert.deepEqual(find(gauge.id), { ...gauge, prefix: '≈', segments });
-  const orders = saved().filter((node) => node.type === 'ui-group').sort((a, b) => a.order - b.order).map((node) => node.name);
+  const orders = saved().filter((node) => node.type === 'ui-group' && node.page === flows.find(({ name }) => name === 'Mandos').page).sort((a, b) => a.order - b.order).map((node) => node.name);
   assert.deepEqual(orders, ['Mandos', 'Estado', 'Presión']);
   const others = (list) => list.filter((node) => node.type !== 'ui-group' && node.id !== gauge.id);
   assert.deepEqual(others(saved()), others(flows));
 
   // Borrar la página se lleva lo de dentro, avisando, y se puede deshacer.
-  await page.locator('.rama.ui-page .nombre').click();
+  await page.locator('.rama.ui-page .nombre').getByText('Bomba', { exact: true }).click();
   await page.getByRole('button', { name: 'Borrar', exact: true }).click();
   await page.getByText('3 grupos y 7 widgets').waitFor();
   await page.locator('dialog').getByRole('button', { name: 'Borrar' }).click();
   await page.locator('.rama.ui-base').waitFor();
-  assert.equal(await page.locator('.rama.ui-page').count(), 0);
+  assert.equal(await page.locator('.rama.ui-page').getByText('Bomba', { exact: true }).count(), 0);
   assert.equal(await nodeOf(page, 'Ahora').count(), 0);
   await page.click('#deshacer');
   await page.locator('#cambios', { hasText: 'Todo desplegado' }).waitFor();

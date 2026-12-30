@@ -86,6 +86,16 @@ export function httpInput(url, targets) {
   ];
 }
 
+/** Un nodo `count` que guarda lo que le llega; `GET /ordenes` lo devuelve todo. */
+export function recorder() {
+  return [
+    { id: 'count', type: 'function', z: 'tab', func: "flow.set('all', [...(flow.get('all') ?? []), msg.payload]); return msg;", outputs: 1, wires: [[]] },
+    { id: 'ask', type: 'http in', z: 'tab', url: '/ordenes', method: 'get', wires: [['ask-f']] },
+    { id: 'ask-f', type: 'function', z: 'tab', func: "msg.payload = flow.get('all') ?? []; return msg;", outputs: 1, wires: [['ask-r']] },
+    { id: 'ask-r', type: 'http response', z: 'tab', wires: [] },
+  ];
+}
+
 /** Arranca ferrored con unos flujos. */
 export async function start(flows, { users = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ferrored-panel-'));
