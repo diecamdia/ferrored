@@ -39,10 +39,14 @@
 //! que se deja, y con `set` se ponen además esos valores: los que sean `true`
 //! dicen qué opción es), `section` (varios `fields` del nodo, plegados bajo un título)
 //! `map` (un objeto con las claves que se quieran: `keyLabel` y `valueLabel`)
-//! y las propias de `inject`, `props` y `schedule`. En un `select`,
+//! y las propias de `inject`, `props` y `schedule`, y de `trigger`, `wait` (su
+//! `duration`, que con 0 o negativa significa otra cosa; `duration.sign` en un `when`). En un `select`,
 //! una opción puede llevar detrás lo que cambia en otros campos al elegirla, y
+//! `{"list": campo, "extra": n}` es cuántos elementos tiene esa lista, más `n`;
 //! `same` dice qué valores de otras versiones son lo mismo que una opción. En un
-//! `typed` con `open`, un tipo que no se ofrece también vale.
+//! `typed` con `open`, un tipo que no se ofrece también vale, y uno con `number`
+//! se escribe como un número. En una `list`, `numbered` da nombre a los elementos
+//! nuevos y `ports` dice cuándo hay una salida por elemento, y cuántas más detrás.
 //!
 //! Las credenciales no están en `defaults`: van en `credentials` y no se
 //! enseñan. Una contraseña o un certificado es de clase `secret` (con `rows`,
@@ -63,6 +67,7 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("catch.json"),
     include_str!("status.json"),
     include_str!("complete.json"),
+    include_str!("cronplus.json"),
     include_str!("link-in.json"),
     include_str!("link-out.json"),
     include_str!("link-call.json"),
@@ -71,7 +76,22 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("switch.json"),
     include_str!("delay.json"),
     include_str!("template/template.json"),
+    include_str!("range.json"),
+    include_str!("rbe.json"),
+    include_str!("trigger.json"),
     include_str!("json.json"),
+    include_str!("csv/csv.json"),
+    include_str!("xml/xml.json"),
+    include_str!("rhai.json"),
+    include_str!("split.json"),
+    include_str!("join.json"),
+    include_str!("batch.json"),
+    include_str!("sort.json"),
+    include_str!("memqueue-in.json"),
+    include_str!("memqueue-out.json"),
+    include_str!("memqueue-ack.json"),
+    include_str!("memqueue-resend.json"),
+    include_str!("memory-queue.json"),
     include_str!("file-in.json"),
     include_str!("file.json"),
     #[cfg(feature = "exec")]

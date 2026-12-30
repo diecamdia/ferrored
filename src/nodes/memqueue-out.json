@@ -1,0 +1,14 @@
+{
+  "type": "memqueue out",
+  "category": "cola",
+  "inputs": 0,
+  "outputs": 1,
+  "help": "Saca el primero de la cola y espera a que un memqueue ack diga que ya está.",
+  "defaults": {
+    "name": "",
+    "queue": ""
+  },
+  "fields": [
+    {"name": "queue", "label": "Cola", "kind": "node", "type": "memory-queue"}
+  ]
+}

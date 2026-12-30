@@ -1,0 +1,14 @@
+{
+  "type": "memory-queue",
+  "config": true,
+  "help": "Una cola de mensajes en memoria. Se vacía al parar ferrored.",
+  "defaults": {
+    "name": "",
+    "size": null,
+    "discard": false
+  },
+  "fields": [
+    {"name": "size", "label": "Mensajes, como mucho", "kind": "number", "min": 1, "step": 1, "placeholder": "sin límite"},
+    {"name": "discard", "label": "Si está llena, quitar el más viejo", "kind": "bool", "help": "Sin esto, no entra el nuevo."}
+  ]
+}

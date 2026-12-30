@@ -1,0 +1,14 @@
+{
+  "type": "memqueue in",
+  "category": "cola",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Guarda el mensaje en la cola y lo deja seguir.",
+  "defaults": {
+    "name": "",
+    "queue": ""
+  },
+  "fields": [
+    {"name": "queue", "label": "Cola", "kind": "node", "type": "memory-queue"}
+  ]
+}

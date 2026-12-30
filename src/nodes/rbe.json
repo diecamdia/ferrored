@@ -1,0 +1,26 @@
+{
+  "type": "rbe",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Deja pasar un mensaje solo si su valor ha cambiado, o si cambia bastante. En la paleta de Node-RED se llama «filter».",
+  "defaults": {
+    "name": "",
+    "func": "rbe",
+    "gap": "",
+    "start": "",
+    "inout": "out",
+    "septopics": true,
+    "property": "payload",
+    "topi": "topic"
+  },
+  "fields": [
+    {"name": "func", "label": "Bloquear", "kind": "select", "options": [["rbe", "Si no cambia"], ["rbei", "Si no cambia, sin contar el primero"], ["deadbandEq", "Si cambia menos de"], ["deadband", "Si cambia eso o menos"], ["narrowbandEq", "Si cambia eso o más"], ["narrowband", "Si cambia más de"]]},
+    {"name": "gap", "label": "Cuánto", "kind": "text", "when": {"func": ["deadband", "deadbandEq", "narrowband", "narrowbandEq"]}, "placeholder": "5 o 10%"},
+    {"name": "inout", "label": "Comparado con", "kind": "select", "options": [["out", "El último que pasó"], ["in", "El último que llegó"]], "when": {"func": ["deadband", "deadbandEq", "narrowband", "narrowbandEq"]}},
+    {"name": "start", "label": "Valor de partida", "kind": "text", "when": {"func": ["narrowband", "narrowbandEq"]}, "placeholder": "el primero que llegue"},
+    {"name": "property", "label": "Propiedad", "kind": "text", "prefix": "msg."},
+    {"name": "septopics", "label": "Cada tema por separado", "kind": "bool"},
+    {"name": "topi", "label": "Tema", "kind": "text", "prefix": "msg.", "when": {"septopics": [true]}}
+  ]
+}

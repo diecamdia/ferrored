@@ -1,0 +1,33 @@
+{
+  "type": "trigger",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": {"field": "outputs"},
+  "help": "Envía algo al llegar un mensaje y, después de un rato sin que lo paren, otra cosa.",
+  "defaults": {
+    "name": "",
+    "op1": "1",
+    "op2": "0",
+    "op1type": "val",
+    "op2type": "val",
+    "duration": "250",
+    "extend": "false",
+    "overrideDelay": "false",
+    "units": "ms",
+    "reset": "",
+    "bytopic": "all",
+    "topic": "topic",
+    "outputs": 1
+  },
+  "fields": [
+    {"name": "op1", "typeName": "op1type", "label": "Envía", "kind": "typed", "types": ["str", "num", "bool", "json", "bin", "date", "flow", "global", "env", {"type": "pay", "label": "el msg.payload", "value": ""}, {"type": "nul", "label": "nada", "value": ""}], "same": {"val": "str"}},
+    {"name": "duration", "label": "Y después", "kind": "wait", "units": "units"},
+    {"name": "op2", "typeName": "op2type", "label": "Envía", "kind": "typed", "types": ["str", "num", "bool", "json", "bin", "date", "flow", "global", "env", {"type": "pay", "label": "el msg.payload del primero", "value": ""}, {"type": "payl", "label": "el msg.payload del último", "value": ""}, {"type": "nul", "label": "nada", "value": ""}], "same": {"val": "str"}, "when": {"duration.sign": [1]}},
+    {"name": "extend", "label": "Cada mensaje vuelve a empezar la espera", "kind": "bool", "when": {"duration.sign": [1]}},
+    {"name": "outputs", "label": "Lo segundo sale", "kind": "select", "options": [["1", "Por la misma salida"], ["2", "Por otra salida"]], "when": {"duration.sign": [1]}},
+    {"name": "reset", "label": "Se anula si msg.payload es", "kind": "text", "placeholder": "nada", "help": "O si llega msg.reset."},
+    {"name": "overrideDelay", "label": "msg.delay cambia el tiempo", "kind": "bool", "when": {"duration.sign": [1, -1]}, "more": true, "help": "En milisegundos."},
+    {"name": "bytopic", "label": "Atiende", "kind": "select", "options": [["all", "Todos los mensajes juntos"], ["topic", "Cada grupo por separado, según"]], "more": true},
+    {"name": "topic", "label": "Grupo", "kind": "text", "prefix": "msg.", "when": {"bytopic": ["topic"]}, "more": true}
+  ]
+}

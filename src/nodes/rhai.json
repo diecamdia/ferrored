@@ -1,0 +1,22 @@
+{
+  "type": "rhai",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": {"field": "outputs"},
+  "help": "Como function, pero en Rhai, un lenguaje para Rust. Node-RED no lo tiene.",
+  "defaults": {
+    "name": "",
+    "func": "\nmsg",
+    "outputs": 1,
+    "timeout": 0,
+    "initialize": "",
+    "finalize": ""
+  },
+  "fields": [
+    {"name": "func", "label": "Con cada mensaje", "kind": "code", "rows": 14},
+    {"name": "outputs", "label": "Salidas", "kind": "number", "min": 0, "max": 100, "step": 1},
+    {"name": "timeout", "label": "Tiempo máximo en segundos", "kind": "number", "min": 0, "help": "0, sin límite."},
+    {"name": "initialize", "label": "Al iniciar", "kind": "code", "rows": 4},
+    {"name": "finalize", "label": "Al parar", "kind": "code", "rows": 4}
+  ]
+}

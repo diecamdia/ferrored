@@ -1,0 +1,14 @@
+{
+  "type": "memqueue ack",
+  "category": "cola",
+  "inputs": 1,
+  "outputs": 0,
+  "help": "Da por hecho el primero de la cola: lo quita y sale el siguiente.",
+  "defaults": {
+    "name": "",
+    "queue": ""
+  },
+  "fields": [
+    {"name": "queue", "label": "Cola", "kind": "node", "type": "memory-queue"}
+  ]
+}

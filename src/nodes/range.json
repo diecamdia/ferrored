@@ -1,0 +1,26 @@
+{
+  "type": "range",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Pasa un número de una escala a otra: de 4–20 mA a 0–100 %, por ejemplo.",
+  "defaults": {
+    "name": "",
+    "minin": "",
+    "maxin": "",
+    "minout": "",
+    "maxout": "",
+    "action": "scale",
+    "round": false,
+    "property": "payload"
+  },
+  "fields": [
+    {"name": "property", "label": "Propiedad", "kind": "text", "prefix": "msg."},
+    {"name": "minin", "label": "Llega: mínimo", "kind": "number", "text": true, "required": true},
+    {"name": "maxin", "label": "Llega: máximo", "kind": "number", "text": true, "required": true},
+    {"name": "minout", "label": "Sale: mínimo", "kind": "number", "text": true, "required": true},
+    {"name": "maxout", "label": "Sale: máximo", "kind": "number", "text": true, "required": true},
+    {"name": "action", "label": "Si se sale de la escala", "kind": "select", "options": [["scale", "Seguir la proporción"], ["clamp", "Dejarlo en el extremo"], ["roll", "Dar la vuelta"], ["drop", "No enviar el mensaje"]]},
+    {"name": "round", "label": "Redondear al entero", "kind": "bool"}
+  ]
+}

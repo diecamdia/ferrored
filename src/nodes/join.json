@@ -1,0 +1,42 @@
+{
+  "type": "join",
+  "category": "secuencias",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Junta varios mensajes en uno.",
+  "defaults": {
+    "name": "",
+    "mode": "auto",
+    "build": "object",
+    "property": "payload",
+    "propertyType": "msg",
+    "key": "topic",
+    "joiner": "\\n",
+    "joinerType": "str",
+    "useparts": false,
+    "accumulate": "false",
+    "timeout": "",
+    "count": "",
+    "reduceRight": false,
+    "reduceExp": "",
+    "reduceInit": "",
+    "reduceInitType": "",
+    "reduceFixup": ""
+  },
+  "fields": [
+    {"name": "mode", "label": "Cómo", "kind": "select", "options": [["auto", "Lo que partió un split, como estaba"], ["custom", "A mano"], ["reduce", "Reducir: calcular un valor con todos"]]},
+    {"name": "build", "label": "El resultado es", "kind": "select", "options": [["object", "Un objeto, con una clave por mensaje"], ["merged", "Un objeto que mezcla los de todos"], ["array", "Un array"], ["string", "Un texto", {"propertyType": "msg"}], ["buffer", "Bytes", {"propertyType": "msg"}]], "when": {"mode": ["custom"]}},
+    {"name": "property", "typeName": "propertyType", "label": "De cada mensaje", "kind": "typed", "types": ["msg"], "when": {"mode": ["custom"], "build": ["string", "buffer"]}},
+    {"name": "property", "typeName": "propertyType", "label": "De cada mensaje", "kind": "typed", "types": ["msg", {"type": "full", "label": "el mensaje entero", "value": "payload"}], "when": {"mode": ["custom"], "build": ["object", "merged", "array"]}},
+    {"name": "key", "label": "Clave de cada uno", "kind": "text", "prefix": "msg.", "when": {"mode": ["custom"], "build": ["object"]}},
+    {"name": "joiner", "typeName": "joinerType", "label": "Separados por", "kind": "typed", "types": [{"type": "str", "label": "un texto"}, {"type": "bin", "label": "unos bytes"}], "when": {"mode": ["custom"], "build": ["string", "buffer"]}},
+    {"name": "count", "label": "Enviar cuando haya", "kind": "number", "text": true, "min": 1, "step": 1, "placeholder": "sin contar", "when": {"mode": ["custom"]}},
+    {"name": "accumulate", "label": "Y seguir enviando con cada mensaje", "kind": "bool", "when": {"mode": ["custom"], "build": ["object", "merged"]}},
+    {"name": "timeout", "label": "O a los segundos del primero", "kind": "number", "text": true, "min": 0, "placeholder": "sin límite", "when": {"mode": ["custom"]}, "help": "También cuando llegue un mensaje con msg.complete."},
+    {"name": "useparts", "label": "Usar msg.parts si lo traen", "kind": "bool", "when": {"mode": ["custom"]}},
+    {"name": "reduceExp", "label": "Expresión JSONata", "kind": "code", "rows": 4, "required": true, "when": {"mode": ["reduce"]}, "help": "$A es lo acumulado y el mensaje es lo demás: $A + payload."},
+    {"name": "reduceInit", "typeName": "reduceInitType", "label": "Valor inicial", "kind": "typed", "types": ["num", "str", "bool", "json", "bin", "date", "flow", "global", "env", "jsonata"], "when": {"mode": ["reduce"]}},
+    {"name": "reduceFixup", "label": "Expresión final", "kind": "code", "rows": 3, "when": {"mode": ["reduce"]}, "help": "Vacía, ninguna. $A es el total y $N, cuántos eran."},
+    {"name": "reduceRight", "label": "Empezar por el último", "kind": "bool", "when": {"mode": ["reduce"]}}
+  ]
+}
