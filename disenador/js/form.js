@@ -73,6 +73,8 @@ export class Form {
     this.stored = new Map();
     /** La forma elegida en cada campo `either`, por si aún no hay nada escrito. */
     this.modes = new Map();
+    /** Las filas de los campos `map`, también las que están a medias. */
+    this.drafts = new Map();
     /** Las secciones desplegadas. */
     this.open = new Set();
     this.shown = null;
@@ -183,6 +185,9 @@ export class Form {
       this.writing = false;
     }
     if (rebuild) this.render();
+    // El nombre del nodo al que se vuelve puede salir de lo que se escribe.
+    const back = this.element.querySelector('.volver');
+    if (back) back.textContent = this.#backLabel();
   }
 
   // ------------------------------------------------------------- Paneles
@@ -209,9 +214,13 @@ export class Form {
   }
 
   #back() {
+    return h('button', { type: 'button', className: 'volver', onclick: () => this.#leave() }, this.#backLabel());
+  }
+
+  #backLabel() {
     const origin = this.model.get(this.trail.at(-1));
     const other = isPanelNode(this.model.get(this.panel)) ? 'Paneles' : 'Cerrar';
-    return h('button', { type: 'button', className: 'volver', onclick: () => this.#leave() }, `‹ ${origin ? this.catalog.label(origin, this.model) : other}`);
+    return `‹ ${origin ? this.catalog.label(origin, this.model) : other}`;
   }
 
   /** Borra un nodo de configuración; un panel, una página o un grupo, con lo que tenga dentro. */
@@ -279,7 +288,8 @@ export class Form {
       h('h2', {}, node.type === 'comment' ? 'comentario' : node.type),
       description ? h('p', { className: 'ayuda' }, description.help) : null,
       known ? null : h('p', { className: 'ayuda' }, 'ferrored no tiene este tipo de nodo: lo conserva, pero no lo ejecuta.'),
-      this.#labelled('Nombre', this.#text('name', node.name ?? '', (name) => this.#save(node.id, { name }))),
+      // Hay nodos de configuración que en Node-RED no tienen nombre.
+      !description?.config || 'name' in description.defaults ? this.#labelled('Nombre', this.#text('name', node.name ?? '', (name) => this.#save(node.id, { name }))) : null,
       ...(json ? [this.#json(node)] : controls(false)),
       folded.length ? h('details', { open: this.more, ontoggle: (event) => { this.more = event.target.open; } }, h('summary', {}, 'Más opciones'), folded) : null,
       this.panel ? null : this.#check('d', 'Desactivado', node.d === true, (d) => this.#save(node.id, { d })),
@@ -353,6 +363,7 @@ export class Form {
     };
     const options = field.types.map(typeOf);
     const kind = values[field.typeName] ?? options[0].type;
+    if (field.open && kind && !options.some(({ type }) => type === kind)) options.push({ type: kind, label: kind, value: '' });
     const option = options.find(({ type }) => type === kind);
     const initial = values[field.name] ?? '';
     const types = this.#select(`${key}.tipo`, kind, options.map(({ type, label }) => [type, label ?? TYPES[type]]), (type) => {
@@ -431,7 +442,7 @@ export class Form {
         // Los paneles tienen además `always`, que aquí es lo mismo que sí.
         return this.#check(key, field.label, value === true || value === 'true' || value === 'always', (checked) => save({ [field.name]: checked }, controls), field.help);
       case 'select':
-        return this.#labelled(field.label, this.#select(key, String(value ?? ''), field.options, (text) => {
+        return this.#labelled(field.label, this.#select(key, field.same?.[value] ?? String(value ?? ''), field.options, (text) => {
           const [, , more] = field.options.find(([option]) => option === text) ?? [];
           const patch = { [field.name]: text, ...(field.mirror ? { [field.mirror]: text } : {}), ...more };
           if (!controls) save(patch);
@@ -463,6 +474,7 @@ export class Form {
         return this.#labelled(field.label, this.#pick(key, field, value ?? '', (id) => save({ [field.name]: id }), values[field.of]), field.help);
       }
       case 'list': return this.#list(field, node);
+      case 'map': return this.#map(key, field, value ?? {}, save, node);
       case 'nodes': return this.#scope(field, node, save);
       case 'props': return this.#props(field, node, save);
       case 'schedule': return this.#schedule(field, node, save);
@@ -639,6 +651,25 @@ export class Form {
           button('×', 'Quitar', false, () => change(read().filter((_, j) => j !== i), order.filter((j) => j !== i)))),
         h('div', { className: 'fila' }, row(item, i))))),
       h('button', { type: 'button', className: 'anadir', onclick: () => change([...read(), create()], [...order, null]) }, '+ Añadir'));
+  }
+
+  /** Un objeto con las claves que se quieran, en filas. Las que están a medias no se guardan. */
+  #map(key, field, value, save, node) {
+    const id = `${node.id}/${key}`;
+    const object = (rows) => Object.fromEntries(rows.filter(([name]) => name));
+    let rows = this.drafts.get(id);
+    if (!rows || JSON.stringify(object(rows)) !== JSON.stringify(value)) rows = Object.entries(value);
+    const write = (next, rebuild) => {
+      rows = next;
+      this.drafts.set(id, rows);
+      save({ [field.name]: object(rows) }, rebuild);
+    };
+    return this.#rows(field.label, () => rows, (row, i) => [field.keyLabel, field.valueLabel].map((label, part) => {
+      const text = typeof row[part] === 'string' ? row[part] : JSON.stringify(row[part]);
+      const input = this.#text(`${key}.${i}.${part}`, text, (now) => write(rows.with(i, rows[i].with(part, now))), { placeholder: label });
+      input.ariaLabel = label;
+      return input;
+    }), (next) => write(next, true), () => ['', '']);
   }
 
   #list(field, node) {

@@ -1,0 +1,14 @@
+{
+  "type": "websocket-listener",
+  "config": true,
+  "caption": "path",
+  "help": "Una ruta de ferrored a la que se conectan los clientes WebSocket.",
+  "defaults": {
+    "path": "",
+    "wholemsg": "false"
+  },
+  "fields": [
+    {"name": "path", "label": "Ruta", "kind": "text", "required": true, "placeholder": "/ws/planta"},
+    {"name": "wholemsg", "label": "Lo que se envía y se recibe", "kind": "select", "options": [["false", "Va en msg.payload"], ["true", "Es el mensaje entero, en JSON"]]}
+  ]
+}

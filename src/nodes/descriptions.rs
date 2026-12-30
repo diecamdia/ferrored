@@ -10,7 +10,9 @@
 //!   un campo o `{"list": campo, "field": campo}` si hay una por elemento de
 //!   una lista (y el número se guarda en `field`).
 //! - `caption`: el campo que da nombre al nodo en el lienzo si `name` está vacío,
-//!   o un texto con varios: `tcp:{port}`.
+//!   o un texto con varios: `tcp:{port}`, que solo se usa si todos tienen algo
+//!   (`{client.path}` es un campo del nodo elegido en `client`). Con una lista de
+//!   ellos, el primero que se pueda.
 //! - `config`: es un nodo de configuración; no va en la paleta ni en el lienzo
 //!   y no tiene `category`, `inputs` ni `outputs`.
 //! - `defaults`: los campos de un nodo recién creado, los de Node-RED.
@@ -32,15 +34,18 @@
 //! los de los paneles), `either` (varias formas de decir lo mismo: `options`,
 //! cada una con su `label` y sus `fields`; al pasar a otra se vacían los de la
 //! que se deja), `section` (varios `fields` del nodo, plegados bajo un título)
+//! `map` (un objeto con las claves que se quieran: `keyLabel` y `valueLabel`)
 //! y las propias de `inject`, `props` y `schedule`. En un `select`,
-//! una opción puede llevar detrás lo que cambia en otros campos al elegirla.
+//! una opción puede llevar detrás lo que cambia en otros campos al elegirla, y
+//! `same` dice qué valores de otras versiones son lo mismo que una opción. En un
+//! `typed` con `open`, un tipo que no se ofrece también vale.
 //!
 //! Las credenciales no están en `defaults`: van en `credentials` y no se
 //! enseñan. Una contraseña o un certificado es de clase `secret` (con `rows`,
 //! de varias líneas); un nombre de usuario, `text` con `credential`, y ese sí se ve.
 //!
 //! Un campo `node` de un tipo que este binario no tiene no sale en el formulario,
-//! ni uno con ese tipo en `needs`. Un `text` con `json` avisa si no es JSON.
+//! ni uno que en `needs` tenga un tipo o una feature (`https`) que falta. Un `text` con `json` avisa si no es JSON.
 //!
 //! Una opción que el nodo no soporta no se ofrece: `tests/disenador.rs`
 //! comprueba que el nodo acepta todo lo que hay en su descripción.
@@ -66,6 +71,17 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("mqtt-in.json"),
     include_str!("mqtt-out.json"),
     include_str!("mqtt-broker.json"),
+    include_str!("http/http-in.json"),
+    include_str!("http/http-response.json"),
+    include_str!("http/http-request.json"),
+    #[cfg(feature = "websocket")]
+    include_str!("websocket-in.json"),
+    #[cfg(feature = "websocket")]
+    include_str!("websocket-out.json"),
+    #[cfg(feature = "websocket")]
+    include_str!("websocket-listener.json"),
+    #[cfg(feature = "websocket")]
+    include_str!("websocket-client.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/base.json"),
     #[cfg(feature = "panel")]
@@ -121,12 +137,15 @@ pub fn all() -> Vec<Value> {
         .iter()
         .filter_map(|text| serde_json::from_str(text).ok())
         .collect();
-    let types: Vec<Value> = all.iter().map(|d| d["type"].clone()).collect();
+    let mut types: Vec<Value> = all.iter().map(|d| d["type"].clone()).collect();
+    if cfg!(feature = "https") {
+        types.push("https".into());
+    }
     for description in &mut all {
         if let Some(fields) = description["fields"].as_array_mut() {
             fields.retain(|field| {
-                let needs = if field["kind"] == "node" { &field["type"] } else { &field["needs"] };
-                needs.is_null() || types.contains(needs)
+                let config = if field["kind"] == "node" { &field["type"] } else { &Value::Null };
+                [config, &field["needs"]].iter().all(|need| need.is_null() || types.contains(need))
             });
         }
     }

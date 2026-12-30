@@ -1,0 +1,20 @@
+{
+  "type": "http in",
+  "category": "web",
+  "inputs": 0,
+  "outputs": 1,
+  "caption": "[{method}] {url}",
+  "help": "Recibe las peticiones HTTP a una ruta. Cada una necesita que un http response la conteste.",
+  "defaults": {
+    "name": "",
+    "url": "",
+    "method": "get",
+    "upload": false,
+    "skipBodyParsing": false,
+    "swaggerDoc": ""
+  },
+  "fields": [
+    {"name": "method", "label": "Método", "kind": "select", "options": [["get", "GET"], ["post", "POST"], ["put", "PUT"], ["delete", "DELETE"], ["patch", "PATCH"]]},
+    {"name": "url", "label": "Ruta", "kind": "text", "required": true, "placeholder": "/planta/:linea", "help": "Lo que lleva : delante llega en msg.req.params."}
+  ]
+}

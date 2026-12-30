@@ -1,0 +1,17 @@
+{
+  "type": "http response",
+  "category": "web",
+  "inputs": 1,
+  "outputs": 0,
+  "caption": "http ({statusCode})",
+  "help": "Contesta con msg.payload a la petición que recibió un http in.",
+  "defaults": {
+    "name": "",
+    "statusCode": "",
+    "headers": {}
+  },
+  "fields": [
+    {"name": "statusCode", "label": "Código de estado", "kind": "number", "text": true, "min": 100, "max": 999, "step": 1, "placeholder": "el de msg.statusCode o 200"},
+    {"name": "headers", "label": "Cabeceras", "kind": "map", "keyLabel": "Cabecera", "valueLabel": "Valor"}
+  ]
+}

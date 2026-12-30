@@ -185,7 +185,7 @@ export class Canvas {
       }));
     }
     element.dataset.id = node.id;
-    return { node, size, element };
+    return { node, size, element, label };
   }
 
   /** Pone el dibujo al día con el modelo. */
@@ -198,7 +198,8 @@ export class Canvas {
     const dirty = new Set();
     for (const node of nodes) {
       const old = this.drawn.get(node.id);
-      if (old?.node === node) continue;
+      // El nombre puede salir de otro nodo: la ruta de su `websocket-listener`.
+      if (old?.node === node && old.label === this.catalog.label(node, this.model)) continue;
       const item = this.#node(node);
       if (old) old.element.replaceWith(item.element); else this.nodeLayer.append(item.element);
       this.drawn.set(node.id, item);
