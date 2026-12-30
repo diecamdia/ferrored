@@ -429,7 +429,13 @@ export class Form {
         });
         check?.(input.value);
         const control = field.prefix ? h('div', { className: 'prefijo' }, h('span', {}, field.prefix), input) : input;
-        return this.#labelled(field.label, control, field.help);
+        const box = this.#labelled(field.label, control, field.help);
+        if (field.suggest) {
+          const list = h('datalist', { id: `campo-${++lastId}` }, field.suggest.map((option) => h('option', { value: option })));
+          input.setAttribute('list', list.id);
+          box.append(list);
+        }
+        return box;
       }
       case 'number': {
         const input = this.#text(key, value ?? '', (text, el) => {
@@ -537,12 +543,13 @@ export class Form {
   #either(field, values, prefix, save, node) {
     const id = `${node.id}/${field.label}`;
     const plain = (option) => option.fields.filter((inner) => inner.kind !== 'secret' && !inner.credential).map((inner) => inner.name);
-    const used = field.options.findIndex((option) => plain(option).some((name) => values[name]));
-    const mode = this.modes.get(id) ?? Math.max(0, used);
+    const used = field.options.findIndex(({ set, ...option }) => (set
+      ? Object.entries(set).some(([name, on]) => on === true && String(values[name]) === 'true') : plain(option).some((name) => values[name])));
+    const mode = field.options[0].set ? Math.max(0, used) : this.modes.get(id) ?? Math.max(0, used);
     const select = this.#select(`${prefix}.${field.label}`, String(mode), field.options.map(({ label }, i) => [String(i), label]), (chosen) => {
       this.modes.set(id, Number(chosen));
       const others = field.options.filter((_, i) => i !== Number(chosen)).flatMap(plain).filter((name) => values[name]);
-      save(Object.fromEntries(others.map((name) => [name, ''])), true);
+      save({ ...Object.fromEntries(others.map((name) => [name, ''])), ...field.options[chosen].set }, true);
     });
     return h('div', {}, this.#labelled(field.label, select, field.help),
       field.options[mode].fields.map((inner) => this.#field(inner, values, prefix, save, field.options[mode], node)));

@@ -1,0 +1,19 @@
+{
+  "type": "OpcUa-Item",
+  "category": "opcua",
+  "inputs": 1,
+  "outputs": 1,
+  "caption": "item",
+  "help": "Pone en el mensaje la variable (msg.topic) y su tipo (msg.datatype) para el OpcUa-Client que va detrás.",
+  "defaults": {
+    "name": "",
+    "item": "",
+    "datatype": "",
+    "value": ""
+  },
+  "fields": [
+    {"name": "item", "label": "Variable", "kind": "text", "required": true, "placeholder": "ns=2;s=Temperatura", "help": "Su NodeId o, con br=, la ruta: br=/Objects/3:Linea/3:Contador."},
+    {"name": "datatype", "label": "Tipo", "kind": "select", "same": {"Int8": "SByte", "UInt8": "Byte", "Int8 Array": "SByte Array", "UInt8 Array": "Byte Array"}, "options": [["", "El que tenga la variable"], ["Boolean", "Boolean"], ["SByte", "SByte"], ["Byte", "Byte"], ["Int16", "Int16"], ["UInt16", "UInt16"], ["Int32", "Int32"], ["UInt32", "UInt32"], ["Int64", "Int64"], ["UInt64", "UInt64"], ["Float", "Float"], ["Double", "Double"], ["String", "String"], ["DateTime", "DateTime"], ["LocalizedText", "LocalizedText"], ["Extension Object", "Estructura (ExtensionObject)"], ["Boolean Array", "Array de Boolean"], ["SByte Array", "Array de SByte"], ["Byte Array", "Array de Byte"], ["Int16 Array", "Array de Int16"], ["UInt16 Array", "Array de UInt16"], ["Int32 Array", "Array de Int32"], ["UInt32 Array", "Array de UInt32"], ["Float Array", "Array de Float"], ["Double Array", "Array de Double"], ["String Array", "Array de String"], ["Extension Object Array", "Array de estructuras"]]},
+    {"name": "value", "label": "Valor", "kind": "text", "help": "Va en msg.payload si llega vacío."}
+  ]
+}

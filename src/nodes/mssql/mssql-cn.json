@@ -1,0 +1,39 @@
+{
+  "type": "MSSQL-CN",
+  "config": true,
+  "caption": ["{server}.{database}", "server"],
+  "help": "La conexión con un SQL Server, que comparten los nodos que la eligen.",
+  "defaults": {
+    "name": "",
+    "tdsVersion": "7_4",
+    "server": "",
+    "port": "1433",
+    "encyption": true,
+    "trustServerCertificate": true,
+    "database": "",
+    "useUTC": true,
+    "connectTimeout": "15000",
+    "requestTimeout": "15000",
+    "cancelTimeout": "5000",
+    "pool": "5",
+    "parseJSON": false,
+    "enableArithAbort": true,
+    "readOnlyIntent": false
+  },
+  "fields": [
+    {"name": "server", "label": "Servidor", "kind": "text", "required": true, "placeholder": "equipo o equipo\\INSTANCIA"},
+    {"name": "port", "label": "Puerto", "kind": "number", "text": true, "min": 1, "max": 65535, "step": 1, "help": "Con una instancia no cuenta: lo dice SQL Browser."},
+    {"name": "database", "label": "Base de datos", "kind": "text"},
+    {"name": "username", "label": "Usuario", "kind": "text", "credential": true, "required": true, "help": "De SQL Server, no de Windows. Vale {{VARIABLE}} para una variable de entorno, aquí y en los demás campos."},
+    {"name": "password", "label": "Contraseña", "kind": "secret"},
+    {"name": "encyption", "label": "Conexión cifrada", "kind": "bool"},
+    {"name": "trustServerCertificate", "label": "Aceptar cualquier certificado del servidor", "kind": "bool"},
+    {"name": "useUTC", "label": "Las fechas sin zona están en UTC", "kind": "bool", "more": true, "help": "Sin esto, en la hora local."},
+    {"name": "connectTimeout", "label": "Espera al conectar (ms)", "kind": "number", "text": true, "min": 0, "step": 1, "more": true},
+    {"name": "requestTimeout", "label": "Espera a cada consulta (ms)", "kind": "number", "text": true, "min": 0, "step": 1, "more": true},
+    {"name": "pool", "label": "Conexiones a la vez, como mucho", "kind": "number", "text": true, "min": 1, "step": 1, "more": true},
+    {"name": "parseJSON", "label": "Interpretar los resultados de FOR JSON", "kind": "bool", "more": true},
+    {"name": "enableArithAbort", "label": "SET ARITHABORT ON", "kind": "bool", "more": true},
+    {"name": "readOnlyIntent", "label": "Solo para leer (réplicas de lectura)", "kind": "bool", "more": true}
+  ]
+}

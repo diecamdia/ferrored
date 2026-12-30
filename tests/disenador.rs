@@ -67,6 +67,10 @@ fn written(field: &Value) -> Value {
         "keydata" => json!(tls.key),
         "cert" | "ca" => json!(tls.cert_path),
         "key" => json!(tls.key_path),
+        "localfile" | "usercertificate" => json!(tls.cert_path),
+        "localkeyfile" | "userprivatekey" => json!(tls.key_path),
+        "endpoint" => json!("opc.tcp://127.0.0.1:9"),
+        "item" => json!("ns=2;s=a"),
         "path" if field["label"] == "URL" => json!("ws://127.0.0.1:9/"),
         _ => json!("payload"),
     }
@@ -165,6 +169,9 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
             for option in field["options"].as_array().unwrap() {
                 let mut start = base.clone();
                 clear(&mut start, std::slice::from_ref(field));
+                for (key, value) in option["set"].as_object().into_iter().flatten() {
+                    start.insert(key.clone(), value.clone());
+                }
                 let fields = option["fields"].as_array().unwrap();
                 for field in fields {
                     write(&mut start, field, written(field));
@@ -284,6 +291,8 @@ fn surroundings() -> Vec<Value> {
         json!({"id": "mqtt-broker", "type": "mqtt-broker", "broker": "127.0.0.1", "port": "9", "protocolVersion": "5"}),
         json!({"id": "websocket-listener", "type": "websocket-listener", "path": "/ws"}),
         json!({"id": "websocket-client", "type": "websocket-client", "path": "ws://127.0.0.1:9/"}),
+        json!({"id": "OpcUa-Endpoint", "type": "OpcUa-Endpoint", "endpoint": "opc.tcp://127.0.0.1:9"}),
+        json!({"id": "MSSQL-CN", "type": "MSSQL-CN", "server": "127.0.0.1", "credentials": {"username": "sa"}}),
         json!({"id": "ui-base", "type": "ui-base", "path": "/dashboard"}),
         json!({"id": "ui-theme", "type": "ui-theme"}),
         json!({"id": "ui-page", "type": "ui-page", "ui": "ui-base", "path": "/uno"}),
@@ -298,6 +307,8 @@ fn user(kind: &str) -> Option<Value> {
         "tls-config" => json!({"id": "n2", "type": "tcp request", "z": "t1", "tls": "n1"}),
         "websocket-listener" => json!({"id": "n2", "type": "websocket in", "z": "t1", "server": "n1"}),
         "websocket-client" => json!({"id": "n2", "type": "websocket in", "z": "t1", "client": "n1"}),
+        "OpcUa-Endpoint" => json!({"id": "n2", "type": "OpcUa-Client", "z": "t1", "endpoint": "n1"}),
+        "MSSQL-CN" => json!({"id": "n2", "type": "MSSQL", "z": "t1", "mssqlCN": "n1"}),
         "mqtt-broker" => json!({"id": "n2", "type": "mqtt in", "z": "t1", "topic": "a", "broker": "n1"}),
         _ => return None,
     })

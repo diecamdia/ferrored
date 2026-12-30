@@ -1,0 +1,42 @@
+{
+  "type": "MSSQL",
+  "category": "mssql",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Ejecuta una consulta o un procedimiento en SQL Server y envía el resultado.",
+  "defaults": {
+    "name": "",
+    "mssqlCN": "",
+    "outField": "payload",
+    "returnType": 0,
+    "throwErrors": 1,
+    "query": "",
+    "modeOpt": "queryMode",
+    "modeOptType": "query",
+    "queryOpt": "payload",
+    "queryOptType": "editor",
+    "paramsOpt": "queryParams",
+    "paramsOptType": "none",
+    "rows": "rows",
+    "rowsType": "msg",
+    "parseMustache": true,
+    "params": []
+  },
+  "fields": [
+    {"name": "mssqlCN", "label": "Conexión", "kind": "node", "type": "MSSQL-CN"},
+    {"name": "modeOpt", "typeName": "modeOptType", "label": "Qué ejecuta", "kind": "typed", "types": [{"type": "query", "label": "una consulta SQL", "value": "queryMode"}, {"type": "execute", "label": "un procedimiento", "value": "queryMode"}, "msg", "flow", "global", "env"]},
+    {"name": "queryOpt", "typeName": "queryOptType", "label": "Consulta o nombre del procedimiento", "kind": "typed", "types": [{"type": "editor", "label": "escrito aquí", "value": "payload"}, "msg", "flow", "global", "env"]},
+    {"name": "query", "label": "SQL", "kind": "code", "rows": 8, "when": {"queryOptType": ["editor"]}, "help": "Vacío, lo que llegue en msg.payload. Los parámetros se usan con @nombre."},
+    {"name": "paramsOpt", "typeName": "paramsOptType", "label": "Parámetros", "kind": "typed", "types": [{"type": "none", "label": "sin parámetros", "value": "queryParams"}, {"type": "editor", "label": "escritos aquí", "value": "queryParams"}, "msg", "flow", "global"]},
+    {"name": "params", "label": "Lista de parámetros", "kind": "list", "when": {"paramsOptType": ["editor"]}, "item": {"output": false, "name": "", "type": "Int", "valueType": "msg", "value": "payload", "options": {"nullable": true, "primary": false, "identity": false, "readOnly": false}}, "fields": [
+      {"name": "name", "label": "Nombre, sin la @", "kind": "text", "required": true},
+      {"name": "type", "label": "Tipo de SQL", "kind": "text", "suggest": ["Int", "BigInt", "SmallInt", "TinyInt", "Bit", "Float", "Real", "Decimal(18,2)", "Money", "NVarChar(50)", "NVarChar(max)", "VarChar(50)", "VarChar(max)", "Char(10)", "NChar(10)", "Date", "DateTime", "DateTime2", "DateTimeOffset", "SmallDateTime", "Time", "UniqueIdentifier", "VarBinary(max)", "Xml"]},
+      {"name": "output", "label": "Es de salida", "kind": "bool"},
+      {"name": "value", "typeName": "valueType", "label": "Valor", "kind": "typed", "when": {"output": [false]}, "types": ["msg", "flow", "global", "str", "num", "bool", "json", "bin", "env", {"type": "datetime", "label": "la hora de ahora", "value": ""}, {"type": "jsEpoch", "label": "ahora, en ms desde 1970", "value": ""}, {"type": "unixEpoch", "label": "ahora, en s desde 1970", "value": ""}, {"type": "uuidv4", "label": "un UUID nuevo", "value": ""}]}
+    ]},
+    {"name": "outField", "label": "El resultado va en", "kind": "text", "prefix": "msg."},
+    {"name": "returnType", "label": "El resultado es", "kind": "select", "options": [["0", "Las filas"], ["1", "Todo: filas, salidas y filas afectadas"]]},
+    {"name": "throwErrors", "label": "Los errores", "kind": "select", "options": [["1", "Van a los nodos catch"], ["0", "Siguen en el mensaje, en msg.error"]], "more": true},
+    {"name": "parseMustache", "label": "Cambiar {{…}} por propiedades del mensaje", "kind": "bool", "more": true, "help": "Con lo que venga de fuera, mejor un parámetro: {{…}} pega el texto dentro de la consulta."}
+  ]
+}
