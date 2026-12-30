@@ -1605,9 +1605,15 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
   escribe su nombre. Soltar uno sobre un cable lo intercala, y tirar de un
   puerto hasta un hueco ofrece los nodos que se pueden conectar ahí.
 - **Configurar**: al elegir un nodo se abre su formulario, y lo que se escribe
-  se guarda en el acto. Tienen formulario `inject`, `debug`, `function`,
-  `change`, `switch`, `delay`, `template`, `json`, `catch`, `status` y, con la
-  feature `panel`, los `ui-*`; los demás se editan como JSON.
+  se guarda en el acto. Los [nodos con formulario](#nodos-con-formulario) son
+  los de la paleta; los demás se editan como JSON.
+- **Nodos de configuración** (un `tls-config`, un panel…): se crean y se cambian
+  desde el formulario del nodo que los usa, con «+ Nuevo» y «Editar».
+- **Contraseñas, claves y certificados**: el formulario dice si hay uno guardado,
+  pero no lo enseña ni lo pide a ferrored. No tocarlo lo deja como está; para quitarlo
+  está «Borrar lo guardado». Lo que se escribe no va al borrador del navegador ni a
+  lo que se copia: si se recarga la página antes de desplegar, hay que
+  volver a escribirlo.
 - **Paneles**: ver [más abajo](#dibujar-un-panel).
 - **Teclado**: Ctrl+Z y Ctrl+Mayús+Z deshacen y rehacen, Ctrl+C, Ctrl+X y
   Ctrl+V copian, cortan y pegan (el mismo JSON que exporta e importa Node-RED),
@@ -1644,10 +1650,28 @@ npm install --no-save playwright && npx playwright install chromium
 cargo build --features disenador,panel && node --test disenador/pruebas/*.test.mjs
 ```
 
-Añade dos cosas a la API: `GET /disenador/nodos`, con las descripciones de los
+### Nodos con formulario
+
+La paleta tiene los nodos del binario que se ejecuta, así que algunos dependen de
+las [features](#uso) con que se compile:
+
+| Grupo | Nodos | Feature |
+|---|---|---|
+| Comunes | `inject`, `debug`, `catch`, `status` | |
+| Proceso | `function`, `change`, `switch`, `delay`, `template`, `json` | |
+| TCP | `tcp in`, `tcp out`, `tcp request` y, con `tls`, `tls-config` | `tls` (de serie) |
+| Paneles | los `ui-*` | `panel` |
+
+Los formularios ofrecen lo que ferrored soporta. Si un flujo importado trae otra
+cosa, se conserva y se ve en «Editar como JSON».
+
+### Lo que añade a la API
+
+Añade tres cosas a la API: `GET /disenador/nodos`, con las descripciones de los
 nodos de ese binario y si las páginas de los flujos están en su mismo puerto
-(`mounted`), y el campo `node` (el id del nodo culpable) en la
-respuesta a un despliegue rechazado. `GET /flows/state` dice `stop` cuando los
+(`mounted`); el campo `node` (el id del nodo culpable) en la
+respuesta a un despliegue rechazado, y `?valores=user` en `GET /credentials/…`, que
+limita a esos campos los valores que se envían (de los demás, solo si están puestos). `GET /flows/state` dice `stop` cuando los
 flujos no han podido arrancar, con el motivo (`message`) y el nodo (`node`).
 
 ## Los paneles

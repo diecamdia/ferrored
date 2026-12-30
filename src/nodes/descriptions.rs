@@ -9,14 +9,15 @@
 //! - `outputs`: cuántas salidas tiene; un número, `{"field": campo}` si lo dice
 //!   un campo o `{"list": campo, "field": campo}` si hay una por elemento de
 //!   una lista (y el número se guarda en `field`).
-//! - `caption`: el campo que da nombre al nodo en el lienzo si `name` está vacío.
+//! - `caption`: el campo que da nombre al nodo en el lienzo si `name` está vacío,
+//!   o un texto con varios: `tcp:{port}`.
 //! - `config`: es un nodo de configuración; no va en la paleta ni en el lienzo
 //!   y no tiene `category`, `inputs` ni `outputs`.
 //! - `defaults`: los campos de un nodo recién creado, los de Node-RED.
 //! - `fields`: los controles del formulario, en orden: `name` (el campo de
 //!   flows.json), `label`, `kind` y, si solo se enseña a veces, `when` (los
 //!   valores que tienen que tener otros campos). Con `more`, va plegado en
-//!   «Más opciones».
+//!   «Más opciones», y con `required` se avisa mientras esté vacío.
 //!
 //! Las clases (`kind`) son `text`, `number` (con `text`, se guarda como
 //! cadena), `bool`, `select`, `code`, `typed` (un valor y, en `typeName`, su
@@ -28,7 +29,16 @@
 //! con `type`, `widget`, una ventana (`window`) o una pestaña (`tab`; con `of`,
 //! solo las de la página que dice ese campo) de un panel), `object` (un objeto con sus
 //! propios `fields`), `color`, `colors` (un array de colores), `icon` (uno de
-//! los de los paneles) y las propias de `inject`, `props` y `schedule`.
+//! los de los paneles), `either` (varias formas de decir lo mismo: `options`,
+//! cada una con su `label` y sus `fields`; al pasar a otra se vacían los de la
+//! que se deja) y las propias de `inject`, `props` y `schedule`. En un `select`,
+//! una opción puede llevar detrás lo que cambia en otros campos al elegirla.
+//!
+//! Las credenciales no están en `defaults`: van en `credentials` y no se
+//! enseñan. Una contraseña o un certificado es de clase `secret` (con `rows`,
+//! de varias líneas); un nombre de usuario, `text` con `credential`, y ese sí se ve.
+//!
+//! Un campo `node` de un tipo que este binario no tiene no sale en el formulario.
 //!
 //! Una opción que el nodo no soporta no se ofrece: `tests/disenador.rs`
 //! comprueba que el nodo acepta todo lo que hay en su descripción.
@@ -46,6 +56,11 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("delay.json"),
     include_str!("template/template.json"),
     include_str!("json.json"),
+    include_str!("tcp-in.json"),
+    include_str!("tcp-out.json"),
+    include_str!("tcp-request.json"),
+    #[cfg(feature = "tls")]
+    include_str!("tls-config.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/base.json"),
     #[cfg(feature = "panel")]
@@ -97,10 +112,17 @@ const DESCRIPTIONS: &[&str] = &[
 /// Todas las descripciones, en el orden de la paleta.
 pub fn all() -> Vec<Value> {
     // Van dentro del binario: un test comprueba que todas son JSON válido.
-    DESCRIPTIONS
+    let mut all: Vec<Value> = DESCRIPTIONS
         .iter()
         .filter_map(|text| serde_json::from_str(text).ok())
-        .collect()
+        .collect();
+    let types: Vec<Value> = all.iter().map(|d| d["type"].clone()).collect();
+    for description in &mut all {
+        if let Some(fields) = description["fields"].as_array_mut() {
+            fields.retain(|field| field["kind"] != "node" || types.contains(&field["type"]));
+        }
+    }
+    all
 }
 
 #[cfg(test)]

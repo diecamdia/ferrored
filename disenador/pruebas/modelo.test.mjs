@@ -192,3 +192,25 @@ test('se ofrecen los mismos iconos que pinta el panel', () => {
   const painted = [...source.matchAll(/^ {2}'?([a-z-]+)'?: 'M/gm)].map(([, name]) => name);
   assert.deepEqual(ICONS.map(([name]) => name).sort(), painted.sort());
 });
+
+test('al desplegar se olvidan las credenciales enviadas, pero no las escritas después', () => {
+  const it = model(node('a'), node('b'));
+  it.update('a', { credentials: { password: 'p' } });
+  const sent = it.nodes;
+  it.update('b', { credentials: { password: 'q' } });
+  it.markDeployed(sent, 'r2');
+  assert.ok(!('credentials' in it.get('a')));
+  assert.deepEqual(it.get('b').credentials, { password: 'q' });
+  assert.equal(it.changes(), 1);
+  assert.ok(!JSON.stringify([it.deployed, it.undoStack, it.redoStack]).includes('"p"'));
+  it.markDeployed(it.nodes, 'r3');
+  assert.equal(it.changes(), 0);
+});
+
+test('el nombre de un nodo sin nombre sale de sus campos', () => {
+  const catalog = new Catalog({ nodes: [{ type: 'tcp in', caption: 'tcp:{port}' }, { type: 'json', caption: 'property' }], types: [] });
+  assert.equal(catalog.label({ type: 'tcp in', port: '80' }), 'tcp:80');
+  assert.equal(catalog.label({ type: 'tcp in', port: '' }), 'tcp in');
+  assert.equal(catalog.label({ type: 'json', property: 'a.b' }), 'a.b');
+  assert.equal(catalog.label({ type: 'tcp in', port: '80', name: 'uno' }), 'uno');
+});

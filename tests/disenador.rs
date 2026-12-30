@@ -3,6 +3,7 @@
 #![cfg(feature = "disenador")]
 
 use std::net::SocketAddr;
+use std::sync::OnceLock;
 
 use ferrored::admin::{Admin, AdminAuth, AdminOptions};
 use ferrored::context::ContextStores;
@@ -21,6 +22,61 @@ fn sample(kind: &str) -> &'static str {
         "date" => "",
         _ => "payload",
     }
+}
+
+/// Un certificado y su clave, en PEM y en ficheros.
+struct Certificate {
+    cert: String,
+    key: String,
+    cert_path: String,
+    key_path: String,
+}
+
+fn certificate() -> &'static Certificate {
+    static CERTIFICATE: OnceLock<Certificate> = OnceLock::new();
+    CERTIFICATE.get_or_init(|| {
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let (cert, key) = (made.cert.pem(), made.signing_key.serialize_pem());
+        let dir = std::env::temp_dir().join(format!("ferrored-disenador-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        Certificate {
+            cert_path: write("cert.pem", &cert),
+            key_path: write("key.pem", &key),
+            cert,
+            key,
+        }
+    })
+}
+
+/// Un valor para un campo que se escribe. Casi siempre vale cualquiera.
+fn written(field: &Value) -> Value {
+    if field["kind"] == "number" {
+        return json!(1);
+    }
+    let tls = certificate();
+    match field["name"].as_str().unwrap() {
+        "certdata" | "cadata" => json!(tls.cert),
+        "keydata" => json!(tls.key),
+        "cert" | "ca" => json!(tls.cert_path),
+        "key" => json!(tls.key_path),
+        _ => json!("payload"),
+    }
+}
+
+/// Escribe en un campo, que puede ser una credencial.
+fn write(values: &mut Map<String, Value>, field: &Value, value: Value) {
+    let name = field["name"].as_str().unwrap();
+    if field["kind"] != "secret" && field["credential"] != true {
+        values.insert(name.into(), value);
+        return;
+    }
+    let credentials = values.entry("credentials").or_insert_with(|| json!({}));
+    credentials[name] = value;
 }
 
 /// Lo que hace el formulario al cambiar una opción: lo que queda a la vista pasa
@@ -70,6 +126,18 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                 })
                 .collect();
         }
+        if field["kind"] == "either" {
+            for option in field["options"].as_array().unwrap() {
+                let fields = option["fields"].as_array().unwrap();
+                let mut start = base.clone();
+                for field in fields {
+                    write(&mut start, field, written(field));
+                }
+                out.push(start.clone());
+                out.extend(variants(&start, fields));
+            }
+            continue;
+        }
         let name = field["name"].as_str().unwrap();
         for mut start in starts {
             normalize(&mut start, fields);
@@ -82,16 +150,24 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                 out.push(node);
             };
             match field["kind"].as_str().unwrap() {
-                "text" => push(&[(name, json!("payload"))]),
+                "text" | "number" | "secret" => {
+                    let mut node = start.clone();
+                    write(&mut node, field, written(field));
+                    out.push(node);
+                }
                 "code" => push(&[(name, json!(""))]),
-                "number" => push(&[(name, json!(1))]),
                 "bool" => {
                     push(&[(name, json!(true))]);
                     push(&[(name, json!(false))]);
                 }
                 "select" => {
                     for option in field["options"].as_array().unwrap() {
-                        push(&[(name, option[0].clone())]);
+                        let mut changes = vec![(name, option[0].clone())];
+                        let more = option.get(2).and_then(Value::as_object);
+                        for (key, value) in more.into_iter().flatten() {
+                            changes.push((key, value.clone()));
+                        }
+                        push(&changes);
                     }
                 }
                 "typed" => {
@@ -163,9 +239,11 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
     out
 }
 
-/// Los nodos de configuración de un panel, para los que tienen que estar en uno.
+/// Los nodos de configuración que eligen los demás.
 fn surroundings() -> Vec<Value> {
+    let tls = certificate();
     vec![
+        json!({"id": "tls-config", "type": "tls-config", "cert": tls.cert_path, "key": tls.key_path}),
         json!({"id": "ui-base", "type": "ui-base", "path": "/dashboard"}),
         json!({"id": "ui-theme", "type": "ui-theme"}),
         json!({"id": "ui-page", "type": "ui-page", "ui": "ui-base", "path": "/uno"}),
@@ -174,7 +252,16 @@ fn surroundings() -> Vec<Value> {
     ]
 }
 
-/// Elige en cada campo `node` el nodo de [`surroundings`] de su tipo.
+/// Un nodo que usa el de configuración `n1`: sin él, nadie lo lee.
+fn user(kind: &str) -> Option<Value> {
+    Some(match kind {
+        "tls-config" => json!({"id": "n2", "type": "tcp request", "z": "t1", "tls": "n1"}),
+        _ => return None,
+    })
+}
+
+/// Elige en cada campo `node` el nodo de [`surroundings`] de su tipo y
+/// rellena los que no pueden quedar vacíos.
 fn place(defaults: &Map<String, Value>, fields: &[Value]) -> Map<String, Value> {
     let mut placed = defaults.clone();
     for field in fields.iter().filter(|f| f["kind"] == "node") {
@@ -182,6 +269,9 @@ fn place(defaults: &Map<String, Value>, fields: &[Value]) -> Map<String, Value> 
             field["name"].as_str().unwrap().into(),
             field["type"].clone(),
         );
+    }
+    for field in fields.iter().filter(|f| f["required"] == true) {
+        write(&mut placed, field, written(field));
     }
     placed
 }
@@ -202,6 +292,11 @@ async fn nodes_accept_everything_their_description_offers() {
         let defaults = description["defaults"].as_object().unwrap();
         let fields = description["fields"].as_array().unwrap();
         for field in fields {
+            if field["kind"] == "secret" || field["credential"] == true {
+                let name = field["name"].as_str().unwrap();
+                assert!(!defaults.contains_key(name), "{kind}: «{name}» es una credencial");
+                continue;
+            }
             for key in ["name", "typeName", "cron"] {
                 if let Some(name) = field[key].as_str() {
                     assert!(defaults.contains_key(name), "{kind}: falta «{name}»");
@@ -217,9 +312,8 @@ async fn nodes_accept_everything_their_description_offers() {
             config.insert("z".into(), json!("t1"));
             config.insert("wires".into(), json!([]));
             let mut flow = vec![json!({"id": "t1", "type": "tab"}), json!(config)];
-            if kind.starts_with("ui-") {
-                flow.extend(surroundings());
-            }
+            flow.extend(surroundings());
+            flow.extend(user(kind));
             let flow = json!(flow).to_string();
             let flow = Flow::from_json(&flow).unwrap();
             match Runtime::start(&flow, &registry) {

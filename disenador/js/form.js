@@ -54,29 +54,53 @@ function normalize(values, fields) {
 }
 
 export class Form {
-  constructor(element, model, catalog, canvas, { removeTab, reveal }) {
+  constructor(element, model, catalog, canvas, { removeTab, reveal, credentials }) {
     this.element = element;
     this.model = model;
     this.catalog = catalog;
     this.canvas = canvas;
     this.removeTab = removeTab;
     this.reveal = reveal;
+    this.fetchCredentials = credentials;
+    /** Qué credenciales tiene guardadas cada nodo; `null` mientras se pregunta. */
+    this.stored = new Map();
+    /** La forma elegida en cada campo `either`, por si aún no hay nada escrito. */
+    this.modes = new Map();
     this.shown = null;
     this.before = '';
     this.asJson = false;
-    /** Con los paneles a la vista: el id del nodo abierto, o `tree` para el árbol. */
+    /** Con un nodo de configuración abierto, su id; `tree` es el árbol de los paneles. */
     this.panel = null;
-    /** El widget desde el que se ha abierto un nodo de configuración. */
-    this.origin = null;
+    /** Los nodos por los que se ha llegado a él, para volver. */
+    this.trail = [];
     this.more = false;
   }
 
-  /** Enseña el árbol de los paneles o, con un id, uno de sus nodos. */
+  /** Enseña el árbol de los paneles o, con un id, un nodo de configuración. */
   openPanels(id = 'tree', origin = null) {
+    const trail = origin ? [...(this.panel ? this.trail : []), origin] : [];
     this.canvas.select([]);
     this.panel = id;
-    this.origin = origin;
+    this.trail = trail;
     this.refresh();
+  }
+
+  /** Vuelve al nodo desde el que se ha abierto el de configuración. */
+  #leave() {
+    const origin = this.model.get(this.trail.at(-1));
+    if (origin && this.catalog.isConfig(origin)) {
+      this.panel = origin.id;
+      this.trail = this.trail.slice(0, -1);
+      this.refresh();
+    } else if (origin) this.reveal(origin.id);
+    else if (isPanelNode(this.model.get(this.panel))) this.openPanels();
+    else this.closePanels();
+  }
+
+  /** Lo que se sabía de las credenciales guardadas ya no vale: se ha desplegado. */
+  forget() {
+    this.stored = new Map();
+    this.shown = null;
   }
 
   closePanels() {
@@ -102,7 +126,11 @@ export class Form {
   refresh() {
     const node = this.#target();
     // El nodo que se estaba viendo ya no está (deshacer, otro despliegue).
-    if (this.panel && !node) this.panel = 'tree';
+    if (this.panel && this.panel !== 'tree' && !node) {
+      if (this.model.get(this.trail.at(-1))) { this.#leave(); return; }
+      this.panel = this.catalog.get('ui-base') ? 'tree' : null;
+      this.shown = null;
+    }
     const id = this.panel ?? node?.id ?? `varios:${this.canvas.selected.size}`;
     const state = this.#state(node);
     if (this.shown === id && (this.writing || this.before === state)) {
@@ -172,13 +200,20 @@ export class Form {
   }
 
   #back() {
-    const origin = this.model.get(this.origin);
-    return h('button', { type: 'button', className: 'volver', onclick: () => (origin ? this.reveal(origin.id) : this.openPanels()) },
-      `‹ ${origin ? this.catalog.label(origin, this.model) : 'Paneles'}`);
+    const origin = this.model.get(this.trail.at(-1));
+    const other = isPanelNode(this.model.get(this.panel)) ? 'Paneles' : 'Cerrar';
+    return h('button', { type: 'button', className: 'volver', onclick: () => this.#leave() }, `‹ ${origin ? this.catalog.label(origin, this.model) : other}`);
   }
 
-  /** Borra un panel, una página o un grupo con lo que tenga dentro. */
+  /** Borra un nodo de configuración; un panel, una página o un grupo, con lo que tenga dentro. */
   async #removeConfig(node) {
+    if (!isPanelNode(node)) {
+      const users = this.model.nodes.filter((other) => other !== node && Object.values(other).includes(node.id));
+      const text = `Lo ${users.length === 1 ? 'usa un nodo' : `usan ${users.length} nodos`}: ${new Intl.ListFormat('es').format(users.slice(0, 5).map((other) => this.catalog.label(other, this.model)))}${users.length > 5 ? '…' : ''}. Se puede deshacer.`;
+      if (users.length && await ask(`¿Borrar «${this.catalog.label(node, this.model)}»?`, text, [['yes', 'Borrar'], ['', 'Cancelar']]) !== 'yes') return;
+      this.model.remove([node.id]);
+      return;
+    }
     const inside = descendants(this.model, node);
     if (inside.length) {
       const widgets = inside.filter((other) => !isPanelConfig(other)).length;
@@ -224,8 +259,9 @@ export class Form {
     const description = node.type === 'comment' ? COMMENT : this.catalog.get(node.type);
     const json = this.asJson || !description;
     const known = this.catalog.runs(node) || node.type.startsWith('subflow:');
-    // A los widgets de versiones viejas de Dashboard 2 les faltan campos.
-    const values = { ...(isPanelNode(node) ? description?.defaults : {}), ...node };
+    // A los nodos de versiones viejas les faltan campos: los de serie. `inject`,
+    // `debug` y compañía sin un campo no siempre hacen lo que uno nuevo.
+    const values = { ...(['comunes', 'proceso'].includes(description?.category) ? {} : description?.defaults), ...node };
     const store = (patch, rebuild) => this.#save(node.id, patch, rebuild);
     const controls = (more) => description.fields.filter((field) => Boolean(field.more) === more)
       .map((field) => this.#field(field, values, 'n', store, description, node));
@@ -360,7 +396,13 @@ export class Form {
     const controls = parent.fields.some((other) => field.name in (other.when ?? {}));
     switch (field.kind) {
       case 'text': {
-        const input = this.#text(key, value ?? '', (text) => save({ [field.name]: text }), { placeholder: field.placeholder });
+        const props = { placeholder: field.placeholder, required: field.required };
+        if (field.credential) {
+          const stored = this.#stored(node)[field.name] ?? '';
+          const current = this.model.get(node.id).credentials?.[field.name] ?? stored;
+          return this.#labelled(field.label, this.#text(key, current, (text) => this.#credential(node, field.name, text === stored ? undefined : text), props), field.help);
+        }
+        const input = this.#text(key, value ?? '', (text) => save({ [field.name]: text }), props);
         const control = field.prefix ? h('div', { className: 'prefijo' }, h('span', {}, field.prefix), input) : input;
         return this.#labelled(field.label, control, field.help);
       }
@@ -368,7 +410,7 @@ export class Form {
         const input = this.#text(key, value ?? '', (text, el) => {
           if (el.validity.badInput) return;
           save({ [field.name]: field.text || text === '' ? text : Number(text) });
-        }, { type: 'number', min: field.min, max: field.max, step: field.step ?? 'any' });
+        }, { type: 'number', min: field.min, max: field.max, step: field.step ?? 'any', placeholder: field.placeholder, required: field.required });
         return this.#labelled(field.label, input, field.help);
       }
       case 'bool':
@@ -376,7 +418,8 @@ export class Form {
         return this.#check(key, field.label, value === true || value === 'true' || value === 'always', (checked) => save({ [field.name]: checked }, controls), field.help);
       case 'select':
         return this.#labelled(field.label, this.#select(key, String(value ?? ''), field.options, (text) => {
-          const patch = { [field.name]: text, ...(field.mirror ? { [field.mirror]: text } : {}) };
+          const [, , more] = field.options.find(([option]) => option === text) ?? [];
+          const patch = { [field.name]: text, ...(field.mirror ? { [field.mirror]: text } : {}), ...more };
           if (!controls) save(patch);
           else save(normalize({ ...(prefix === 'n' ? {} : values), ...patch }, prefix === 'n' ? [] : parent.fields), true);
         }), field.help);
@@ -392,6 +435,8 @@ export class Form {
         return h('div', { className: 'objeto' }, h('span', { className: 'titulo' }, field.label), field.fields.map((part) =>
           this.#field(part, inner, key, (patch, rebuild) => save({ [field.name]: { ...values[field.name], ...patch } }, rebuild), field, node)));
       }
+      case 'secret': return this.#secret(key, field, node);
+      case 'either': return this.#either(field, values, prefix, save, node);
       case 'node': return this.#reference(key, field, value ?? '', save, node);
       case 'pick': {
         // La pestaña de un grupo, si su página tiene.
@@ -404,6 +449,72 @@ export class Form {
       case 'schedule': return this.#schedule(field, node, save);
       default: return null;
     }
+  }
+
+  /** Qué credenciales tiene guardadas ferrored de un nodo; se pregunta una vez. */
+  #stored(node) {
+    const { stored } = this;
+    if (!stored.has(node.id)) {
+      const shown = [];
+      const collect = (fields) => fields.forEach((field) => {
+        if (field.credential) shown.push(field.name);
+        for (const option of field.kind === 'either' ? field.options : []) collect(option.fields);
+      });
+      collect(this.catalog.get(node.type).fields);
+      stored.set(node.id, null);
+      this.fetchCredentials(node, shown).then((found) => {
+        stored.set(node.id, found);
+        if (this.stored === stored && this.shown === node.id) this.render();
+      }).catch(() => { /* se queda sin saber */ });
+    }
+    return stored.get(node.id) ?? {};
+  }
+
+  /** Cambia una credencial; con `undefined` se queda la que hay guardada. */
+  #credential(node, name, value) {
+    const { [name]: _, ...others } = this.model.get(node.id).credentials ?? {};
+    const next = value === undefined ? others : { ...others, [name]: value };
+    this.#save(node.id, { credentials: Object.keys(next).length ? next : undefined });
+  }
+
+  /** Una contraseña o un certificado: se ve si está puesto, pero no cuál es. */
+  #secret(key, field, node) {
+    const has = Boolean(this.#stored(node)[`has_${field.name}`]);
+    const typed = () => this.model.get(node.id).credentials?.[field.name];
+    const note = h('small', { className: 'guardado' });
+    const describe = () => {
+      const value = typed();
+      note.textContent = value === '' ? 'Se borrará al desplegar.' : value !== undefined ? 'Se guardará al desplegar.' : has ? 'Guardado en ferrored. Escribe para cambiarlo.'
+        : this.stored.get(node.id) ? 'Sin poner.' : 'Comprobando si hay algo guardado…';
+    };
+    // Vaciar lo escrito no borra lo guardado: para eso está el botón.
+    const oninput = () => { this.#credential(node, field.name, input.value || undefined); describe(); };
+    const input = field.rows
+      ? h('textarea', { rows: field.rows, spellcheck: false, autocomplete: 'off', placeholder: has ? '' : '-----BEGIN…', oninput })
+      : h('input', { type: 'password', autocomplete: 'new-password', placeholder: has ? '••••••••' : '', oninput });
+    input.value = typed() ?? '';
+    input.dataset.key = key;
+    describe();
+    const change = (value) => { this.#credential(node, field.name, value); this.render(); };
+    const button = has && h('button', { type: 'button', className: 'anadir', onclick: () => change(typed() === '' ? undefined : '') }, typed() === '' ? 'No borrar' : 'Borrar lo guardado');
+    const box = this.#labelled(field.label, input, field.help);
+    box.append(h('div', { className: 'secreto' }, note, button || null));
+    return box;
+  }
+
+  /** Varias formas de decir lo mismo: se elige una y se vacían las demás. */
+  #either(field, values, prefix, save, node) {
+    const id = `${node.id}/${field.label}`;
+    const plain = (option) => option.fields.filter((inner) => inner.kind !== 'secret' && !inner.credential).map((inner) => inner.name);
+    const used = field.options.findIndex((option) => plain(option).some((name) => values[name]));
+    const mode = this.modes.get(id) ?? Math.max(0, used);
+    const select = this.#select(`${prefix}.${field.label}`, String(mode), field.options.map(({ label }, i) => [String(i), label]), (chosen) => {
+      this.modes.set(id, Number(chosen));
+      const others = field.options.filter((_, i) => i !== Number(chosen)).flatMap(plain).filter((name) => values[name]);
+      save(Object.fromEntries(others.map((name) => [name, ''])), true);
+    });
+    return h('div', {}, this.#labelled(field.label, select, field.help),
+      field.options[mode].fields.map((inner) => this.#field(inner, values, prefix, save, field.options[mode], node)));
   }
 
   /** Un color: la muestra para elegirlo y el texto, que puede quedar vacío. */
@@ -436,22 +547,31 @@ export class Form {
     const options = [
       ...(field.optional || !value ? [['', field.optional ?? 'Elige uno']] : []),
       ...(missing ? [[value, 'Uno que ya no existe']] : []),
-      ...found.map((other) => [other.id, title(this.model, other)]),
+      ...found.map((other) => [other.id, isPanelConfig(other) ? title(this.model, other) : this.catalog.label(other, this.model)]),
     ];
     // Lo que cambia de sitio pasa a ser lo último de donde llega.
     const move = (id) => ({ [field.name]: id, ...('order' in node && !field.optional && this.model.get(id) ? { order: lastOrder(this.model, this.model.get(id)) } : {}) });
     const select = this.#select(key, value, options, (id) => save(move(id), true));
+    if (!field.optional) select.required = true;
+    // Entre las partes de un panel se vuelve al árbol, que es donde se ve todo.
+    const origin = isPanelConfig(node) ? null : node.id;
     const create = () => {
+      if (!isPanelConfig({ type: field.type })) {
+        const config = this.catalog.createConfig(field.type, newId(), {});
+        this.model.addFor(node.id, [config], { [field.name]: config.id });
+        this.openPanels(config.id, origin);
+        return;
+      }
       const current = this.model.get(value);
       const parent = field.type === 'ui-group' ? this.model.get(current?.page) : null;
       const nodes = build(this.model, this.catalog, field.type, parent?.type === 'ui-page' ? parent : null);
       const { id } = nodes.at(-1);
       this.model.addFor(node.id, nodes, { [field.name]: id, ...('order' in node && !field.optional ? { order: 1 } : {}) });
-      this.openPanels(id, this.panel ? null : node.id);
+      this.openPanels(id, origin);
       this.element.querySelector('[data-key="name"]')?.select();
     };
     return h('div', {}, this.#labelled(field.label, select, field.help), h('div', { className: 'enlaces' },
-      value && !missing ? h('button', { type: 'button', className: 'anadir', onclick: () => this.openPanels(value, this.panel ? null : node.id) }, 'Editar') : null,
+      value && !missing ? h('button', { type: 'button', className: 'anadir', onclick: () => this.openPanels(value, origin) }, 'Editar') : null,
       h('button', { type: 'button', className: 'anadir', onclick: create }, '+ Nuevo')));
   }
 

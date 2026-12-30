@@ -1,0 +1,32 @@
+{
+  "type": "tcp in",
+  "category": "tcp",
+  "inputs": 0,
+  "outputs": 1,
+  "caption": "tcp:{port}",
+  "help": "Recibe datos por TCP: escucha en un puerto o se conecta a otro equipo.",
+  "defaults": {
+    "name": "",
+    "server": "server",
+    "host": "",
+    "port": "",
+    "datamode": "stream",
+    "datatype": "buffer",
+    "newline": "",
+    "topic": "",
+    "trim": false,
+    "base64": false,
+    "tls": ""
+  },
+  "fields": [
+    {"name": "server", "label": "Qué hace", "kind": "select", "options": [["server", "Escucha en un puerto"], ["client", "Se conecta a otro equipo"]]},
+    {"name": "host", "label": "Equipo", "kind": "text", "required": true, "placeholder": "nombre o dirección IP", "when": {"server": ["client"]}},
+    {"name": "port", "label": "Puerto", "kind": "number", "required": true, "text": true, "min": 1, "max": 65535, "step": 1},
+    {"name": "tls", "label": "Cifrado (TLS)", "kind": "node", "type": "tls-config", "optional": "Sin cifrar"},
+    {"name": "datamode", "label": "Envía", "kind": "select", "options": [["stream", "Un mensaje según llega"], ["single", "Uno solo, al cerrarse la conexión"]]},
+    {"name": "datatype", "label": "msg.payload es", "kind": "select", "options": [["buffer", "Bytes"], ["utf8", "Texto"], ["base64", "Texto en base64"]]},
+    {"name": "newline", "label": "Partir por", "kind": "text", "placeholder": "\\n", "when": {"datamode": ["stream"], "datatype": ["utf8"]}, "help": "Un mensaje por trozo. Vale \\n, \\r y \\t. Vacío, tal como llega."},
+    {"name": "trim", "label": "Dejar el separador al final de cada mensaje", "kind": "bool", "when": {"datamode": ["stream"], "datatype": ["utf8"]}},
+    {"name": "topic", "label": "Tema (msg.topic)", "kind": "text", "more": true}
+  ]
+}
