@@ -9,6 +9,8 @@
 //! `ui-button`, `ui-switch`, `ui-slider` y los que eligen entre unas opciones
 //! (`choices`): `ui-dropdown`, `ui-radio-group` y `ui-button-group`; en los
 //! que se escribe (`inputs`), `ui-text-input` y `ui-number-input`, y `ui-form`.
+//! `ui-table` enseña filas (`rows`) y también manda; `ui-progress` es una barra,
+//! y `ui-spacer`, un hueco.
 //! Los que no están soportados dejan un recuadro que lo dice, sin impedir el
 //! despliegue.
 //!
@@ -26,10 +28,13 @@ mod gauge;
 mod history;
 mod inputs;
 mod layout;
+mod progress;
+mod rows;
 mod server;
 mod slider;
 mod store;
 mod switch;
+mod table;
 mod text;
 
 use std::sync::Arc;
@@ -74,7 +79,7 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         registry.register(kind, config::build);
     }
     type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
-    let widgets: [(&str, Build); 12] = [
+    let widgets: [(&str, Build); 15] = [
         ("ui-text", text::build),
         ("ui-button", button::build),
         ("ui-switch", switch::build),
@@ -87,11 +92,20 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         ("ui-form", form::build),
         ("ui-gauge", gauge::build),
         ("ui-chart", chart::build),
+        ("ui-table", table::build),
+        ("ui-progress", progress::build),
+        ("ui-spacer", spacer),
     ];
     for (kind, build) in widgets {
         let store = http.panel.store.clone();
         registry.register(kind, move |cfg| build(cfg, &store));
     }
+}
+
+/// El `ui-spacer`: un hueco en un grupo.
+fn spacer(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Box<dyn Node>> {
+    check_place(cfg)?;
+    config::build(cfg)
 }
 
 /// El `ui-base`: el panel entero.

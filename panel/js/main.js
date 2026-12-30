@@ -4,6 +4,7 @@ import { mergePoints } from './chart.js';
 import { connection, login, logout } from './connection.js';
 import { h } from './dom.js';
 import { applyTheme, renderPage } from './layout.js';
+import { mergeRows } from './table.js';
 
 const $ = (id) => document.getElementById(id);
 const container = $('pagina');
@@ -58,10 +59,11 @@ function onMessage(message) {
   for (const id of Object.keys(message.values)) view?.widgets.get(id)?.update(values[id]);
 }
 
-/** Guarda lo que llega; de las gráficas solo vienen los puntos nuevos. */
+/** Guarda lo que llega; de las gráficas y las tablas solo viene lo nuevo. */
 function receive(news) {
   for (const [id, state] of Object.entries(news)) {
     if (state.chart) state.chart = mergePoints(values[id]?.chart, state.chart, limits.get(id));
+    if (state.rows) state.rows = mergeRows(values[id]?.rows, state.rows);
     values[id] = state;
   }
 }

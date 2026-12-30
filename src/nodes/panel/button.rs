@@ -96,9 +96,11 @@ impl Control for Button {
         event.insert("type".into(), kind.into());
         let bbox = numbers(&args["bbox"], &["left", "top", "right", "bottom"]);
         event.insert("bbox".into(), Variant::Object(bbox));
+        let mut msg = Msg::new();
+        msg.set("_event", Variant::Object(event))?;
         Ok(Command {
             payload: value.eval(&Msg::new(), ctx.scopes())?,
-            event: Some(Variant::Object(event)),
+            msg: Some(msg),
             state: None,
         })
     }

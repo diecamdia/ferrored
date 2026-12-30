@@ -57,7 +57,7 @@ impl Control for Switch {
         let value = if on { &self.on } else { &self.off };
         Ok(Command {
             payload: value.eval(&Msg::new(), ctx.scopes())?,
-            event: None,
+            msg: None,
             state: (self.passthru || !self.decouple).then_some(Value::Bool(on)),
         })
     }

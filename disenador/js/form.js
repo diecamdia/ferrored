@@ -184,6 +184,7 @@ export class Form {
       const parts = [
         [inside.filter((other) => other.type === 'ui-page').length, 'página', 'páginas'],
         [inside.filter((other) => other.type === 'ui-group').length, 'grupo', 'grupos'],
+        [inside.filter((other) => other.type === 'ui-spacer').length, 'hueco', 'huecos'],
         [widgets, 'widget, con sus cables', 'widgets, con sus cables'],
       ].filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
       const list = new Intl.ListFormat('es').format(parts);

@@ -78,7 +78,7 @@ impl Control for Slider {
         }
         Ok(Command {
             payload: args["value"].clone().into(),
-            event: None,
+            msg: None,
             state: Some(args["value"].clone()),
         })
     }

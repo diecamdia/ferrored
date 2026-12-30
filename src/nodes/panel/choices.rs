@@ -222,7 +222,7 @@ impl Control for Choices {
         };
         Ok(Command {
             payload: value.clone().into(),
-            event: None,
+            msg: None,
             state: Some(value),
         })
     }

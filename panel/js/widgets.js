@@ -11,7 +11,9 @@ import { h } from './dom.js';
 import { form } from './form.js';
 import { gauge } from './gauge.js';
 import { numberInput, textInput } from './inputs.js';
+import { progress } from './progress.js';
 import { style } from './style.js';
+import { table } from './table.js';
 
 const LAYOUTS = ['row-left', 'row-center', 'row-right', 'row-spread', 'col-center'];
 
@@ -58,11 +60,13 @@ const WIDGETS = {
   'ui-form': form,
   'ui-gauge': gauge,
   'ui-chart': chart,
+  'ui-table': table,
+  'ui-progress': progress,
+  'ui-spacer': spacer,
 };
 
 export function createWidget(spec, context) {
-  if (spec.type === 'ui-spacer') return spacer();
   const create = spec.props && WIDGETS[spec.type];
-  const widget = create ? create(spec.props, { ...context, id: spec.id, name: spec.name }) : missing(spec);
+  const widget = create ? create(spec.props, { ...context, id: spec.id, name: spec.name, height: spec.height }) : missing(spec);
   return widget;
 }

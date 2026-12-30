@@ -125,6 +125,9 @@ la vez, varios hilos.
 | `ui-text-input` | con la feature `panel`: texto, varias líneas, contraseña, correo, número, color, fecha, hora, semana y mes; enviar al salir, con Intro, tras una espera o al borrar; icono, `passthru` | `msg.ui_update` |
 | `ui-number-input` | con la feature `panel`: mínimo, máximo, paso, botones de sumar y restar, enviar al salir, con Intro o tras una espera, icono, `passthru` | `msg.ui_update` |
 | `ui-form` | con la feature `panel`: campos de texto, varias líneas, contraseña, correo, número, fecha, hora, casilla, interruptor y listas de una o varias opciones; obligatorios, dos columnas, vaciar al enviar, rellenar con `msg.payload` | campos de fichero, `msg.ui_update` |
+| `ui-table` | con la feature `panel`: añadir o sustituir filas, propiedad que las identifica, columnas elegidas o sacadas de los datos, ordenar, buscar, páginas, elegir una fila o varias, y celdas con fecha, enlace, color, sí o no, barra, minigráfica, botón, número de fila e imagen; fichas en pantallas estrechas | HTML en las celdas (sale como texto) |
+| `ui-progress` | con la feature `panel`: barra de 0 a 100 con texto y color | `msg.ui_update`, colores de Vuetify como `green-darken-2` |
+| `ui-spacer` | con la feature `panel`: un hueco en un grupo | |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante, `msg.ui_update` |
 | `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas) y puntos; eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | tarta, rosquilla, histograma, `chartOptions` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
@@ -1604,6 +1607,19 @@ apretado, la orden de soltar no llega.
   que se abren después, menos los que alguien ya ha tocado. Un campo sin nombre
   (`key`), o dos con el mismo, es un error al desplegar.
 - Cada campo admite 10 000 caracteres, y una orden entera unos 60 KB.
+- Una tabla guarda como mucho 1000 filas y 1 MB; una fila, 50 000 caracteres. Al
+  añadir se van las más viejas; al sustituir, sobran las últimas y sale un aviso.
+  Si las columnas salen de los datos, se enseñan 50.
+- Al pulsar en una tabla sale la fila que tiene ferrored, no la que diga la
+  página; si acaba de cambiar por otra, todavía vale unos segundos. Lo que se
+  ordena, busca o elige es de cada pantalla.
+- En una tabla, el HTML sale como texto y un enlace solo puede ser `http`,
+  `https`, `mailto` o `tel`. La página no pide imágenes a otros sitios, salvo que
+  una tabla tenga una columna de imágenes.
+- Una tabla que se añade deja lo que había si llega un mensaje sin `payload`;
+  Dashboard 2 la vacía. El corte de 576 píxeles para ponerla en fichas funciona;
+  en Dashboard 2 no hace nada.
+- `ui-progress` admite un número escrito como texto; Dashboard 2 se queda a cero.
 - Un `msg.payload` que no es ninguna de las opciones da un aviso. Como en
   Dashboard 2, el grupo de botones se queda sin marcar y los demás no cambian.
 - Los valores de un interruptor o un botón que salen del contexto se leen al
