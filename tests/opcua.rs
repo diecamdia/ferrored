@@ -91,12 +91,23 @@ impl Drop for Server {
 }
 
 async fn start_server() -> Server {
+    start_server_behind(None, |builder| builder).await.0
+}
+
+/// Como `start_server`, pero con ajustes propios y, si se da `public_port`,
+/// anunciándose en ese puerto (el de un `Cable`) y no en el que escucha, que
+/// se devuelve aparte.
+async fn start_server_behind(
+    public_port: Option<u16>,
+    adjust: impl FnOnce(ServerBuilder) -> ServerBuilder,
+) -> (Server, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let real_port = listener.local_addr().unwrap().port();
+    let port = public_port.unwrap_or(real_port);
     let url = format!("opc.tcp://127.0.0.1:{port}/");
     let pki = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pki-servidor");
     let _one_at_a_time = SERVER_KEYS.lock().unwrap_or_else(|e| e.into_inner());
-    let (server, handle) = ServerBuilder::new()
+    let builder = ServerBuilder::new()
         .application_name("servidor de pruebas")
         .application_uri("urn:ferrored:servidor")
         .product_uri("urn:ferrored:servidor")
@@ -121,9 +132,8 @@ async fn start_server() -> Server {
                 ..Default::default()
             },
             "pruebas",
-        ))
-        .build()
-        .unwrap();
+        ));
+    let (server, handle) = adjust(builder).build().unwrap();
     drop(_one_at_a_time);
     let manager = handle
         .node_managers()
@@ -375,13 +385,28 @@ async fn start_server() -> Server {
             _ => Err(StatusCode::BadInvalidArgument),
         });
     tokio::spawn(server.run_with(listener));
-    Server {
+    if port != real_port {
+        // Al arrancar apunta el puerto en el que escucha, y es el que daría a
+        // los clientes: se cambia después por el del cable.
+        use std::sync::atomic::Ordering::Relaxed;
+        let announced = &handle.info().port;
+        timeout(Duration::from_secs(10), async {
+            while announced.load(Relaxed) != real_port {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("el servidor de pruebas no arranca");
+        announced.store(port, Relaxed);
+    }
+    let server = Server {
         handle,
         url,
         ns,
         file,
         acks,
-    }
+    };
+    (server, real_port)
 }
 
 impl Server {
@@ -1386,5 +1411,306 @@ async fn acknowledges_alarms() {
     wait_status(&mut rx, &format!("Event: {alarma} already acknowledged")).await;
     assert_eq!(server.acks.lock().unwrap().len(), 2);
 
+    rt.shutdown().await;
+}
+
+/// El cable entre el cliente y el servidor: un reenviador de TCP que se puede
+/// cortar de golpe, o dejar mudo como si se desenchufara.
+struct Cable {
+    port: u16,
+    /// El puerto del servidor; `None` si no hay nadie (rechaza conexiones).
+    server: Arc<tokio::sync::watch::Sender<Option<u16>>>,
+    /// Mientras sea `true`, los bytes se quedan retenidos, sin cerrar nada.
+    silent: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Cable {
+    async fn new() -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+        use tokio::sync::watch;
+
+        async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut silent: watch::Receiver<bool>) {
+            let mut buf = vec![0; 64 * 1024];
+            while let Ok(n) = from.read(&mut buf).await {
+                if silent.wait_for(|s| !s).await.is_err() || n == 0 || to.write_all(&buf[..n]).await.is_err() {
+                    return;
+                }
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Arc::new(watch::channel(None::<u16>).0);
+        let silent = Arc::new(watch::channel(false).0);
+        let (target, quiet) = (server.clone(), silent.clone());
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let (mut target, mut quiet) = (target.subscribe(), quiet.subscribe());
+                tokio::spawn(async move {
+                    if quiet.wait_for(|s| !s).await.is_err() {
+                        return;
+                    }
+                    let Some(port) = *target.borrow_and_update() else { return };
+                    let Ok(server) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                        return;
+                    };
+                    let ((cr, cw), (sr, sw)) = (client.into_split(), server.into_split());
+                    tokio::select! {
+                        _ = pump(cr, sw, quiet.clone()) => {}
+                        _ = pump(sr, cw, quiet) => {}
+                        // Cambiar de servidor corta las conexiones que había.
+                        _ = target.changed() => {}
+                    }
+                });
+            }
+        });
+        Cable { port, server, silent }
+    }
+
+    /// Corta las conexiones que haya y, desde ahora, lleva a ese puerto.
+    fn plug(&self, port: Option<u16>) {
+        self.server.send_replace(port);
+    }
+
+    fn silence(&self, silent: bool) {
+        self.silent.send_replace(silent);
+    }
+}
+
+/// Un servidor detrás de un cable, ya enchufado.
+async fn start_behind_cable() -> (Cable, Server, u16) {
+    let cable = Cable::new().await;
+    let (server, port) = start_server_behind(Some(cable.port), |b| b).await;
+    cable.plug(Some(port));
+    (cable, server, port)
+}
+
+/// Como `wait_status`, con más margen: un corte sin aviso tarda en notarse.
+async fn wait_status_long(rx: &mut Arrivals, text: &str) {
+    timeout(Duration::from_secs(75), async {
+        loop {
+            let (sink, msg) = rx.recv().await.expect("canal cerrado");
+            if is_status(&sink, &msg, text) {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("el estado no pasó a «{text}»"));
+}
+
+fn is_status(sink: &str, msg: &Msg, text: &str) -> bool {
+    sink == "estados" && msg.get("status").and_then(|s| s.get("text")) == Some(&variant!(text))
+}
+
+/// Espera a que lleguen dos cosas, en cualquier orden.
+async fn wait_both(
+    rx: &mut Arrivals,
+    first: impl Fn(&str, &Msg) -> bool,
+    second: impl Fn(&str, &Msg) -> bool,
+) {
+    let (mut a, mut b) = (false, false);
+    timeout(Duration::from_secs(75), async {
+        while !(a && b) {
+            let (sink, msg) = rx.recv().await.expect("canal cerrado");
+            a |= first(&sink, &msg);
+            b |= second(&sink, &msg);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("llegó lo primero: {a}; lo segundo: {b}"));
+}
+
+/// Espera a que salga por la salida de datos un mensaje con ese payload.
+async fn wait_payload(rx: &mut Arrivals, payload: Variant) -> Msg {
+    timeout(Duration::from_secs(40), async {
+        loop {
+            let (sink, msg) = rx.recv().await.expect("canal cerrado");
+            if sink == "datos" && msg.get("payload") == Some(&payload) {
+                return msg;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no llegó {payload}"))
+}
+
+/// Espera a que vuelva la conexión y llegue otra vez el valor que tenía la
+/// variable. Hasta entonces no se puede cambiar: el servidor de pruebas pierde
+/// un cambio que llegue entre que lee el valor inicial y apunta el elemento.
+async fn wait_resubscribed(rx: &mut Arrivals, current: i32) {
+    let value = |sink: &str, msg: &Msg| sink == "datos" && msg.get("payload") == Some(&variant!(current));
+    wait_both(rx, value, |sink, msg| is_status(sink, msg, "connected")).await;
+}
+
+/// Suscribe el cliente a `contador` y espera su primer valor.
+async fn subscribe_counter(rt: &Runtime, rx: &mut Arrivals, server: &Server) {
+    rt.send("cliente", with(&server.node("contador"), &[("action", variant!("subscribe"))]))
+        .await
+        .unwrap();
+    wait_payload(rx, variant!(7)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recovers_when_the_server_restarts() {
+    let (cable, server, _) = start_behind_cable().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
+    subscribe_counter(&rt, &mut rx, &server).await;
+
+    // Se cae: el estado lo dice, y lo que llega mientras tanto falla en el
+    // momento, sin esperar a que vuelva.
+    cable.plug(None);
+    let node = server.node("contador");
+    drop(server);
+    wait_status_long(&mut rx, "disconnected").await;
+    rt.send("cliente", topic(&node)).await.unwrap();
+    let error = timeout(Duration::from_secs(3), next_at(&mut rx, "errores")).await.unwrap();
+    assert!(error_text(&error).contains("no hay sesión"), "{error}");
+    assert_eq!(error.get("status"), Some(&variant!("disconnected")));
+
+    // Vuelve otro que no sabe nada de la sesión ni de la suscripción.
+    let (server, port) = start_server_behind(Some(cable.port), |b| b).await;
+    server.set("contador", 20_i32);
+    cable.plug(Some(port));
+    wait_status_long(&mut rx, "connected").await;
+    wait_payload(&mut rx, variant!(20)).await;
+    server.set("contador", 21_i32);
+    wait_payload(&mut rx, variant!(21)).await;
+
+    // La suscripción nueva se puede anular como la primera.
+    rt.send("cliente", with(&node, &[("action", variant!("unsubscribe"))])).await.unwrap();
+    let msg = ask(&rt, &mut rx, topic(&server.node("nombre"))).await;
+    assert_eq!(msg.get("payload"), Some(&variant!("horno")));
+    server.set("contador", 22_i32);
+    let extra = timeout(Duration::from_millis(500), next_at(&mut rx, "datos")).await;
+    assert!(extra.is_err(), "sigue suscrito: {extra:?}");
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keeps_the_subscription_after_a_short_cut() {
+    let (cable, server, port) = start_behind_cable().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
+    subscribe_counter(&rt, &mut rx, &server).await;
+
+    for (before, value) in [(7_i32, 30_i32), (30, 31)] {
+        cable.plug(Some(port));
+        wait_status_long(&mut rx, "disconnected").await;
+        wait_resubscribed(&mut rx, before).await;
+        server.set("contador", value);
+        wait_payload(&mut rx, variant!(value)).await;
+        // Llega una sola vez: no quedan suscripciones repetidas.
+        let extra = timeout(Duration::from_millis(1500), async {
+            loop {
+                let msg = next_at(&mut rx, "datos").await;
+                if msg.get("payload") != Some(&variant!(value)) {
+                    return msg;
+                }
+            }
+        })
+        .await;
+        assert!(extra.is_err(), "llegó {extra:?}");
+    }
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_a_silent_cut() {
+    let (cable, server, _) = start_behind_cable().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
+    subscribe_counter(&rt, &mut rx, &server).await;
+
+    // Nadie cierra la conexión, y hay una lectura a medias: falla cuando el
+    // cliente da el corte por hecho, no cuando se rinde el sistema.
+    cable.silence(true);
+    rt.send("cliente", topic(&server.node("nombre"))).await.unwrap();
+    // El estado y el error llegan en cualquier orden.
+    wait_both(&mut rx, |sink, _| sink == "errores", |sink, msg| is_status(sink, msg, "disconnected")).await;
+
+    cable.silence(false);
+    wait_resubscribed(&mut rx, 7).await;
+    server.set("contador", 40_i32);
+    wait_payload(&mut rx, variant!(40)).await;
+    rt.shutdown().await;
+}
+
+/// Mientras dura el corte los intentos se quedan sin respuesta: cada uno tiene
+/// un límite, y después se prueba otra vez.
+#[tokio::test(flavor = "multi_thread")]
+async fn keeps_trying_during_a_long_silent_cut() {
+    let (cable, server, port) = start_behind_cable().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
+    subscribe_counter(&rt, &mut rx, &server).await;
+
+    // Se corta y, al reconectar, nadie contesta.
+    cable.silence(true);
+    cable.plug(Some(port));
+    wait_status_long(&mut rx, "disconnected").await;
+    wait_status_long(&mut rx, "connecting").await;
+
+    cable.silence(false);
+    wait_resubscribed(&mut rx, 7).await;
+    server.set("contador", 50_i32);
+    wait_payload(&mut rx, variant!(50)).await;
+    let msg = ask(&rt, &mut rx, topic(&server.node("nombre"))).await;
+    assert_eq!(msg.get("payload"), Some(&variant!("horno")));
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retries_subscriptions_until_the_variable_is_back() {
+    let (cable, server, _) = start_behind_cable().await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "subscribe", json!({}))).await;
+    subscribe_counter(&rt, &mut rx, &server).await;
+    rt.send("cliente", topic(&server.node("nombre"))).await.unwrap();
+    wait_payload(&mut rx, variant!("horno")).await;
+
+    // Vuelve sin `contador`: se avisa, y lo demás sigue funcionando.
+    cable.plug(None);
+    drop(server);
+    let (server, port) = start_server_behind(Some(cable.port), |b| b).await;
+    let node = NodeId::new(server.ns, "contador");
+    let manager = server.handle.node_managers().get_of_type::<SimpleNodeManager>().unwrap();
+    manager.address_space().write().delete(&node, true);
+    cable.plug(Some(port));
+    let error = timeout(Duration::from_secs(40), async {
+        loop {
+            let (sink, msg) = rx.recv().await.unwrap();
+            if sink == "errores" {
+                return msg;
+            }
+        }
+    })
+    .await
+    .expect("nadie avisó de la suscripción perdida");
+    assert!(error_text(&error).contains("contador"), "{error}");
+    wait_status_long(&mut rx, "connected (1 subscription pending)").await;
+    server.set("nombre", UAString::from("prensa"));
+    wait_payload(&mut rx, variant!("prensa")).await;
+
+    // Cuando aparece, se suscribe solo.
+    let mut variable = Variable::new(&node, "contador", "Contador", 60_i32);
+    variable.set_access_level(AccessLevel::CURRENT_READ);
+    variable.set_user_access_level(AccessLevel::CURRENT_READ);
+    manager
+        .address_space()
+        .write()
+        .add_variables(vec![variable], &NodeId::new(server.ns, "carpeta"));
+    let value = |sink: &str, msg: &Msg| sink == "datos" && msg.get("payload") == Some(&variant!(60));
+    wait_both(&mut rx, value, |sink, msg| is_status(sink, msg, "connected")).await;
+    rt.shutdown().await;
+}
+
+/// El servidor olvida la sesión sin cerrar la conexión: la red va bien, pero
+/// todo lo que se pide falla.
+#[tokio::test(flavor = "multi_thread")]
+async fn opens_a_new_session_if_the_server_forgets_it() {
+    let (server, _) = start_server_behind(None, |b| b.max_session_timeout_ms(2000)).await;
+    let (rt, mut rx) = deploy_connected(client_flow(&server, "read", json!({}))).await;
+    wait_status_long(&mut rx, "disconnected").await;
+    wait_status_long(&mut rx, "connected").await;
+    let msg = ask(&rt, &mut rx, topic(&server.node("contador"))).await;
+    assert_eq!(msg.get("payload"), Some(&variant!(7)));
     rt.shutdown().await;
 }
