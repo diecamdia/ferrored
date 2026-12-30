@@ -112,6 +112,22 @@ async fn switch_routes_by_rule() {
     assert_quiet(&mut rx).await;
 }
 
+/// Node-RED quita el `msg.` inicial de una propiedad del mensaje.
+#[tokio::test(start_paused = true)]
+async fn switch_ignores_a_leading_msg() {
+    let (rt, mut rx) = deploy(json!([
+        {"id": "sw", "type": "switch", "property": "msg.error", "propertyType": "msg", "outputs": 2,
+         "rules": [{"t": "false"}, {"t": "true"}], "wires": [["no"], ["si"]]},
+        {"id": "no", "type": "sink"}, {"id": "si", "type": "sink"}
+    ]));
+    for (error, output) in [(false, "no"), (true, "si")] {
+        let mut msg = Msg::new();
+        msg.set("error", error).unwrap();
+        rt.send("sw", msg).await.unwrap();
+        assert_eq!(next(&mut rx).await.0, output);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn switch_stops_at_first_match() {
     let (rt, mut rx) = deploy(json!([
