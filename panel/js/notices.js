@@ -47,7 +47,7 @@ function open(spec, { operate, order, gone }) {
   });
   const element = h('section', { className: 'aviso', role: 'region', ariaLabel: spec.name, tabIndex: -1 }, own.element);
   style(element, 'border-left-color', props.color);
-  if (left) style(left, '--avance', props.color);
+  if (left) style(left, '--avance', props.barColor || props.color);
 
   const remove = () => {
     if (closed) return;
@@ -60,7 +60,7 @@ function open(spec, { operate, order, gone }) {
   async function answer(close, value) {
     if (busy || closed || !connected) return;
     busy = true;
-    const ok = await own.send({ close, mark, value });
+    const ok = await own.send({ close, mark, value, secret: props.input === 'password' });
     busy = false;
     if (ok) remove();
   }
@@ -97,6 +97,9 @@ function open(spec, { operate, order, gone }) {
 
   return {
     element, vanish, remove,
+    props: JSON.stringify(props),
+    draft: () => field?.value,
+    restore(text) { if (field && text) field.value = text; },
     update: own.update,
     online: own.online,
     show(event) {
@@ -127,6 +130,8 @@ export function notices({ order }) {
   /** El último que se ha visto de cada nodo, para no repetirlo al reconectar. */
   const seen = new Map();
   let first = true;
+  /** El suceso de cada aviso abierto. */
+  const last = new Map();
   const places = new Map();
 
   function place(position) {
@@ -139,20 +144,40 @@ export function notices({ order }) {
   }
 
   function happen(event) {
-    const spec = specs.get(event.widget);
-    if (!spec || seen.get(event.widget) === event.mark) return;
+    if (!specs.has(event.widget) || seen.get(event.widget) === event.mark) return;
     seen.set(event.widget, event.mark);
     const current = shown.get(event.widget);
     if (!event.open) { current?.vanish('input_msg'); return; }
     // Si ya está abierto, solo cambia lo que dice.
-    if (current) { current.show(event); return; }
-    const notice = open(spec, { operate, order, gone: () => shown.delete(event.widget) });
-    shown.set(event.widget, notice);
-    notice.update(values[event.widget] ?? {});
+    if (current?.props === JSON.stringify(propsOf(event))) { current.show(event); last.set(event.widget, event); return; }
+    raise(event);
+  }
+
+  /** Cómo se pinta: lo que traiga para esta pantalla, lo de `msg.ui_update` o lo suyo. */
+  const propsOf = ({ widget, props }) => props ?? values[widget]?.props ?? specs.get(widget).props;
+
+  /** Enseña un aviso; si ya estaba con otro aspecto, lo cambia. */
+  function raise(event) {
+    const id = event.widget;
+    const current = shown.get(id);
+    const draft = current?.draft();
+    current?.remove();
+    const props = propsOf(event);
+    const notice = open({ ...specs.get(id), props }, { operate, order, gone: () => shown.delete(id) });
+    shown.set(id, notice);
+    last.set(id, event);
+    notice.update(values[id] ?? {});
     notice.online(connected);
     notice.show(event);
-    place(spec.props.position).append(notice.element);
+    place(props.position).append(notice.element);
     notice.start();
+    notice.restore(draft);
+  }
+
+  function refresh(id) {
+    const notice = shown.get(id);
+    if (notice && notice.props !== JSON.stringify(propsOf(last.get(id)))) raise(last.get(id));
+    else notice?.update(values[id] ?? {});
   }
 
   return {
@@ -164,7 +189,7 @@ export function notices({ order }) {
       for (const [id, notice] of shown) if (changed || !next.has(id)) notice.remove();
       specs = next;
       connected = true;
-      for (const [id, notice] of shown) { notice.update(values[id] ?? {}); notice.online(true); }
+      for (const [id, notice] of [...shown]) { notice.online(true); refresh(id); }
       // Al abrir la página no salen los avisos de antes; al reconectar, sí los
       // que se hayan perdido.
       if (first) for (const event of state.events) seen.set(event.widget, event.mark);
@@ -172,7 +197,7 @@ export function notices({ order }) {
       first = false;
     },
     happen,
-    update(news) { for (const id of Object.keys(news)) shown.get(id)?.update(news[id]); },
+    update(news) { for (const id of Object.keys(news)) refresh(id); },
     online(now) {
       connected = now;
       for (const notice of shown.values()) notice.online(now);

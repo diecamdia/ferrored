@@ -32,6 +32,11 @@ export function control(element, { operate, disabled, order, id }, { render, ena
     element: wrapper,
     update(next) { state = next; settle(); refresh(); },
     online(now) { connected = now; refresh(); },
+    /** Si hay una orden en marcha: mientras tanto el mando no se cambia. */
+    busy: () => running > 0,
+    /** Lo que dice el aviso de la última orden, si falló. */
+    failure: () => (notice.hidden ? '' : notice.textContent),
+    fail(text) { notice.textContent = text; notice.hidden = false; },
     /** Quita el aviso de la última orden que falló. */
     forget() { notice.hidden = true; },
     /** Manda una orden y espera a saber cómo ha ido. */
@@ -70,8 +75,10 @@ export function button(props, context) {
     own.send({ type, clientX: event.clientX, clientY: event.clientY, bbox: { left, top, right, bottom } });
   };
   if (props.events.includes('click')) element.addEventListener('click', (event) => send(event));
+  let pressed = false;
+  const { busy } = own;
+  own.busy = () => pressed || busy();
   if (props.events.includes('pointerdown') || props.events.includes('pointerup')) {
-    let pressed = false;
     const release = (event) => {
       if (!pressed) return;
       pressed = false;
@@ -204,5 +211,6 @@ export function slider(props, context) {
     send(field.valueAsNumber);
   });
   field?.addEventListener('blur', () => { if (!busy) show(known); });
-  return own;
+  return Object.assign(own, { busy: () => dragging || busy
+    || (field !== null && document.activeElement === field && field.value !== String(known ?? '')) });
 }

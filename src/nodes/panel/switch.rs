@@ -6,8 +6,9 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::control::{Command, Common, Control, receive, sendable, serve, tell};
+use super::control::{Command, Control, sendable, serve};
 use super::layout::{flag, text};
+use super::live::{Live, Widget, tell};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
@@ -17,7 +18,6 @@ use crate::variant;
 use crate::variant::Variant;
 
 struct Switch {
-    common: Common,
     on: TypedValue,
     off: TypedValue,
     passthru: bool,
@@ -26,13 +26,7 @@ struct Switch {
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    Ok(Box::new(SwitchNode(Arc::new(Switch {
-        common: Common::build(cfg, store)?,
-        on: sendable(cfg, "onvalue", json!(true))?,
-        off: sendable(cfg, "offvalue", json!(false))?,
-        passthru: flag(cfg, "passthru", false),
-        decouple: flag(cfg, "decouple", false),
-    }))))
+    Ok(Box::new(SwitchNode(Live::build(cfg, store)?)))
 }
 
 pub fn props(cfg: &NodeConfig) -> Value {
@@ -47,11 +41,36 @@ pub fn props(cfg: &NodeConfig) -> Value {
     })
 }
 
-impl Control for Switch {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for Switch {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[
+            "label",
+            "clickableArea",
+            "passthru",
+            "decouple",
+            "oncolor",
+            "offcolor",
+            "onicon",
+            "officon",
+            "layout",
+        ]
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        Ok(Switch {
+            on: sendable(cfg, "onvalue", json!(true))?,
+            off: sendable(cfg, "offvalue", json!(false))?,
+            passthru: flag(cfg, "passthru", false),
+            decouple: flag(cfg, "decouple", false),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
+}
+
+impl Control for Switch {
     fn command(&self, args: &Value, ctx: &NodeContext) -> Result<Command> {
         let on = args["on"].as_bool().context("falta «on»")?;
         let value = if on { &self.on } else { &self.off };
@@ -70,18 +89,19 @@ impl Control for Switch {
     }
 }
 
-struct SwitchNode(Arc<Switch>);
+struct SwitchNode(Arc<Live<Switch>>);
 
 #[async_trait]
 impl Node for SwitchNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        serve(self.0.clone(), ctx);
+        serve(&self.0, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let switch = &self.0;
-        receive(&mut msg, &switch.common.store, ctx);
+        let live = &self.0;
+        live.receive(&mut msg, ctx);
+        let switch = live.now();
         if let Some(payload) = msg.get("payload") {
             let on = switch.on.eval(&msg, ctx.scopes())?;
             let off = switch.off.eval(&msg, ctx.scopes())?;
@@ -97,11 +117,11 @@ impl Node for SwitchNode {
                 return Ok(());
             };
             msg.set("payload", if state { on } else { off })?;
-            switch.common.show(&**switch, Value::Bool(state), ctx).await;
+            live.show(Value::Bool(state), ctx).await;
         }
-        switch.common.remember(&msg);
+        live.remember(&msg);
         if switch.passthru {
-            switch.common.set_topic(&mut msg, ctx)?;
+            live.set_topic(&mut msg, ctx)?;
             ctx.send(msg).await;
         }
         Ok(())

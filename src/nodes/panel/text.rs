@@ -6,9 +6,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::check_place;
-use super::control::receive;
 use super::layout::{flag, number, text};
+use super::live::{Live, Widget};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
@@ -31,20 +30,31 @@ pub fn readable(value: &Variant) -> String {
 
 struct Text {
     value: TypedValue,
-    store: Arc<Store>,
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    check_place(cfg)?;
-    // Los nodos de versiones viejas no traen `value`: enseñan el payload.
-    let (value, kind) = match (text(cfg, "value"), text(cfg, "valueType")) {
-        (value, kind) if value.is_empty() || kind.is_empty() => ("payload", "msg"),
-        found => found,
-    };
-    Ok(Box::new(Text {
-        value: TypedValue::parse(&json!(value), kind)?,
-        store: store.clone(),
-    }))
+    Ok(Box::new(TextNode(Live::build(cfg, store)?)))
+}
+
+impl Widget for Text {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &["label", "layout", "font", "fontSize", "color"]
+    }
+
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        // Los nodos de versiones viejas no traen `value`: enseñan el payload.
+        let (value, kind) = match (text(cfg, "value"), text(cfg, "valueType")) {
+            (value, kind) if value.is_empty() || kind.is_empty() => ("payload", "msg"),
+            found => found,
+        };
+        Ok(Text {
+            value: TypedValue::parse(&json!(value), kind)?,
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
 }
 
 /// Cómo pintarlo.
@@ -66,36 +76,40 @@ pub fn props(cfg: &NodeConfig) -> Value {
     props
 }
 
-impl Text {
+struct TextNode(Arc<Live<Text>>);
+
+impl TextNode {
     fn show(&self, value: &Variant, ctx: &NodeContext) {
         let mut shown = readable(value);
         if let Some((end, _)) = shown.char_indices().nth(MAX_CHARS) {
             shown.truncate(end);
             shown.push('…');
         }
-        self.store.set(ctx.id(), "value", Value::String(shown));
+        self.0.store.set(ctx.id(), "value", Value::String(shown));
     }
 }
 
 #[async_trait]
-impl Node for Text {
+impl Node for TextNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        self.0.start(ctx);
         // Un valor fijo no espera a ningún mensaje.
-        if let TypedValue::Const(value) = &self.value {
+        if let TypedValue::Const(value) = &self.0.now().value {
             self.show(value, ctx);
         }
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        receive(&mut msg, &self.store, ctx);
-        if let TypedValue::MsgProp(path) = &self.value
+        self.0.receive(&mut msg, ctx);
+        let value = &self.0.now().value;
+        if let TypedValue::MsgProp(path) = value
             && msg.get(path).is_none()
         {
             // Sin valor en el mensaje sigue el que había.
             return Ok(());
         }
-        self.show(&self.value.eval(&msg, ctx.scopes())?, ctx);
+        self.show(&value.eval(&msg, ctx.scopes())?, ctx);
         Ok(())
     }
 }

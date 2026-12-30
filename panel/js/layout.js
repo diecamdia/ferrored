@@ -2,7 +2,7 @@
 
 import { h } from './dom.js';
 import { textOn } from './style.js';
-import { createWidget } from './widgets.js';
+import { live } from './live.js';
 
 const root = document.documentElement;
 
@@ -43,9 +43,10 @@ export function renderPage(page, container, context) {
   const groups = page.groups.map((group) => {
     const disabled = page.disabled || group.disabled;
     const items = group.widgets.map((spec) => {
-      const widget = createWidget(spec, { ...context, disabled });
+      const widget = live(spec, { ...context, disabled });
       widgets.set(spec.id, widget);
-      const box = h('div', { className: 'widget' }, widget.element);
+      const box = h('div', { className: 'widget' });
+      widget.mount(box);
       const { update } = widget;
       widget.update = (state) => {
         // `msg.visible` y `msg.enabled` valen para todos.

@@ -70,6 +70,8 @@ function receive(news) {
   for (const [id, state] of Object.entries(news)) {
     if (state.chart) state.chart = mergePoints(values[id]?.chart, state.chart, limits.get(id));
     if (state.rows) state.rows = mergeRows(values[id]?.rows, state.rows);
+    // Cómo se pinta, si ha cambiado, solo viene la primera vez.
+    state.props ??= values[id]?.props;
     values[id] = state;
   }
 }

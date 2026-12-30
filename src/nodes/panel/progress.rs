@@ -6,20 +6,34 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::check_place;
-use super::control::{receive, tell};
 use super::layout::text;
+use super::live::{Live, Widget, tell};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
 use crate::runtime::{Node, NodeContext};
 use crate::value::to_number;
 
-struct Progress(Arc<Store>);
+struct Progress;
+
+struct ProgressNode(Arc<Live<Progress>>);
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    check_place(cfg)?;
-    Ok(Box::new(Progress(store.clone())))
+    Ok(Box::new(ProgressNode(Live::build(cfg, store)?)))
+}
+
+impl Widget for Progress {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &["label", "color"]
+    }
+
+    fn read(_cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        Ok(Progress)
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
 }
 
 pub fn props(cfg: &NodeConfig) -> Value {
@@ -37,9 +51,14 @@ pub fn props(cfg: &NodeConfig) -> Value {
 }
 
 #[async_trait]
-impl Node for Progress {
+impl Node for ProgressNode {
+    async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        self.0.start(ctx);
+        Ok(())
+    }
+
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        receive(&mut msg, &self.0, ctx);
+        self.0.receive(&mut msg, ctx);
         if let Some(payload) = msg.get("payload") {
             let blank = payload.is_null() || payload.as_str().is_some_and(|t| t.trim().is_empty());
             let value = to_number(payload);
@@ -47,7 +66,7 @@ impl Node for Progress {
                 tell(ctx, "msg.payload no es un número");
             } else {
                 let value = value.clamp(0.0, 100.0);
-                self.0.set(ctx.id(), "value", json!(value));
+                self.0.store.set(ctx.id(), "value", json!(value));
             }
         }
         Ok(())

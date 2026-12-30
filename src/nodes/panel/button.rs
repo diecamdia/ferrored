@@ -6,8 +6,9 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::control::{Command, Common, Control, receive, sendable, serve};
+use super::control::{Command, Control, sendable, serve};
 use super::layout::{flag, text};
+use super::live::{Live, Widget};
 use super::store::Store;
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
@@ -29,24 +30,13 @@ const EVENTS: [(&str, &str, bool, &str); 3] = [
 ];
 
 struct Button {
-    common: Common,
     /// El valor de cada evento de [`EVENTS`] que se atiende.
     values: [Option<TypedValue>; 3],
     emulate_click: bool,
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    let mut values = [const { None }; 3];
-    for (value, (_, enable, default, payload)) in values.iter_mut().zip(EVENTS) {
-        if flag(cfg, enable, default) {
-            *value = Some(sendable(cfg, payload, json!(""))?);
-        }
-    }
-    Ok(Box::new(ButtonNode(Arc::new(Button {
-        common: Common::build(cfg, store)?,
-        values,
-        emulate_click: flag(cfg, "emulateClick", false),
-    }))))
+    Ok(Box::new(ButtonNode(Live::build(cfg, store)?)))
 }
 
 pub fn props(cfg: &NodeConfig) -> Value {
@@ -75,11 +65,37 @@ impl Button {
     }
 }
 
-impl Control for Button {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for Button {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[
+            "label",
+            "icon",
+            "iconPosition",
+            "buttonColor",
+            "textColor",
+            "iconColor",
+        ]
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        let mut values = [const { None }; 3];
+        for (value, (_, enable, default, payload)) in values.iter_mut().zip(EVENTS) {
+            if flag(cfg, enable, default) {
+                *value = Some(sendable(cfg, payload, json!(""))?);
+            }
+        }
+        Ok(Button {
+            values,
+            emulate_click: flag(cfg, "emulateClick", false),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
+}
+
+impl Control for Button {
     fn command(&self, args: &Value, ctx: &NodeContext) -> Result<Command> {
         let kind = args["type"].as_str().unwrap_or_default();
         let Some(value) = self.value(kind) else {
@@ -106,18 +122,18 @@ impl Control for Button {
     }
 }
 
-struct ButtonNode(Arc<Button>);
+struct ButtonNode(Arc<Live<Button>>);
 
 #[async_trait]
 impl Node for ButtonNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        serve(self.0.clone(), ctx);
+        serve(&self.0, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let button = &self.0;
-        receive(&mut msg, &button.common.store, ctx);
+        self.0.receive(&mut msg, ctx);
+        let button = self.0.now();
         let Some(click) = button.value("click").filter(|_| button.emulate_click) else {
             return Ok(());
         };
@@ -129,7 +145,7 @@ impl Node for ButtonNode {
             msg.set("_event.type", "inject")?;
         }
         msg.set("payload", payload)?;
-        button.common.set_topic(&mut msg, ctx)?;
+        self.0.set_topic(&mut msg, ctx)?;
         ctx.send(msg).await;
         Ok(())
     }

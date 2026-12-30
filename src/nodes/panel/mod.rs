@@ -15,6 +15,8 @@
 //! Los que no están soportados dejan un recuadro que lo dice, sin impedir el
 //! despliegue.
 //!
+//! Casi todos se pueden cambiar con `msg.ui_update` (ver `live`).
+//!
 //! Cada widget apunta lo que tiene que enseñar en un [`Store`] que sobrevive a
 //! los despliegues, y el `ui-base` sirve la página y manda los cambios a los
 //! navegadores conectados (ver `server`), en el mismo servidor que los
@@ -29,6 +31,7 @@ mod gauge;
 mod history;
 mod inputs;
 mod layout;
+mod live;
 mod notification;
 mod progress;
 mod rows;

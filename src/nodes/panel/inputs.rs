@@ -9,8 +9,9 @@ use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::control::{Command, Common, Control, receive, serve, tell};
+use super::control::{Command, Control, serve};
 use super::layout::{flag, number, text};
+use super::live::{Live, Widget, tell};
 use super::slider::plain;
 use super::store::Store;
 use super::text::{MAX_CHARS, readable};
@@ -122,19 +123,12 @@ fn shaped(text: &str, shape: &str) -> bool {
 }
 
 struct TextInput {
-    common: Common,
     mode: Mode,
     passthru: bool,
 }
 
 pub fn build_text(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    let name = text(cfg, "mode");
-    let mode = Mode::parse(name).with_context(|| format!("el tipo «{name}» no está soportado"))?;
-    Ok(Box::new(TextNode(Arc::new(TextInput {
-        common: Common::build(cfg, store)?,
-        mode,
-        passthru: flag(cfg, "passthru", false),
-    }))))
+    Ok(Box::new(TextNode(Live::build(cfg, store)?)))
 }
 
 /// Lo que comparten las descripciones de los dos.
@@ -167,20 +161,50 @@ pub fn text_props(cfg: &NodeConfig) -> Value {
     props
 }
 
-impl Control for TextInput {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for TextInput {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[
+            "label",
+            "mode",
+            "clearable",
+            "icon",
+            "iconPosition",
+            "iconInnerPosition",
+        ]
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        let name = text(cfg, "mode");
+        let mode = Mode::parse(name);
+        Ok(TextInput {
+            mode: mode.with_context(|| format!("el tipo «{name}» no está soportado"))?,
+            passthru: flag(cfg, "passthru", false),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        text_props(cfg)
+    }
+
+    /// Si antes no era de contraseña, lo que se veía deja de verse.
+    fn settle(&self, store: &Store, id: &str) {
+        if self.mode == Mode::Password && store.get(id, "value").is_some() {
+            store.set(id, "value", json!(""));
+        }
+    }
+}
+
+impl Control for TextInput {
     fn command(&self, args: &Value, _ctx: &NodeContext) -> Result<Command> {
         let value = args.get("value").context("falta «value»")?;
         // Nulo es haberlo borrado con el aspa.
         if !value.is_null() {
             self.mode.check(value.as_str().context("falta un texto")?)?;
         }
-        let shown = match self.mode {
-            Mode::Password => json!(""),
-            _ => json!(value.as_str().unwrap_or_default()),
+        let shown = if self.hides(args) {
+            json!("")
+        } else {
+            json!(value.as_str().unwrap_or_default())
         };
         Ok(Command {
             payload: value.clone().into(),
@@ -189,31 +213,35 @@ impl Control for TextInput {
         })
     }
 
-    fn logged(&self, payload: &Variant) -> String {
-        match self.mode {
-            Mode::Password => HIDDEN.into(),
-            _ => payload.to_json().to_string(),
+    fn logged(&self, payload: &Variant, args: &Value) -> String {
+        if self.hides(args) {
+            HIDDEN.into()
+        } else {
+            payload.to_json().to_string()
         }
     }
 }
 
-struct TextNode(Arc<TextInput>);
+impl TextInput {
+    /// Si lo escrito es una contraseña, aquí o en la pantalla que lo manda.
+    fn hides(&self, args: &Value) -> bool {
+        self.mode == Mode::Password || args["secret"] == true
+    }
+}
+
+struct TextNode(Arc<Live<TextInput>>);
 
 #[async_trait]
 impl Node for TextNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        // Si antes no era de contraseña, lo que se veía deja de verse.
-        let store = &self.0.common.store;
-        if self.0.mode == Mode::Password && store.get(ctx.id(), "value").is_some() {
-            store.set(ctx.id(), "value", json!(""));
-        }
-        serve(self.0.clone(), ctx);
+        serve(&self.0, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let input = &self.0;
-        receive(&mut msg, &input.common.store, ctx);
+        let live = &self.0;
+        live.receive(&mut msg, ctx);
+        let input = live.now();
         if let Some(payload) = msg.get("payload") {
             let mut shown = match input.mode {
                 Mode::Password => String::new(),
@@ -226,9 +254,9 @@ impl Node for TextNode {
                     &format!("msg.payload pasa de {MAX_CHARS} caracteres: se corta"),
                 );
             }
-            input.common.show(&**input, json!(shown), ctx).await;
+            live.show(json!(shown), ctx).await;
         }
-        input.common.remember(&msg);
+        live.remember(&msg);
         if input.passthru {
             ctx.send(msg).await;
         }
@@ -237,25 +265,13 @@ impl Node for TextNode {
 }
 
 struct NumberInput {
-    common: Common,
     min: Option<f64>,
     max: Option<f64>,
     passthru: bool,
 }
 
 pub fn build_number(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    let (min, max) = (number(cfg, "min"), number(cfg, "max"));
-    if let (Some(min), Some(max)) = (min, max)
-        && min > max
-    {
-        bail!("el mínimo ({min}) no puede ser mayor que el máximo ({max})");
-    }
-    Ok(Box::new(NumberNode(Arc::new(NumberInput {
-        common: Common::build(cfg, store)?,
-        min,
-        max,
-        passthru: flag(cfg, "passthru", false),
-    }))))
+    Ok(Box::new(NumberNode(Live::build(cfg, store)?)))
 }
 
 pub fn number_props(cfg: &NodeConfig) -> Value {
@@ -272,11 +288,41 @@ pub fn number_props(cfg: &NodeConfig) -> Value {
     props
 }
 
-impl Control for NumberInput {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for NumberInput {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[
+            "label",
+            "min",
+            "max",
+            "step",
+            "clearable",
+            "icon",
+            "iconPosition",
+            "iconInnerPosition",
+            "spinner",
+        ]
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        let (min, max) = (number(cfg, "min"), number(cfg, "max"));
+        if let (Some(min), Some(max)) = (min, max)
+            && min > max
+        {
+            bail!("el mínimo ({min}) no puede ser mayor que el máximo ({max})");
+        }
+        Ok(NumberInput {
+            min,
+            max,
+            passthru: flag(cfg, "passthru", false),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        number_props(cfg)
+    }
+}
+
+impl Control for NumberInput {
     fn command(&self, args: &Value, _ctx: &NodeContext) -> Result<Command> {
         let given = args.get("value").context("falta «value»")?;
         // Nulo es dejarlo vacío.
@@ -297,31 +343,32 @@ impl Control for NumberInput {
     }
 }
 
-struct NumberNode(Arc<NumberInput>);
+struct NumberNode(Arc<Live<NumberInput>>);
 
 #[async_trait]
 impl Node for NumberNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        serve(self.0.clone(), ctx);
+        serve(&self.0, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let input = &self.0;
-        receive(&mut msg, &input.common.store, ctx);
+        let live = &self.0;
+        live.receive(&mut msg, ctx);
+        let input = live.now();
         if let Some(payload) = msg.get("payload") {
             let blank = payload.is_null() || payload.as_str().is_some_and(|t| t.trim().is_empty());
             let value = to_number(payload);
             if blank {
-                input.common.show(&**input, Value::Null, ctx).await;
+                live.show(Value::Null, ctx).await;
             } else if value.is_finite() {
-                input.common.show(&**input, plain(value), ctx).await;
+                live.show(plain(value), ctx).await;
             } else {
                 tell(ctx, "msg.payload no es un número");
             }
         }
-        input.common.set_topic(&mut msg, ctx)?;
-        input.common.remember(&msg);
+        live.set_topic(&mut msg, ctx)?;
+        live.remember(&msg);
         if input.passthru {
             ctx.send(msg).await;
         }

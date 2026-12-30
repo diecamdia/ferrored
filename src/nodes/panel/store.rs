@@ -51,6 +51,11 @@ struct Entry {
     history: Option<History>,
     /// Las filas, si es una tabla.
     rows: Option<Rows>,
+    /// Lo que ha cambiado `msg.ui_update` de su configuración.
+    updates: Map<String, Value>,
+    /// Cómo pintarlo, si `msg.ui_update` lo ha cambiado, y el número de ese
+    /// cambio: puede ser grande y solo se manda cuando es nuevo.
+    props: Option<(Value, u64)>,
     /// El número del último cambio de este widget.
     changed: u64,
 }
@@ -123,6 +128,24 @@ impl Store {
 
     pub(super) fn get(&self, id: &str, key: &str) -> Option<Value> {
         self.lock().get(id)?.state.get(key).cloned()
+    }
+
+    /// Lo que ha cambiado `msg.ui_update` de la configuración de un widget.
+    pub(super) fn updates(&self, id: &str) -> Map<String, Value> {
+        let entries = self.lock();
+        entries
+            .get(id)
+            .map(|e| e.updates.clone())
+            .unwrap_or_default()
+    }
+
+    /// Guarda lo que ha cambiado `msg.ui_update` y cómo se pinta con ello.
+    pub(super) fn set_updates(&self, id: &str, updates: Map<String, Value>, props: Option<Value>) {
+        let mut entries = self.lock();
+        let entry = entries.entry(id.to_string()).or_default();
+        entry.updates = updates;
+        let version = self.touch(entry);
+        entry.props = props.map(|props| (props, version));
     }
 
     /// Deshace un [`Store::set`] que devolvió `version`, salvo que el widget
@@ -199,6 +222,9 @@ impl Store {
                 }
                 if let Some(rows) = &entry.rows {
                     state.insert("rows".into(), rows.update(since));
+                }
+                if let Some((props, _)) = entry.props.as_ref().filter(|(_, at)| *at > since) {
+                    state.insert("props".into(), props.clone());
                 }
                 (id.clone(), Value::Object(state))
             })

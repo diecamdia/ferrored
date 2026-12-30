@@ -9,19 +9,18 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 use tracing::{info, warn};
 
 use super::layout::text;
-use super::store::Store;
+use super::live::{Live, Widget};
 use crate::flow::NodeConfig;
 use crate::msg::Msg;
 use crate::runtime::NodeContext;
 use crate::value::TypedValue;
-use crate::variant;
-use crate::variant::{Object, Variant};
+use crate::variant::Variant;
 
 /// Lo que puede tardar una orden en llegar al flujo.
 pub const ORDER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -78,9 +77,7 @@ pub struct Command {
 }
 
 /// Un widget que manda.
-pub trait Control: Send + Sync + 'static {
-    fn common(&self) -> &Common;
-
+pub trait Control: Widget {
     /// Comprueba lo que manda la página y dice qué hacer. No puede fiarse de
     /// nada: quien llega al WebSocket puede escribir lo que quiera.
     fn command(&self, args: &Value, ctx: &NodeContext) -> Result<Command>;
@@ -91,8 +88,9 @@ pub trait Control: Send + Sync + 'static {
     }
 
     /// Lo que se apunta en el registro de lo que se ha mandado: todo, salvo lo
-    /// que se escribe en un campo de contraseña.
-    fn logged(&self, payload: &Variant) -> String {
+    /// que se escribe en un campo de contraseña. La página dice en
+    /// `args.secret` qué lo era en su pantalla, por si acaba de dejar de serlo.
+    fn logged(&self, payload: &Variant, _args: &Value) -> String {
         payload.to_json().to_string()
     }
 
@@ -103,58 +101,10 @@ pub trait Control: Send + Sync + 'static {
     }
 }
 
-/// Lo que tienen todos los que mandan.
-pub struct Common {
-    pub store: Arc<Store>,
-    topic: Option<TypedValue>,
-    /// El último mensaje, sin su payload: como en Dashboard 2, lo que se manda
-    /// lleva sus demás propiedades.
-    last: Mutex<Object>,
-}
-
-impl Common {
-    pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Common> {
-        super::check_place(cfg)?;
-        let topic = match (text(cfg, "topic"), text(cfg, "topicType")) {
-            ("", "") => None,
-            (topic, "") => Some(TypedValue::parse(&json!(topic), "str")?),
-            (topic, kind) => Some(TypedValue::parse(&json!(topic), kind)?),
-        };
-        Ok(Common {
-            store: store.clone(),
-            topic,
-            last: Mutex::default(),
-        })
-    }
-
-    pub fn set_topic(&self, msg: &mut Msg, ctx: &NodeContext) -> Result<()> {
-        self.set_topic_from(msg, None, ctx)
-    }
-
-    /// Igual, pero si el tema es una propiedad de un mensaje, la de `source`.
-    fn set_topic_from(&self, msg: &mut Msg, source: Option<&Msg>, ctx: &NodeContext) -> Result<()> {
-        if let Some(topic) = &self.topic {
-            let topic = match topic.eval(source.unwrap_or(msg), ctx.scopes())? {
-                Variant::Null => Variant::from(""),
-                topic => topic,
-            };
-            msg.set("topic", topic)?;
-        }
-        Ok(())
-    }
-
-    /// Guarda las propiedades de `msg` para la próxima orden.
-    pub fn remember(&self, msg: &Msg) {
-        let mut last = msg.as_object().clone();
-        for own in ["_msgid", "_client", "payload"] {
-            last.shift_remove(own);
-        }
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = last;
-    }
-
+impl<T: Control> Live<T> {
     /// Cambia lo que enseña el widget, y su estado en el editor.
-    pub async fn show(&self, control: &impl Control, state: Value, ctx: &NodeContext) {
-        let status = control.status(&state);
+    pub async fn show(&self, state: Value, ctx: &NodeContext) {
+        let status = self.now().status(&state);
         self.store.set(ctx.id(), "value", state);
         if let Some(status) = status {
             ctx.status(status).await;
@@ -162,8 +112,11 @@ impl Common {
     }
 }
 
-/// Atiende las órdenes de un widget hasta que se para el despliegue.
-pub fn serve(control: Arc<impl Control>, ctx: &NodeContext) {
+/// Pone en marcha un widget y atiende sus órdenes hasta que se para el
+/// despliegue.
+pub fn serve(live: &Arc<Live<impl Control>>, ctx: &NodeContext) {
+    live.start(ctx);
+    let live = live.clone();
     let (sender, mut orders) = mpsc::channel(MAX_QUEUED);
     Controls::of(ctx)
         .lock()
@@ -171,7 +124,7 @@ pub fn serve(control: Arc<impl Control>, ctx: &NodeContext) {
     let own = ctx.clone();
     ctx.spawn(async move {
         while let Some(order) = orders.recv().await {
-            let result = carry_out(&*control, &order, &own).await;
+            let result = carry_out(&live, &order, &own).await;
             if let Err(reason) = &result {
                 warn!(
                     "panel: {} no ha podido mandar en «{}»: {reason}",
@@ -185,29 +138,30 @@ pub fn serve(control: Arc<impl Control>, ctx: &NodeContext) {
     });
 }
 
-async fn carry_out(control: &impl Control, order: &Order, ctx: &NodeContext) -> Result<(), String> {
+async fn carry_out(
+    live: &Live<impl Control>,
+    order: &Order,
+    ctx: &NodeContext,
+) -> Result<(), String> {
     if Instant::now() >= order.expires {
         return Err("ha llegado tarde".into());
     }
-    let common = control.common();
+    // La misma para toda la orden, aunque `msg.ui_update` la cambie a medias.
+    let control = live.now();
     let command = control
         .command(&order.args, ctx)
         .map_err(|e| format!("{e:#}"))?;
-    let last = || {
-        let last = common.last.lock().unwrap_or_else(|e| e.into_inner());
-        Msg::from_object(last.clone())
-    };
-    let mut msg = command.msg.unwrap_or_else(last);
-    let topic_source = control.topic_from_last().then(last);
+    let mut msg = command.msg.unwrap_or_else(|| live.last());
+    let topic_source = control.topic_from_last().then(|| live.last());
     let fill = |msg: &mut Msg| -> Result<()> {
         msg.set("payload", command.payload.clone())?;
         if order.client != Variant::Null {
             msg.set("_client", order.client.clone())?;
         }
-        common.set_topic_from(msg, topic_source.as_ref(), ctx)
+        live.set_topic_from(msg, topic_source.as_ref(), ctx)
     };
     fill(&mut msg).map_err(|e| format!("{e:#}"))?;
-    let mut value = control.logged(&command.payload);
+    let mut value = control.logged(&command.payload, &order.args);
     if let Some((end, _)) = value.char_indices().nth(MAX_LOGGED) {
         value.truncate(end);
         value.push('…');
@@ -216,8 +170,8 @@ async fn carry_out(control: &impl Control, order: &Order, ctx: &NodeContext) -> 
     // El estado cambia antes de enviar: si el flujo contesta enseguida con otro
     // valor, ese tiene que quedar encima.
     let undo = command.state.map(|state| {
-        let before = common.store.get(ctx.id(), "value");
-        let version = common.store.set(ctx.id(), "value", state.clone());
+        let before = live.store.get(ctx.id(), "value");
+        let version = live.store.set(ctx.id(), "value", state.clone());
         (before, version, state)
     });
     if timeout_at(order.expires, ctx.send(msg.clone()))
@@ -225,54 +179,18 @@ async fn carry_out(control: &impl Control, order: &Order, ctx: &NodeContext) -> 
         .is_err()
     {
         if let Some((before, version, _)) = undo {
-            common.store.restore(ctx.id(), "value", before, version);
+            live.store.restore(ctx.id(), "value", before, version);
         }
         return Err("el flujo está saturado y no se sabe si le ha llegado".into());
     }
     info!("panel: {} manda {value} en «{}»", order.from, ctx.label());
     if let Some((_, _, state)) = undo {
-        common.remember(&msg);
+        live.remember(&msg);
         if let Some(status) = control.status(&state) {
             ctx.status(status).await;
         }
     }
     Ok(())
-}
-
-/// Lo que todos los widgets hacen con un mensaje que llega: quitar lo que es de
-/// una petición HTTP y atender a `msg.enabled` y `msg.visible`.
-pub fn receive(msg: &mut Msg, store: &Store, ctx: &NodeContext) {
-    msg.remove("req");
-    msg.remove("res");
-    for key in ["enabled", "visible"] {
-        if let Some(value) = msg.get(key) {
-            store.set(ctx.id(), key, Value::Bool(is_on(value)));
-        }
-    }
-    if msg.get("ui_update").is_some() {
-        tell(ctx, "msg.ui_update no está soportado todavía");
-    }
-}
-
-/// `false`, 0, nada y el texto «false» apagan; lo demás enciende.
-fn is_on(value: &Variant) -> bool {
-    match value {
-        Variant::Bool(value) => *value,
-        Variant::Null => false,
-        Variant::String(text) => !text.is_empty() && text != "false",
-        Variant::Number(n) => n.as_f64() != Some(0.0),
-        _ => true,
-    }
-}
-
-/// Un aviso, como `node.warn()`: al registro y a la barra de depuración, sin
-/// pasar por los `catch`.
-pub fn tell(ctx: &NodeContext, text: &str) {
-    warn!("[{}] {text}", ctx.label());
-    ctx.publish(
-        "debug",
-        || variant!({"id": ctx.id(), "name": ctx.name(), "level": 30, "msg": text}),
-    );
 }
 
 /// Un valor de los que manda un widget: todos los tipos menos los que salen de

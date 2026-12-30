@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tracing::warn;
 
-use super::control::{Command, Common, Control, receive, serve, tell};
+use super::control::{Command, Control, serve};
 use super::inputs::{HIDDEN, Mode};
 use super::layout::{flag, number, text};
+use super::live::{Live, Widget, receive, tell};
 use super::store::Store;
 use super::text::{MAX_CHARS, readable};
 use crate::flow::NodeConfig;
@@ -34,10 +35,9 @@ const POSITIONS: &[&str] = &[
 /// Los avisos de los que se recuerda el mensaje, para contestar con él.
 const MAX_REMEMBERED: usize = 50;
 
-struct Notice {
-    common: Common,
-    /// Los últimos avisos: su número y las propiedades de su mensaje.
-    sent: Mutex<VecDeque<(u32, Msg)>>,
+/// Con qué se puede contestar a un aviso.
+#[derive(Clone, Copy)]
+struct Rules {
     dismiss: bool,
     confirm: bool,
     expires: bool,
@@ -45,8 +45,23 @@ struct Notice {
     input: Option<Mode>,
 }
 
+/// Un aviso que ha salido.
+struct Sent {
+    mark: u32,
+    /// Las propiedades de su mensaje.
+    msg: Msg,
+    /// Las suyas, si `msg.ui_update` lo ha cambiado solo para una pantalla.
+    rules: Option<Rules>,
+}
+
+struct Notice {
+    rules: Rules,
+    /// Los últimos avisos.
+    sent: Arc<Mutex<VecDeque<Sent>>>,
+}
+
 struct NoticeNode {
-    notice: Arc<Notice>,
+    live: Arc<Live<Notice>>,
     /// Si `msg._client` elige la pantalla (`acceptsClientConfig` del panel).
     scoped: bool,
     /// Lo del último mensaje que traía texto: un `msg.show` vuelve a enseñarlo.
@@ -68,32 +83,8 @@ fn accepts_client(cfg: &NodeConfig) -> bool {
 }
 
 pub fn build(cfg: &NodeConfig, store: &Arc<Store>) -> Result<Box<dyn Node>> {
-    let input = if flag(cfg, "showInput", false) {
-        let name = text(cfg, "inputType");
-        let mode = Mode::parse(name);
-        Some(mode.with_context(|| format!("el tipo «{name}» no está soportado"))?)
-    } else {
-        None
-    };
-    if flag(cfg, "raw", false) {
-        warn!("[{}] el HTML del aviso se enseña como texto", cfg.label());
-    }
-    let position = text(cfg, "position");
-    if !position.is_empty() && !POSITIONS.contains(&position) {
-        warn!(
-            "[{}] position «{position}» no está soportado: sale arriba a la derecha",
-            cfg.label()
-        );
-    }
     Ok(Box::new(NoticeNode {
-        notice: Arc::new(Notice {
-            common: Common::build(cfg, store)?,
-            sent: Mutex::default(),
-            dismiss: flag(cfg, "allowDismiss", true),
-            confirm: flag(cfg, "allowConfirm", false),
-            expires: seconds(cfg) > 0.0,
-            input,
-        }),
+        live: Live::build(cfg, store)?,
         scoped: accepts_client(cfg),
         text: String::new(),
         answer: Msg::new(),
@@ -110,6 +101,7 @@ pub fn props(cfg: &NodeConfig) -> Value {
     json!({
         "position": if POSITIONS.contains(&position) { position } else { POSITIONS[0] },
         "color": if flag(cfg, "colorDefault", true) { "" } else { text(cfg, "color") },
+        "barColor": text(cfg, "progressColor"),
         "seconds": seconds(cfg),
         "countdown": flag(cfg, "showCountdown", true),
         "dismiss": flag(cfg, "allowDismiss", true).then(|| own("dismissText", "Cerrar")),
@@ -121,7 +113,7 @@ pub fn props(cfg: &NodeConfig) -> Value {
 }
 
 impl Notice {
-    fn sent(&self) -> MutexGuard<'_, VecDeque<(u32, Msg)>> {
+    fn sent(&self) -> MutexGuard<'_, VecDeque<Sent>> {
         self.sent.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -143,26 +135,79 @@ impl Notice {
     }
 }
 
-impl Control for Notice {
-    fn common(&self) -> &Common {
-        &self.common
+impl Widget for Notice {
+    fn updates(_kind: &str) -> &'static [&'static str] {
+        &[
+            "allowConfirm",
+            "allowDismiss",
+            "showInput",
+            "inputType",
+            "inputLabel",
+            "color",
+            "progressColor",
+            "confirmText",
+            "dismissText",
+            "displayTime",
+            "position",
+            "raw",
+            "showCountdown",
+        ]
     }
 
+    fn read(cfg: &NodeConfig, _store: &Arc<Store>) -> Result<Self> {
+        let input = if flag(cfg, "showInput", false) {
+            let name = text(cfg, "inputType");
+            let mode = Mode::parse(name);
+            Some(mode.with_context(|| format!("el tipo «{name}» no está soportado"))?)
+        } else {
+            None
+        };
+        if flag(cfg, "raw", false) {
+            warn!("[{}] el HTML del aviso se enseña como texto", cfg.label());
+        }
+        let position = text(cfg, "position");
+        if !position.is_empty() && !POSITIONS.contains(&position) {
+            warn!(
+                "[{}] position «{position}» no está soportado: sale arriba a la derecha",
+                cfg.label()
+            );
+        }
+        Ok(Notice {
+            rules: Rules {
+                dismiss: flag(cfg, "allowDismiss", true),
+                confirm: flag(cfg, "allowConfirm", false),
+                expires: seconds(cfg) > 0.0,
+                input,
+            },
+            sent: Arc::default(),
+        })
+    }
+
+    fn props(cfg: &NodeConfig) -> Value {
+        props(cfg)
+    }
+
+    fn inherit(&mut self, old: &Self) {
+        self.sent = old.sent.clone();
+    }
+}
+
+impl Control for Notice {
     fn command(&self, args: &Value, _ctx: &NodeContext) -> Result<Command> {
         let mark = args["mark"].as_u64();
-        let msg = self
+        let (msg, rules) = self
             .sent()
             .iter()
-            .find(|(own, _)| Some(u64::from(*own)) == mark)
-            .map(|(_, msg)| msg.clone())
+            .find(|sent| Some(u64::from(sent.mark)) == mark)
+            .map(|sent| (sent.msg.clone(), sent.rules.unwrap_or(self.rules)))
             .context("ese aviso ya no está")?;
         let close = args["close"].as_str().unwrap_or_default();
-        let payload = match (close, self.input) {
+        let payload = match (close, rules.input) {
             // Con un campo, Intro confirma aunque no haya botón.
             ("confirm_clicked", Some(mode)) => self.read(mode, &args["value"])?,
-            ("confirm_clicked", None) if self.confirm => json!(close),
-            ("dismiss_clicked", _) if self.dismiss => json!(close),
-            ("timeout", _) if self.expires => json!(close),
+            ("confirm_clicked", None) if rules.confirm => json!(close),
+            ("dismiss_clicked", _) if rules.dismiss => json!(close),
+            ("timeout", _) if rules.expires => json!(close),
             ("input_msg", _) => json!(close),
             _ => bail!("el aviso no atiende a «{close}»"),
         };
@@ -173,10 +218,11 @@ impl Control for Notice {
         })
     }
 
-    fn logged(&self, payload: &Variant) -> String {
+    fn logged(&self, payload: &Variant, args: &Value) -> String {
         let shown = payload.to_json();
         let ours = ["dismiss_clicked", "timeout", "input_msg"].iter();
-        if self.input == Some(Mode::Password) && !ours.clone().any(|name| shown == *name) {
+        let secret = self.rules.input == Some(Mode::Password) || args["secret"] == true;
+        if secret && !ours.clone().any(|name| shown == *name) {
             HIDDEN.into()
         } else {
             shown.to_string()
@@ -184,16 +230,47 @@ impl Control for Notice {
     }
 }
 
+impl NoticeNode {
+    /// Cómo queda el aviso con unos cambios que son solo para una pantalla.
+    fn changed(&self, update: &Map<String, Value>, ctx: &NodeContext) -> Result<(Rules, Value)> {
+        let mut all = self.live.store.updates(ctx.id());
+        all.extend(update.clone());
+        let (notice, props) = self.live.with(&all)?;
+        Ok((notice.rules, props))
+    }
+}
+
 #[async_trait]
 impl Node for NoticeNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
-        serve(self.notice.clone(), ctx);
+        serve(&self.live, ctx);
         Ok(())
     }
 
     async fn on_msg(&mut self, mut msg: Msg, ctx: &NodeContext) -> Result<()> {
-        let store = &self.notice.common.store;
+        let store = &self.live.store;
         receive(&mut msg, store, ctx);
+        let target = |name: &str| {
+            msg.get(&format!("_client.{name}"))
+                .filter(|id| self.scoped && !id.is_null())
+        };
+        let screen = target("socketId")
+            .and_then(Variant::as_str)
+            .map(str::to_string);
+        let unknown = screen.is_none() && target("clientId").is_some();
+        // Como en Dashboard 2, lo que cambia para una pantalla no se guarda.
+        let mut own = None;
+        if let Some(update) = msg.get("ui_update").filter(|_| !unknown) {
+            let update = self.live.understood(update, ctx);
+            if screen.is_none() {
+                self.live.update(&update, ctx);
+            } else {
+                match self.changed(&update, ctx) {
+                    Ok(changed) => own = Some(changed),
+                    Err(reason) => tell(ctx, &format!("msg.ui_update no vale: {reason:#}")),
+                }
+            }
+        }
         let payload = msg.get("payload");
         let open = match msg.get("show") {
             Some(Variant::Bool(true)) => Some(true),
@@ -215,20 +292,19 @@ impl Node for NoticeNode {
             }
         }
         if let Some(open) = open {
-            let target = |name: &str| {
-                msg.get(&format!("_client.{name}"))
-                    .filter(|id| !id.is_null())
-            };
-            let screen = target("socketId")
-                .and_then(Variant::as_str)
-                .map(str::to_string);
-            if self.scoped && screen.is_none() && target("clientId").is_some() {
+            if unknown {
                 tell(ctx, "msg._client.clientId no está soportado: usa socketId");
             } else {
-                let body = json!({"open": open, "text": self.text});
-                let mut sent = self.notice.sent();
-                let mark = store.emit(ctx.id(), screen.filter(|_| self.scoped), body);
-                sent.push_back((mark, self.answer.clone()));
+                let (rules, props) = own.unzip();
+                let body = json!({"open": open, "text": self.text, "props": props});
+                let notice = self.live.now();
+                let mut sent = notice.sent();
+                let mark = store.emit(ctx.id(), screen, body);
+                sent.push_back(Sent {
+                    mark,
+                    msg: self.answer.clone(),
+                    rules,
+                });
                 if sent.len() > MAX_REMEMBERED {
                     sent.pop_front();
                 }
