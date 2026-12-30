@@ -1,0 +1,92 @@
+{
+  "type": "mqtt-broker",
+  "config": true,
+  "caption": "{broker}:{port}",
+  "help": "La conexión con un broker MQTT, que comparten todos los nodos que lo eligen.",
+  "defaults": {
+    "name": "",
+    "broker": "",
+    "port": 1883,
+    "tls": "",
+    "clientid": "",
+    "autoConnect": true,
+    "usetls": false,
+    "verifyservercert": false,
+    "compatmode": false,
+    "protocolVersion": 4,
+    "keepalive": 60,
+    "cleansession": true,
+    "autoUnsubscribe": true,
+    "birthTopic": "",
+    "birthQos": "0",
+    "birthRetain": "false",
+    "birthPayload": "",
+    "birthMsg": {},
+    "closeTopic": "",
+    "closeQos": "0",
+    "closeRetain": "false",
+    "closePayload": "",
+    "closeMsg": {},
+    "willTopic": "",
+    "willQos": "0",
+    "willRetain": "false",
+    "willPayload": "",
+    "willMsg": {},
+    "userProps": "",
+    "sessionExpiry": 0
+  },
+  "fields": [
+    {"name": "broker", "label": "Servidor", "kind": "text", "required": true, "placeholder": "nombre o dirección IP"},
+    {"name": "port", "label": "Puerto", "kind": "number", "text": true, "min": 1, "max": 65535, "step": 1, "help": "1883 sin cifrar y 8883 con TLS."},
+    {"name": "usetls", "label": "Conexión cifrada (TLS)", "kind": "bool", "needs": "tls-config"},
+    {"name": "tls", "label": "Certificados", "kind": "node", "type": "tls-config", "when": {"usetls": [true]}, "optional": "Ninguno: cifra sin comprobar el servidor"},
+    {"name": "user", "label": "Usuario", "kind": "text", "credential": true},
+    {"name": "password", "label": "Contraseña", "kind": "secret"},
+    {"name": "protocolVersion", "label": "Versión de MQTT", "kind": "select", "options": [["4", "3.1.1"], ["5", "5"]]},
+    {"name": "clientid", "label": "Id de cliente", "kind": "text", "more": true, "placeholder": "uno al azar", "help": "No puede haber dos conexiones con el mismo en un broker."},
+    {"name": "keepalive", "label": "Comprobar la conexión cada (s)", "kind": "number", "text": true, "min": 1, "step": 1, "more": true},
+    {"name": "cleansession", "label": "Sesión limpia", "kind": "bool", "more": true, "help": "Al conectar no se recibe lo publicado mientras no había conexión. Sin ella hace falta un id de cliente."},
+    {"name": "sessionExpiry", "label": "La sesión caduca a los (s)", "kind": "number", "text": true, "min": 0, "step": 1, "when": {"protocolVersion": ["5"]}, "more": true, "help": "Con 0, al desconectar."},
+    {"name": "userProps", "label": "Propiedades de usuario", "kind": "text", "json": true, "placeholder": "{\"clave\": \"valor\"}", "when": {"protocolVersion": ["5"]}, "more": true},
+    {"kind": "section", "label": "Mensaje al conectar", "more": true, "fields": [
+      {"name": "birthTopic", "label": "Tema", "kind": "text", "help": "Vacío, no se envía."},
+      {"name": "birthPayload", "label": "Contenido", "kind": "text"},
+      {"name": "birthQos", "label": "QoS", "kind": "select", "options": [["0", "0: como mucho una vez"], ["1", "1: al menos una vez"], ["2", "2: exactamente una vez"]]},
+      {"name": "birthRetain", "label": "Lo retiene el broker", "kind": "select", "options": [["false", "No"], ["true", "Sí"]]},
+      {"name": "birthMsg", "label": "MQTT 5", "kind": "object", "when": {"protocolVersion": ["5"]}, "fields": [
+        {"name": "contentType", "label": "Tipo de contenido", "kind": "text", "placeholder": "application/json"},
+        {"name": "respTopic", "label": "Tema de respuesta", "kind": "text"},
+        {"name": "correl", "label": "Datos de correlación", "kind": "text"},
+        {"name": "expiry", "label": "Caduca a los (s)", "kind": "number", "text": true, "min": 0, "step": 1},
+        {"name": "userProps", "label": "Propiedades de usuario", "kind": "text", "json": true, "placeholder": "{\"clave\": \"valor\"}"}
+      ]}
+    ]},
+    {"kind": "section", "label": "Mensaje al desconectar", "more": true, "fields": [
+      {"name": "closeTopic", "label": "Tema", "kind": "text", "help": "El que envía ferrored al parar o al volver a desplegar. Vacío, no se envía."},
+      {"name": "closePayload", "label": "Contenido", "kind": "text"},
+      {"name": "closeQos", "label": "QoS", "kind": "select", "options": [["0", "0: como mucho una vez"], ["1", "1: al menos una vez"], ["2", "2: exactamente una vez"]]},
+      {"name": "closeRetain", "label": "Lo retiene el broker", "kind": "select", "options": [["false", "No"], ["true", "Sí"]]},
+      {"name": "closeMsg", "label": "MQTT 5", "kind": "object", "when": {"protocolVersion": ["5"]}, "fields": [
+        {"name": "contentType", "label": "Tipo de contenido", "kind": "text", "placeholder": "application/json"},
+        {"name": "respTopic", "label": "Tema de respuesta", "kind": "text"},
+        {"name": "correl", "label": "Datos de correlación", "kind": "text"},
+        {"name": "expiry", "label": "Caduca a los (s)", "kind": "number", "text": true, "min": 0, "step": 1},
+        {"name": "userProps", "label": "Propiedades de usuario", "kind": "text", "json": true, "placeholder": "{\"clave\": \"valor\"}"}
+      ]}
+    ]},
+    {"kind": "section", "label": "Última voluntad", "more": true, "fields": [
+      {"name": "willTopic", "label": "Tema", "kind": "text", "help": "El que publica el broker si se pierde la conexión. Vacío, ninguno."},
+      {"name": "willPayload", "label": "Contenido", "kind": "text"},
+      {"name": "willQos", "label": "QoS", "kind": "select", "options": [["0", "0: como mucho una vez"], ["1", "1: al menos una vez"], ["2", "2: exactamente una vez"]]},
+      {"name": "willRetain", "label": "Lo retiene el broker", "kind": "select", "options": [["false", "No"], ["true", "Sí"]]},
+      {"name": "willMsg", "label": "MQTT 5", "kind": "object", "when": {"protocolVersion": ["5"]}, "fields": [
+        {"name": "delay", "label": "Esperar antes (s)", "kind": "number", "text": true, "min": 0, "step": 1},
+        {"name": "contentType", "label": "Tipo de contenido", "kind": "text", "placeholder": "application/json"},
+        {"name": "respTopic", "label": "Tema de respuesta", "kind": "text"},
+        {"name": "correl", "label": "Datos de correlación", "kind": "text"},
+        {"name": "expiry", "label": "Caduca a los (s)", "kind": "number", "text": true, "min": 0, "step": 1},
+        {"name": "userProps", "label": "Propiedades de usuario", "kind": "text", "json": true, "placeholder": "{\"clave\": \"valor\"}"}
+      ]}
+    ]}
+  ]
+}

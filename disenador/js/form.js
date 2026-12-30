@@ -25,10 +25,17 @@ function settings({ x, y, wires, ...rest } = {}) {
   return JSON.stringify(rest);
 }
 
-function isVisible(field, values) {
-  return Object.entries(field.when ?? {}).every(([name, allowed]) =>
-    allowed.some((value) => value === (values[name] ?? null) || (value !== null && String(value) === String(values[name]))));
+/** `find` da un nodo por su id: una condición puede mirar un campo del que se elige en otro. */
+function isVisible(field, values, find = () => undefined) {
+  return Object.entries(field.when ?? {}).every(([name, allowed]) => {
+    const [own, inner] = name.split('.');
+    const current = inner ? find(values[own])?.[inner] : values[own];
+    return allowed.some((value) => value === (current ?? null) || (value !== null && String(value) === String(current)));
+  });
 }
+
+/** Los campos, con los de las secciones. */
+const flat = (fields) => fields.flatMap((field) => (field.kind === 'section' ? field.fields : [field]));
 
 function isJson(text) {
   try { JSON.parse(text); return true; } catch { return false; }
@@ -66,6 +73,8 @@ export class Form {
     this.stored = new Map();
     /** La forma elegida en cada campo `either`, por si aún no hay nada escrito. */
     this.modes = new Map();
+    /** Las secciones desplegadas. */
+    this.open = new Set();
     this.shown = null;
     this.before = '';
     this.asJson = false;
@@ -386,14 +395,14 @@ export class Form {
 
   /** El control de un campo; `save(cambios, rehacer)` recibe solo lo que cambia. */
   #field(field, values, prefix, store, parent, node) {
-    if (!isVisible(field, values)) return null;
+    if (!isVisible(field, values, (id) => this.model.get(id))) return null;
     // `values` es de todos los controles del nodo (o de la fila): se mantiene
     // al día para que uno no parta de lo que había al pintar el formulario.
     const save = (patch, rebuild) => { Object.assign(values, patch); store(patch, rebuild); };
     const key = `${prefix}.${field.name}`;
     const value = values[field.name];
     // Otros campos pueden depender de este: al cambiarlo hay que rehacerlos.
-    const controls = parent.fields.some((other) => field.name in (other.when ?? {}));
+    const controls = flat(parent.fields).some((other) => field.name in (other.when ?? {}));
     switch (field.kind) {
       case 'text': {
         const props = { placeholder: field.placeholder, required: field.required };
@@ -402,7 +411,12 @@ export class Form {
           const current = this.model.get(node.id).credentials?.[field.name] ?? stored;
           return this.#labelled(field.label, this.#text(key, current, (text) => this.#credential(node, field.name, text === stored ? undefined : text), props), field.help);
         }
-        const input = this.#text(key, value ?? '', (text) => save({ [field.name]: text }), props);
+        const input = this.#text(key, value ?? '', (text) => { check?.(text); save({ [field.name]: text }); }, props);
+        const check = field.json && ((text) => {
+          input.title = text && !isJson(text) ? 'No es JSON válido' : '';
+          input.setCustomValidity(input.title);
+        });
+        check?.(input.value);
         const control = field.prefix ? h('div', { className: 'prefijo' }, h('span', {}, field.prefix), input) : input;
         return this.#labelled(field.label, control, field.help);
       }
@@ -434,6 +448,11 @@ export class Form {
         const inner = { ...value };
         return h('div', { className: 'objeto' }, h('span', { className: 'titulo' }, field.label), field.fields.map((part) =>
           this.#field(part, inner, key, (patch, rebuild) => save({ [field.name]: { ...values[field.name], ...patch } }, rebuild), field, node)));
+      }
+      case 'section': {
+        const id = `${node.id}/${field.label}`;
+        return h('details', { className: 'seccion', open: this.open.has(id), ontoggle: (event) => this.open[event.target.open ? 'add' : 'delete'](id) },
+          h('summary', {}, field.label), field.fields.map((inner) => this.#field(inner, values, prefix, store, parent, node)));
       }
       case 'secret': return this.#secret(key, field, node);
       case 'either': return this.#either(field, values, prefix, save, node);

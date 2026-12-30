@@ -31,14 +31,16 @@
 //! propios `fields`), `color`, `colors` (un array de colores), `icon` (uno de
 //! los de los paneles), `either` (varias formas de decir lo mismo: `options`,
 //! cada una con su `label` y sus `fields`; al pasar a otra se vacían los de la
-//! que se deja) y las propias de `inject`, `props` y `schedule`. En un `select`,
+//! que se deja), `section` (varios `fields` del nodo, plegados bajo un título)
+//! y las propias de `inject`, `props` y `schedule`. En un `select`,
 //! una opción puede llevar detrás lo que cambia en otros campos al elegirla.
 //!
 //! Las credenciales no están en `defaults`: van en `credentials` y no se
 //! enseñan. Una contraseña o un certificado es de clase `secret` (con `rows`,
 //! de varias líneas); un nombre de usuario, `text` con `credential`, y ese sí se ve.
 //!
-//! Un campo `node` de un tipo que este binario no tiene no sale en el formulario.
+//! Un campo `node` de un tipo que este binario no tiene no sale en el formulario,
+//! ni uno con ese tipo en `needs`. Un `text` con `json` avisa si no es JSON.
 //!
 //! Una opción que el nodo no soporta no se ofrece: `tests/disenador.rs`
 //! comprueba que el nodo acepta todo lo que hay en su descripción.
@@ -61,6 +63,9 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("tcp-request.json"),
     #[cfg(feature = "tls")]
     include_str!("tls-config.json"),
+    include_str!("mqtt-in.json"),
+    include_str!("mqtt-out.json"),
+    include_str!("mqtt-broker.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/base.json"),
     #[cfg(feature = "panel")]
@@ -119,7 +124,10 @@ pub fn all() -> Vec<Value> {
     let types: Vec<Value> = all.iter().map(|d| d["type"].clone()).collect();
     for description in &mut all {
         if let Some(fields) = description["fields"].as_array_mut() {
-            fields.retain(|field| field["kind"] != "node" || types.contains(&field["type"]));
+            fields.retain(|field| {
+                let needs = if field["kind"] == "node" { &field["type"] } else { &field["needs"] };
+                needs.is_null() || types.contains(needs)
+            });
         }
     }
     all

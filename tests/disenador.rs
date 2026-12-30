@@ -68,6 +68,15 @@ fn written(field: &Value) -> Value {
     }
 }
 
+/// Los campos, con los de las secciones, que son del mismo nodo.
+fn flat(fields: &[Value]) -> Vec<Value> {
+    let inner = |field: &Value| match field["kind"] == "section" {
+        true => field["fields"].as_array().unwrap().clone(),
+        false => vec![field.clone()],
+    };
+    fields.iter().flat_map(inner).collect()
+}
+
 /// Escribe en un campo, que puede ser una credencial.
 fn write(values: &mut Map<String, Value>, field: &Value, value: Value) {
     let name = field["name"].as_str().unwrap();
@@ -115,6 +124,10 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
     for field in fields {
         let mut starts = vec![base.clone()];
         for (key, values) in field["when"].as_object().into_iter().flatten() {
+            // Lo que mira otro nodo ya lo cumplen los de `surroundings`.
+            if key.contains('.') {
+                continue;
+            }
             starts = starts
                 .iter()
                 .flat_map(|start| {
@@ -244,6 +257,7 @@ fn surroundings() -> Vec<Value> {
     let tls = certificate();
     vec![
         json!({"id": "tls-config", "type": "tls-config", "cert": tls.cert_path, "key": tls.key_path}),
+        json!({"id": "mqtt-broker", "type": "mqtt-broker", "broker": "127.0.0.1", "port": "9", "protocolVersion": "5"}),
         json!({"id": "ui-base", "type": "ui-base", "path": "/dashboard"}),
         json!({"id": "ui-theme", "type": "ui-theme"}),
         json!({"id": "ui-page", "type": "ui-page", "ui": "ui-base", "path": "/uno"}),
@@ -256,6 +270,7 @@ fn surroundings() -> Vec<Value> {
 fn user(kind: &str) -> Option<Value> {
     Some(match kind {
         "tls-config" => json!({"id": "n2", "type": "tcp request", "z": "t1", "tls": "n1"}),
+        "mqtt-broker" => json!({"id": "n2", "type": "mqtt in", "z": "t1", "topic": "a", "broker": "n1"}),
         _ => return None,
     })
 }
@@ -290,7 +305,7 @@ async fn nodes_accept_everything_their_description_offers() {
         let kind = description["type"].as_str().unwrap();
         assert!(kinds.contains(&kind), "{kind} no está registrado");
         let defaults = description["defaults"].as_object().unwrap();
-        let fields = description["fields"].as_array().unwrap();
+        let fields = &flat(description["fields"].as_array().unwrap());
         for field in fields {
             if field["kind"] == "secret" || field["credential"] == true {
                 let name = field["name"].as_str().unwrap();
