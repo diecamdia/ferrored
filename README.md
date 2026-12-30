@@ -1657,8 +1657,10 @@ las [features](#uso) con que se compile:
 
 | Grupo | Nodos | Feature |
 |---|---|---|
-| Comunes | `inject`, `debug`, `catch`, `status` | |
+| Comunes | `inject`, `debug`, `catch`, `status`, `complete` | |
+| Enlaces | `link in`, `link out`, `link call` | |
 | Proceso | `function`, `change`, `switch`, `delay`, `template`, `json` | |
+| Ficheros y programas | `file in`, `file` y, con `exec`, `exec` | `exec` |
 | TCP | `tcp in`, `tcp out`, `tcp request` y, con `tls`, `tls-config` | `tls` (de serie) |
 | MQTT | `mqtt in`, `mqtt out`, `mqtt-broker` | |
 | HTTP y WebSocket | `http in`, `http response`, `http request` (elegir certificados pide `https`) | |

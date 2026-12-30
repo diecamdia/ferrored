@@ -1,0 +1,24 @@
+{
+  "type": "file",
+  "category": "ficheros",
+  "inputs": 1,
+  "outputs": 1,
+  "caption": "filename",
+  "help": "Escribe msg.payload en un fichero del equipo de ferrored, o lo borra.",
+  "defaults": {
+    "name": "",
+    "filename": "",
+    "filenameType": "str",
+    "appendNewline": true,
+    "createDir": false,
+    "overwriteFile": "false",
+    "encoding": "none"
+  },
+  "fields": [
+    {"name": "filename", "typeName": "filenameType", "label": "Fichero", "kind": "typed", "types": [{"type": "str", "label": "ruta"}, "msg", "env"]},
+    {"name": "overwriteFile", "label": "Qué hace", "kind": "select", "options": [["false", "Añadir al final"], ["true", "Sustituir lo que haya"], ["delete", "Borrar el fichero"]]},
+    {"name": "appendNewline", "label": "Poner un salto de línea detrás de cada mensaje", "kind": "bool", "when": {"overwriteFile": ["true", "false"]}},
+    {"name": "createDir", "label": "Crear la carpeta si no existe", "kind": "bool", "when": {"overwriteFile": ["true", "false"]}},
+    {"name": "encoding", "label": "Codificación", "kind": "select", "same": {"utf8": "none", "ucs2": "utf-16le"}, "options": [["none", "UTF-8"], ["ascii", "ASCII"], ["binary", "Latin-1"], ["utf-16le", "UTF-16"], ["base64", "Base64"], ["hex", "Hexadecimal"], ["setbymsg", "La de msg.encoding"]], "when": {"overwriteFile": ["true", "false"]}, "more": true}
+  ]
+}

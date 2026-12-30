@@ -1,0 +1,17 @@
+{
+  "type": "link out",
+  "category": "enlaces",
+  "inputs": 1,
+  "outputs": 0,
+  "numbered": true,
+  "help": "Envía los mensajes a otro sitio sin cables, o devuelve la respuesta a quien hizo la llamada.",
+  "defaults": {
+    "name": "",
+    "mode": "link",
+    "links": []
+  },
+  "fields": [
+    {"name": "mode", "label": "Qué hace", "kind": "select", "options": [["link", "Enviar a los link in elegidos"], ["return", "Responder al link call que llamó", {"links": []}]]},
+    {"name": "links", "label": "Envía a", "kind": "links", "type": "link in", "when": {"mode": ["link"]}}
+  ]
+}

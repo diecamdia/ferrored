@@ -107,6 +107,7 @@ main { grid-area: lienzo; position: relative; min-width: 0; }
 #formulario { grid-area: formulario; width: 320px; overflow-y: auto; padding: 14px; border-left: 1px solid var(--linea); background: var(--panel); }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 #formulario h2 { font-size: 15px; margin-bottom: 4px; overflow-wrap: anywhere; }
+.formulario-aviso { margin-bottom: 12px; padding: 7px 10px; border-left: 3px solid var(--peligro); background: var(--fondo); }
 .ayuda { color: var(--suave); margin-bottom: 10px; }
 .campo { margin: 12px 0; }
 .campo > label, .titulo { display: block; margin-bottom: 4px; color: var(--suave); }
@@ -150,7 +151,7 @@ input[type="color"].sin { opacity: .35; }
 .campo textarea { width: 100%; padding: 6px 7px; resize: vertical; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .secreto { display: flex; align-items: center; gap: 10px; }
 .secreto small { flex: 1; margin: 0; }
-.enlaces { display: flex; gap: 14px; margin-top: -8px; }
+.acciones { display: flex; gap: 14px; margin-top: -8px; }
 .volver { border: 0; background: none; padding: 0; margin-bottom: 10px; color: var(--acento); }
 .arbol ul { list-style: none; margin: 0; padding: 0; }
 .arbol ul ul { margin-left: 7px; padding-left: 11px; border-left: 1px solid var(--linea); }

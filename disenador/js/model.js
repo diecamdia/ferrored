@@ -14,6 +14,9 @@ export function newId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Los dos extremos de un enlace, que se apuntan el uno al otro en `links`. */
+const OTHER_END = { 'link in': 'link out', 'link out': 'link in' };
+
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** Quita de `wires` los cables hacia los ids de `gone`; el mismo array si no hay. */
@@ -154,6 +157,25 @@ export class Model {
     }, key);
   }
 
+  /** Los ids con los que está enlazado un nodo, lo diga él o el otro extremo. */
+  linksOf(id) {
+    const node = this.index.get(id);
+    const others = this.nodes.filter((other) => other.type === OTHER_END[node.type] && other.links?.includes(id));
+    return [...new Set([...node.links ?? [], ...others.map((other) => other.id)])];
+  }
+
+  /** Cambia los enlaces de un nodo (`patch.links`) también en el otro extremo. */
+  setLinks(id, patch) {
+    const { type } = this.index.get(id);
+    this.#map((node) => {
+      if (node.id === id) return { ...node, ...patch };
+      if (node.type !== OTHER_END[type]) return node;
+      const links = node.links ?? [];
+      if (links.includes(id) === patch.links.includes(node.id)) return node;
+      return { ...node, links: links.includes(id) ? links.filter((other) => other !== id) : [...links, id] };
+    });
+  }
+
   /** Cambia campos de varios nodos a la vez: `patches` va de id a cambios. */
   updateAll(patches) {
     this.#map((node) => {
@@ -285,7 +307,13 @@ export class Model {
       if (node.g && !created.has(node.g)) delete node.g;
       return node;
     });
-    this.add(added);
+    // Un enlace con algo que ya estaba también se apunta en ese extremo.
+    const ends = (node) => added.filter((other) => OTHER_END[other.type] === node.type && other.links?.includes(node.id)).map((other) => other.id);
+    const nodes = this.nodes.map((node) => {
+      const links = OTHER_END[node.type] ? ends(node) : [];
+      return links.length ? { ...node, links: [...node.links ?? [], ...links] } : node;
+    });
+    this.commit([...nodes, ...added]);
     return added.filter((node) => drawn(node) && node.z === tab).map((node) => node.id);
   }
 }

@@ -214,3 +214,24 @@ test('el nombre de un nodo sin nombre sale de sus campos', () => {
   assert.equal(catalog.label({ type: 'json', property: 'a.b' }), 'a.b');
   assert.equal(catalog.label({ type: 'tcp in', port: '80', name: 'uno' }), 'uno');
 });
+
+test('los enlaces se guardan en los dos extremos y al pegar también', () => {
+  const model = new Model();
+  model.load([
+    { id: 'a', type: 'link out', z: 't', x: 0, y: 0, links: ['b'], wires: [] },
+    { id: 'b', type: 'link in', z: 't', x: 0, y: 0, links: [], wires: [[]] },
+    { id: 'c', type: 'link in', z: 't', x: 0, y: 0, wires: [[]] },
+  ], '');
+  // Uno importado puede tenerlo apuntado solo en un lado.
+  assert.deepEqual(model.linksOf('b'), ['a']);
+  model.setLinks('a', { links: ['b', 'c'] });
+  assert.deepEqual([model.get('b').links, model.get('c').links], [['a'], ['a']]);
+  model.setLinks('b', { links: [] });
+  assert.deepEqual([model.get('a').links, model.get('b').links], [['c'], []]);
+  model.undo();
+  assert.deepEqual(model.get('a').links, ['b', 'c']);
+  const [copy] = model.import([model.get('a')], 't');
+  assert.deepEqual(model.get('b').links, ['a', copy]);
+  model.undo();
+  assert.deepEqual(model.get('b').links, ['a']);
+});

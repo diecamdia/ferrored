@@ -180,7 +180,8 @@ export class Form {
   #save(id, patch, rebuild = false) {
     this.writing = true;
     try {
-      this.model.update(id, patch, `${id}/${Object.keys(patch).join()}`);
+      if (patch.links) this.model.setLinks(id, patch);
+      else this.model.update(id, patch, `${id}/${Object.keys(patch).join()}`);
     } finally {
       this.writing = false;
     }
@@ -287,6 +288,7 @@ export class Form {
     return [
       h('h2', {}, node.type === 'comment' ? 'comentario' : node.type),
       description ? h('p', { className: 'ayuda' }, description.help) : null,
+      description?.warning ? h('p', { className: 'formulario-aviso' }, description.warning) : null,
       known ? null : h('p', { className: 'ayuda' }, 'ferrored no tiene este tipo de nodo: lo conserva, pero no lo ejecuta.'),
       // Hay nodos de configuración que en Node-RED no tienen nombre.
       !description?.config || 'name' in description.defaults ? this.#labelled('Nombre', this.#text('name', node.name ?? '', (name) => this.#save(node.id, { name }))) : null,
@@ -481,6 +483,7 @@ export class Form {
       }
       case 'list': return this.#list(field, node);
       case 'map': return this.#map(key, field, value ?? {}, save, node);
+      case 'links': return this.#links(key, field, node, save);
       case 'nodes': return this.#scope(field, node, save);
       case 'props': return this.#props(field, node, save);
       case 'schedule': return this.#schedule(field, node, save);
@@ -608,7 +611,7 @@ export class Form {
       this.openPanels(id, origin);
       this.element.querySelector('[data-key="name"]')?.select();
     };
-    return h('div', {}, this.#labelled(field.label, select, field.help), h('div', { className: 'enlaces' },
+    return h('div', {}, this.#labelled(field.label, select, field.help), h('div', { className: 'acciones' },
       value && !missing ? h('button', { type: 'button', className: 'anadir', onclick: () => this.openPanels(value, origin) }, 'Editar') : null,
       h('button', { type: 'button', className: 'anadir', onclick: create }, '+ Nuevo')));
   }
@@ -703,16 +706,46 @@ export class Form {
       () => ({ ...structuredClone(field.item), ...(field.ids ? { id: newId() } : {}) }));
   }
 
+  /** Los nodos con los que se enlaza, de todas las pestañas; de un subflujo solo se sale con un `link call`. */
+  #links(key, field, node, save) {
+    const subflow = this.model.get(node.z)?.type === 'subflow';
+    const inside = (id) => id === node.z || (this.model.get(id)?.type === 'tab' && (!subflow || field.single));
+    const candidates = this.model.nodes.filter((other) => other.type === field.type && other.mode !== 'return' && inside(other.z));
+    const linked = this.model.linksOf(node.id);
+    const places = [...new Set(candidates.map((other) => other.z))].sort((a, b) => (b === node.z) - (a === node.z));
+    const place = (id) => { const { label, name } = this.model.get(id); return `${label || name || 'Sin nombre'}${id === node.z ? ' (esta)' : ''}`; };
+    const name = (other) => other.name || `${other.type} sin nombre`;
+    if (field.single) {
+      const options = places.flatMap((id) => candidates.filter((other) => other.z === id).map((other) => [other.id, `${place(id)}: ${name(other)}`]));
+      const current = linked[0] ?? '';
+      if (!options.some(([id]) => id === current)) options.unshift([current, current ? 'Uno que ya no existe' : 'Elige uno']);
+      const select = this.#select(key, current, options, (id) => save({ links: id ? [id] : [] }, true));
+      select.required = true;
+      return this.#labelled(field.label, select, field.help);
+    }
+    if (!candidates.length) return h('div', { className: 'campo' }, h('span', { className: 'titulo' }, field.label), h('p', { className: 'ayuda' }, `Todavía no hay ningún ${field.type}.`));
+    const groups = places.map((id) => h('div', { className: 'eleccion', role: 'group', ariaLabel: place(id) }, h('span', { className: 'titulo' }, place(id)),
+      candidates.filter((other) => other.z === id).map((other) => this.#check(`${key}.${other.id}`, name(other), linked.includes(other.id), (checked) => {
+        const now = this.model.linksOf(node.id);
+        save({ links: checked ? [...now, other.id] : now.filter((end) => end !== other.id) });
+      }))));
+    const filter = candidates.length > 8 && h('input', { type: 'search', placeholder: 'Buscar', ariaLabel: `${field.label}: buscar`, oninput: () => {
+      for (const label of groups.flatMap((group) => [...group.querySelectorAll('label')])) label.hidden = !label.textContent.toLowerCase().includes(filter.value.trim().toLowerCase());
+    } });
+    return h('div', { className: 'campo' }, h('span', { className: 'titulo' }, field.label), filter || null, groups);
+  }
+
   #scope(field, node, save) {
-    const { scope } = node;
+    const scope = field.only ? [node.scope ?? []].flat() : node.scope;
     const mode = Array.isArray(scope) ? 'nodes' : scope === 'group' ? 'group' : 'all';
     const select = this.#select('n.scope', mode, [['all', 'Toda la pestaña'], ['group', 'Los de su mismo grupo'], ['nodes', 'Los nodos elegidos']],
       (next) => save({ [field.name]: { all: null, group: 'group', nodes: [] }[next] }, true));
     const candidates = this.model.inTab(node.z).filter((other) => !['catch', 'status', 'complete', 'comment', 'group', 'junction'].includes(other.type));
-    return h('div', {}, this.#labelled(field.label, select),
+    return h('div', {}, field.only ? h('span', { className: 'titulo' }, field.label) : this.#labelled(field.label, select),
+      mode === 'nodes' && !candidates.length ? h('p', { className: 'ayuda' }, 'Todavía no hay otros nodos en la pestaña.') : null,
       mode === 'nodes' ? h('div', { className: 'eleccion' }, candidates.map((other) =>
         this.#check(`scope.${other.id}`, `${this.catalog.label(other, this.model)}${other.name ? ` (${other.type})` : ''}`, scope.includes(other.id), (checked) => {
-          const now = this.model.get(node.id).scope;
+          const now = [this.model.get(node.id).scope ?? []].flat();
           save({ [field.name]: checked ? [...now, other.id] : now.filter((id) => id !== other.id) });
         }))) : null);
   }

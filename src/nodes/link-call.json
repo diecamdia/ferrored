@@ -1,0 +1,18 @@
+{
+  "type": "link call",
+  "category": "enlaces",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Llama a un link in y espera la respuesta, que devuelve un link out en modo de responder.",
+  "defaults": {
+    "name": "",
+    "links": [],
+    "linkType": "static",
+    "timeout": "30"
+  },
+  "fields": [
+    {"name": "linkType", "label": "A quién llama", "kind": "select", "options": [["static", "Al link in elegido"], ["dynamic", "Al que diga msg.target", {"links": []}]], "help": "msg.target es el id o el nombre de un link in."},
+    {"name": "links", "label": "Llama a", "kind": "links", "type": "link in", "single": true, "when": {"linkType": ["static"]}},
+    {"name": "timeout", "label": "Espera la respuesta (s)", "kind": "number", "text": true, "min": 0, "help": "Si no llega a tiempo, el mensaje va a los catch."}
+  ]
+}

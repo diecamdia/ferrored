@@ -257,6 +257,14 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                     }
                 }
                 "pick" => push(&[(name, field["type"].clone())]),
+                "links" => {
+                    push(&[(name, json!([]))]);
+                    push(&[(name, json!([field["type"]]))]);
+                }
+                "nodes" if field["only"] == true => {
+                    push(&[(name, json!([]))]);
+                    push(&[(name, json!(["otro"]))]);
+                }
                 "nodes" => {
                     for scope in [json!(null), json!("group"), json!(["otro"])] {
                         push(&[(name, scope)]);
@@ -293,6 +301,8 @@ fn surroundings() -> Vec<Value> {
         json!({"id": "websocket-client", "type": "websocket-client", "path": "ws://127.0.0.1:9/"}),
         json!({"id": "OpcUa-Endpoint", "type": "OpcUa-Endpoint", "endpoint": "opc.tcp://127.0.0.1:9"}),
         json!({"id": "MSSQL-CN", "type": "MSSQL-CN", "server": "127.0.0.1", "credentials": {"username": "sa"}}),
+        json!({"id": "link in", "type": "link in", "z": "t1"}),
+        json!({"id": "link out", "type": "link out", "z": "t1"}),
         json!({"id": "ui-base", "type": "ui-base", "path": "/dashboard"}),
         json!({"id": "ui-theme", "type": "ui-theme"}),
         json!({"id": "ui-page", "type": "ui-page", "ui": "ui-base", "path": "/uno"}),

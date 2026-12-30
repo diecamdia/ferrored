@@ -13,6 +13,8 @@
 //!   o un texto con varios: `tcp:{port}`, que solo se usa si todos tienen algo
 //!   (`{client.path}` es un campo del nodo elegido en `client`). Con una lista de
 //!   ellos, el primero que se pueda.
+//! - `numbered`: al crearlo se le pone nombre, con su tipo y un número.
+//! - `warning`: algo que hay que saber antes de usarlo.
 //! - `config`: es un nodo de configuración; no va en la paleta ni en el lienzo
 //!   y no tiene `category`, `inputs` ni `outputs`.
 //! - `defaults`: los campos de un nodo recién creado, los de Node-RED.
@@ -26,7 +28,8 @@
 //! tipo; con `native`, los números y booleanos no se guardan como cadena; un
 //! tipo con `pick` y `options` es algo que se elige, como en `pick`), `list`
 //! (elementos con sus propios `fields`; con `ids`, cada uno lleva un `id`), `nodes` (el ámbito de
-//! `catch` y `status`), `node` (un nodo de configuración de tipo `type`; con
+//! `catch` y `status`; con `only`, siempre nodos sueltos), `links` (los nodos de
+//! tipo `type` con los que se enlaza; con `single`, uno), `node` (un nodo de configuración de tipo `type`; con
 //! `optional`, el texto de no elegir ninguno), `pick` (una página, un grupo o,
 //! con `type`, `widget`, una ventana (`window`) o una pestaña (`tab`; con `of`,
 //! solo las de la página que dice ese campo) de un panel), `object` (un objeto con sus
@@ -59,12 +62,20 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("debug.json"),
     include_str!("catch.json"),
     include_str!("status.json"),
+    include_str!("complete.json"),
+    include_str!("link-in.json"),
+    include_str!("link-out.json"),
+    include_str!("link-call.json"),
     include_str!("function/function.json"),
     include_str!("change.json"),
     include_str!("switch.json"),
     include_str!("delay.json"),
     include_str!("template/template.json"),
     include_str!("json.json"),
+    include_str!("file-in.json"),
+    include_str!("file.json"),
+    #[cfg(feature = "exec")]
+    include_str!("exec/exec.json"),
     include_str!("tcp-in.json"),
     include_str!("tcp-out.json"),
     include_str!("tcp-request.json"),
