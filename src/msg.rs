@@ -45,18 +45,19 @@ impl Msg {
     }
 
     /// Lee una propiedad por ruta (`payload`, `payload.a.b`, `payload.items[0]`).
+    /// Como en Node-RED, un `msg.` inicial sobra: `msg.payload` es `payload`.
     pub fn get(&self, path: &str) -> Option<&Variant> {
-        get_path(&self.0, path)
+        get_path(&self.0, without_msg(path))
     }
 
     /// Escribe una propiedad, creando los objetos y arrays intermedios que falten.
     pub fn set(&mut self, path: &str, value: impl Into<Variant>) -> Result<()> {
-        set_path(&mut self.0, path, value.into())
+        set_path(&mut self.0, without_msg(path), value.into())
     }
 
     /// Borra una propiedad y devuelve su valor, si existía.
     pub fn remove(&mut self, path: &str) -> Option<Variant> {
-        remove_path(&mut self.0, path)
+        remove_path(&mut self.0, without_msg(path))
     }
 }
 
@@ -64,6 +65,12 @@ impl Display for Msg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_object(f, &self.0)
     }
+}
+
+/// Quita un solo `msg.` del principio, como `getMessageProperty` y
+/// `setMessageProperty` de Node-RED.
+fn without_msg(path: &str) -> &str {
+    path.strip_prefix("msg.").unwrap_or(path)
 }
 
 // Las mismas rutas sirven para los mensajes y para los almacenes de contexto.
@@ -198,6 +205,20 @@ fn unquote(s: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::variant;
+
+    #[test]
+    fn ignores_a_leading_msg() {
+        let mut msg = Msg::with_payload(1);
+        msg.set("msg.error.text", "a").unwrap();
+        assert_eq!(msg.get("error.text"), Some(&variant!("a")));
+        assert_eq!(msg.get("msg.payload"), Some(&variant!(1)));
+        assert_eq!(msg.remove("msg.payload"), Some(variant!(1)));
+        assert_eq!(msg.get("payload"), None);
+        // Solo el primero, y solo con el punto.
+        msg.set("msg", variant!({"n": 2})).unwrap();
+        assert_eq!(msg.get("msg.msg.n"), Some(&variant!(2)));
+        assert_eq!(msg.get("msg"), Some(&variant!({"n": 2})));
+    }
 
     #[test]
     fn parses_paths() {

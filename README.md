@@ -875,7 +875,10 @@ Rust puro, con un pool [bb8](https://github.com/djc/bb8). Van en la feature
 - **`MSSQL-CN`** es la conexión: servidor (`host`, `host\instancia` o
   `host,puerto`), puerto, base de datos, cifrado (`encyption`, con la errata
   del original), confiar en el certificado, `useUTC`, tiempos de conexión y de
-  petición, tamaño del pool, `parseJSON`, `readOnlyIntent`. Como en Node-RED,
+  petición, tamaño del pool, `parseJSON`, `readOnlyIntent`. Con
+  `host\instancia`, el puerto se le pregunta a SQL Browser (UDP 1434) y, como en
+  el original, el del nodo no cuenta; `host\instancia,puerto` va directo a ese
+  puerto. Como en Node-RED,
   `{{VARIABLE}}` en cualquier campo se sustituye por la variable de entorno.
   Las credenciales, que Node-RED guarda aparte, se ponen en el propio nodo:
   `"credentials": {"username": "sa", "password": "{{MSSQL_SA_PASSWORD}}"}`.
