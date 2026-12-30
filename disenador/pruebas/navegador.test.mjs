@@ -732,6 +732,26 @@ async function broker() {
   return { port: String(server.address().port), received };
 }
 
+test('la respuesta de las credenciales no estorba a lo que se está escribiendo', async () => {
+  const { page, problems } = await open([TAB, at('a', 'mqtt in', 300, 100, { topic: 'a', broker: 'b' }),
+    { id: 'b', type: 'mqtt-broker', name: '', broker: 'antiguo', port: '1883', protocolVersion: '4' }]);
+  let answer;
+  const asked = new Promise((resolve) => { answer = resolve; });
+  let release;
+  const wait = new Promise((resolve) => { release = resolve; });
+  await page.route('**/credentials/**', async (route) => { answer(); await wait; await route.continue(); });
+  await nodeOf(page, 'a').click();
+  await page.getByRole('button', { name: 'Editar', exact: true }).click();
+  await asked;
+  await page.getByText('Comprobando si hay algo guardado').waitFor();
+  await field(page, 'Servidor').selectText();
+  release();
+  await page.getByText('Sin poner.').waitFor();
+  await page.keyboard.type('nuevo');
+  assert.equal(await field(page, 'Servidor').inputValue(), 'nuevo');
+  assert.deepEqual(problems, []);
+});
+
 test('MQTT: el broker se crea desde el nodo y lo de MQTT 5 sale solo con esa versión', async () => {
   const { port, received } = await broker();
   const { page, saved, problems, shot } = await open([TAB, at('i', 'inject', 160, 100, { props: [{ p: 'payload' }], payload: 'hola', payloadType: 'str' }), at('d', 'debug', 640, 240, { wires: [] })]);

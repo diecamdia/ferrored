@@ -123,3 +123,17 @@ pub async fn ws_bridge(broker_port: u16, seen: tokio::sync::mpsc::UnboundedSende
     });
     port
 }
+
+/// Un puerto libre, distinto en cada llamada: dos tests a la vez no pueden
+/// recibir el mismo antes de que el primero lo ocupe.
+pub fn free_port() -> u16 {
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let mut given = GIVEN.lock().unwrap();
+    loop {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        if !given.contains(&port) {
+            given.push(port);
+            return port;
+        }
+    }
+}

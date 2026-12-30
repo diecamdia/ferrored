@@ -170,6 +170,8 @@ export class Form {
     }
     const focused = this.element.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     this.before = this.#state(node);
+    /** Los controles que cambian al saber qué credenciales hay guardadas. */
+    this.waiting = [];
     let content;
     if (!node) content = this.#several();
     else if (node.type === 'tab') content = this.#tab(node);
@@ -410,7 +412,14 @@ export class Form {
   }
 
   /** El control de un campo; `save(cambios, rehacer)` recibe solo lo que cambia. */
-  #field(field, values, prefix, store, parent, node) {
+  #field(...args) {
+    const [{ credential, kind }] = args;
+    const item = { element: this.#control(...args), again: () => this.#control(...args) };
+    if (item.element && (credential || kind === 'secret')) this.waiting.push(item);
+    return item.element;
+  }
+
+  #control(field, values, prefix, store, parent, node) {
     if (!isVisible(field, values, (id) => this.model.get(id))) return null;
     // `values` es de todos los controles del nodo (o de la fila): se mantiene
     // al día para que uno no parta de lo que había al pintar el formulario.
@@ -510,7 +519,15 @@ export class Form {
       stored.set(node.id, null);
       this.fetchCredentials(node, shown).then((found) => {
         stored.set(node.id, found);
-        if (this.stored === stored && this.shown === node.id) this.render();
+        if (this.stored !== stored || this.shown !== node.id) return;
+        // Solo lo que dependía de la respuesta: puede que ya se esté escribiendo en otro campo.
+        for (const item of this.waiting) {
+          const next = item.again();
+          const focused = item.element.contains(document.activeElement);
+          item.element.replaceWith(next);
+          item.element = next;
+          if (focused) next.querySelector('input, textarea')?.focus();
+        }
       }).catch(() => { /* se queda sin saber */ });
     }
     return stored.get(node.id) ?? {};
