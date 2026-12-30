@@ -151,7 +151,9 @@ pub fn settings(cfg: &NodeConfig) -> Result<Settings> {
     // `servidor`, `servidor\instancia` o `servidor,puerto`, como en ADO.NET.
     let mut server = c.server.trim().to_string();
     let mut port = whole(c.port, "puerto")?;
+    let mut port_in_server = false;
     if let Some((host, p)) = server.split_once(',') {
+        port_in_server = true;
         port = Some(
             p.trim()
                 .parse()
@@ -177,9 +179,12 @@ pub fn settings(cfg: &NodeConfig) -> Result<Settings> {
 
     let mut config = Config::new();
     config.host(&server);
-    config.port(port);
-    if let Some(instance) = &instance {
-        config.instance_name(instance);
+    // El puerto de una instancia lo da SQL Browser (UDP 1434), así que, como el
+    // original, no se usa el del nodo: con él, tiberius buscaría ahí a SQL
+    // Browser. Un puerto en el servidor (`host\instancia,puerto`) sí manda.
+    match &instance {
+        Some(instance) if !port_in_server => config.instance_name(instance),
+        _ => config.port(port),
     }
     if !c.database.trim().is_empty() {
         config.database(c.database.trim());
@@ -413,6 +418,15 @@ mod tests {
         let s =
             parse(json!({"server": "srv\\SQLEXPRESS", "credentials": {"username": "u"}})).unwrap();
         assert_eq!(s.label, "srv\\SQLEXPRESS/");
+        assert_eq!(s.config.get_addr(), "srv:1434");
+        // El editor guarda el puerto 1433 aunque haya instancia.
+        let s = parse(json!({"server": "srv\\NOMBRE", "port": "1433",
+                             "credentials": {"username": "u"}}))
+        .unwrap();
+        assert_eq!(s.config.get_addr(), "srv:1434");
+        let s = parse(json!({"server": "srv\\NOMBRE,1500", "credentials": {"username": "u"}}))
+            .unwrap();
+        assert_eq!(s.config.get_addr(), "srv:1500");
         let s = parse(json!({"server": "srv, 1500", "credentials": {"username": "u"}})).unwrap();
         assert_eq!(s.label, "srv:1500/");
 
