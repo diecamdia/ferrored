@@ -28,6 +28,7 @@ cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latid
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
 cargo run -- examples/enlaces.json   # link in, link out y link call: llamar a flujos de otra pestaña
 cargo run -- examples/subflujo.json   # un subflujo usado dos veces, con variables, contexto propio, error y estado
+cargo run -- examples/cola.json      # memqueue: una cola en memoria que se atiende de uno en uno
 cargo run -- examples/linkcall.json   # node.linkcall: llamar a otros flujos desde un function
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
@@ -103,6 +104,7 @@ la vez, varios hilos.
 | `link out` | a todos los `link in` enlazados, o devolver a quien llamó (`return`)       |                                             |
 | `link call` | destino fijo o dinámico (`msg.target`, por id o por nombre), tiempo máximo, llamadas anidadas: ver [más abajo](#los-nodos-link) | |
 | `subflow:…` | instancias de un subflujo, también dentro de otros: varias salidas, salida de estado, variables, contexto propio, `catch` y `status` dentro y fuera: ver [más abajo](#subflujos) | variables de tipo `cred` y `jsonata`, subflujos publicados como módulo |
+| `memqueue in`, `memqueue out`, `memqueue ack`, `memqueue resend` | una cola en memoria (`memory-queue`) con tamaño máximo y, si se llena, quitar el más viejo o rechazar el nuevo: ver [más abajo](#la-cola-en-memoria) | |
 | `file`     | sobrescribir, añadir y borrar; nombre fijo o de `msg`/`env`/`flow`/`global`, salto de línea final, crear directorios, codificación (`none`, `utf8`, `ascii`, `binary`/`latin1`, `ucs2`/`utf-16le`, `base64`, `hex` o según `msg.encoding`): ver [más abajo](#los-nodos-de-ficheros) | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `file in`  | el fichero entero como texto o bytes, una línea por mensaje o trozos de 64 KiB, con `msg.parts`; `allProps`, `sendError`; las mismas codificaciones que `file` | el resto de codificaciones de iconv, `fileWorkingDirectory` |
 | `exec`     | con la feature `exec` (no va por defecto: da acceso al sistema): modos `exec` (con shell) y `spawn` (sin él, la salida según llega); stdout, stderr y código de retorno por sus tres salidas; `addpay`, `append`, `timer`, `oldrc`, `msg.kill` y `msg.pid`: ver [más abajo](#el-nodo-exec) | `execMaxBufferSize` (el tope son 10 MB); Windows |
@@ -609,6 +611,36 @@ Diferencias con Node-RED:
   al desplegar; Node-RED usa 30 s o caduca en el acto. También falla un `mode` o
   un `linkType` desconocido.
 - El error `timeout` no añade al mensaje un `_linkSource` vacío.
+
+## La cola en memoria
+
+`memory-queue` (la cola, un nodo de configuración) y `memqueue in`, `memqueue out`,
+`memqueue ack` y `memqueue resend` leen los campos de
+[node-red-contrib-memory-queue](https://flows.nodered.org/node/node-red-contrib-memory-queue)
+3.0.0 y hacen lo mismo:
+
+- **`memqueue in`** guarda una copia del mensaje y lo reenvía por su salida, quepa o no.
+- **`memqueue out`** saca el primero y espera. Si hay varios, sale por todos.
+- **`memqueue ack`** quita el primero y saca el siguiente. Con la cola vacía no hace
+  nada. Le vale cualquier mensaje: no mira cuál es.
+- **`memqueue resend`** vuelve a sacar el primero sin quitarlo.
+- **Llena** (`size`; vacío o 0, sin límite): con `discard` cae el más viejo; sin él,
+  el nuevo no entra y el estado del `memqueue in` es «queue full».
+
+Conviene saber que con `discard` el más viejo puede ser el que ya ha salido y espera su
+`ack`. Ese `ack`, cuando llegue, quita el siguiente, que no llega a salir. Pasa
+igual en el nodo original: si no se puede perder nada, mejor una cola que no se
+llene.
+
+Diferencias con el original:
+
+- Los bytes siguen siendo bytes al salir; el original los convierte en
+  `{"type": "Buffer", "data": [...]}`.
+- El estado del `memqueue out` se publica cuando cambia cuántos hay, y varios
+  cambios muy seguidos pueden salir como uno.
+- Un nodo sin cola, o con una que no existe, falla al desplegar.
+- La cola se vacía en cada despliegue; en Node-RED, si se despliegan solo los nodos
+  cambiados, sigue como estaba.
 
 ## Los nodos split y join
 

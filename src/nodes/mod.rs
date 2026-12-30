@@ -17,6 +17,7 @@ pub mod function;
 pub mod http;
 mod inject;
 mod json;
+mod memqueue;
 mod link;
 mod join;
 #[cfg(feature = "mssql")]
@@ -69,6 +70,11 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register("file in", file::build_in);
     #[cfg(all(feature = "exec", unix))]
     registry.register("exec", exec::build);
+    registry.register("memory-queue", config::build);
+    registry.register("memqueue in", memqueue::build_in);
+    registry.register("memqueue out", memqueue::build_out);
+    registry.register("memqueue ack", memqueue::build_ack);
+    registry.register("memqueue resend", memqueue::build_resend);
     registry.register("mqtt-broker", config::build);
     registry.register("tls-config", config::build);
     registry.register("mqtt in", mqtt::build_in);

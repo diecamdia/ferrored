@@ -1,0 +1,140 @@
+[
+    {
+        "id": "5b0f1a3000000001",
+        "type": "tab",
+        "label": "Cola en memoria",
+        "disabled": false,
+        "info": "Llegan tres pedidos de golpe y se atienden de uno en uno, un segundo cada uno."
+    },
+    {
+        "id": "5b0f1a3000000100",
+        "type": "memory-queue",
+        "name": "pedidos",
+        "size": "100",
+        "discard": true
+    },
+    {
+        "id": "5b0f1a3000000101",
+        "type": "inject",
+        "z": "5b0f1a3000000001",
+        "name": "cada 5 s",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "5",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.2",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 80,
+        "wires": [
+            [
+                "5b0f1a3000000102"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a3000000102",
+        "type": "function",
+        "z": "5b0f1a3000000001",
+        "name": "tres pedidos",
+        "func": "const n = context.get(\"n\") || 0;\ncontext.set(\"n\", n + 3);\nreturn [[1, 2, 3].map((i) => ({ payload: `pedido ${n + i}` }))];",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 300,
+        "y": 80,
+        "wires": [
+            [
+                "5b0f1a3000000103"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a3000000103",
+        "type": "memqueue in",
+        "z": "5b0f1a3000000001",
+        "name": "",
+        "queue": "5b0f1a3000000100",
+        "x": 470,
+        "y": 80,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "5b0f1a3000000104",
+        "type": "memqueue out",
+        "z": "5b0f1a3000000001",
+        "name": "",
+        "queue": "5b0f1a3000000100",
+        "x": 130,
+        "y": 160,
+        "wires": [
+            [
+                "5b0f1a3000000105"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a3000000105",
+        "type": "delay",
+        "z": "5b0f1a3000000001",
+        "name": "trabajo",
+        "pauseType": "delay",
+        "timeout": "1",
+        "timeoutUnits": "seconds",
+        "rate": "1",
+        "nbRateUnits": "1",
+        "rateUnits": "second",
+        "randomFirst": "1",
+        "randomLast": "5",
+        "randomUnits": "seconds",
+        "drop": false,
+        "allowrate": false,
+        "outputs": 1,
+        "x": 300,
+        "y": 160,
+        "wires": [
+            [
+                "5b0f1a3000000106",
+                "5b0f1a3000000107"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a3000000106",
+        "type": "memqueue ack",
+        "z": "5b0f1a3000000001",
+        "name": "",
+        "queue": "5b0f1a3000000100",
+        "x": 470,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "5b0f1a3000000107",
+        "type": "debug",
+        "z": "5b0f1a3000000001",
+        "name": "atendido",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 480,
+        "y": 200,
+        "wires": []
+    }
+]
