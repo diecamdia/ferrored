@@ -1468,6 +1468,7 @@ test('variables de la pestaña: se crean de cada tipo, un function las lee y la 
 
 test('una variable de tipo jsonata se conserva y se avisa; al pegar una pestaña, faltan sus credenciales', async () => {
   const { page } = await open([TAB, at('a', 'json', 200, 100)]);
+  await nodeOf(page, 'a').waitFor();
   const env = [{ name: 'J', value: '$now()', type: 'jsonata' }, { name: 'K', type: 'cred' }];
   await page.evaluate((text) => navigator.clipboard.writeText(text), JSON.stringify([{ id: 'x', type: 'tab', label: 'Otra', env }]));
   await page.locator('#lienzo').focus();
