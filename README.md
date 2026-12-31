@@ -28,6 +28,7 @@ cargo run -- examples/trigger.json   # trigger: luz que se apaga sola y un latid
 cargo run -- examples/filtro.json    # rbe («filter»): solo los cambios de temperatura
 cargo run -- examples/enlaces.json   # link in, link out y link call: llamar a flujos de otra pestaña
 cargo run -- examples/subflujo.json   # un subflujo usado dos veces, con variables, contexto propio, error y estado
+CLAVE_API=x cargo run -- examples/variables.json   # dos pestañas iguales, cada una con sus variables de entorno
 cargo run -- examples/cola.json      # memqueue: una cola en memoria que se atiende de uno en uno
 cargo run -- examples/cronplus.json  # cronplus: programaciones que se añaden y paran con mensajes
 cargo run -- examples/linkcall.json   # node.linkcall: llamar a otros flujos desde un function
@@ -177,7 +178,7 @@ Disponible dentro de la función:
 | `await node.linkcall(destino, msg, opciones)` | llama a un `link in` y espera la respuesta: ver [más abajo](#llamar-a-otros-flujos) |
 | `node.id`, `node.name`, `node.outputCount` | |
 | `context`, `flow`, `global` | `get(clave)`, `set(clave, valor)`, `keys()`, como en Node-RED: con almacén (`get(clave, "file")`), varias claves a la vez (`get(["a", "b"])`) o callback (`get(clave, (err, valor) => …)`); la clave admite rutas (`a.b[0]`) |
-| `env.get(nombre)` | variables del [subflujo](#subflujos) en el que está y de entorno del proceso |
+| `env.get(nombre)` | variables del [subflujo](#subflujos) en el que está, de la [pestaña](#variables-de-la-pestaña) y de entorno del proceso |
 | `setTimeout`, `setInterval` y sus `clear…` | siguen vivos entre mensaje y mensaje |
 | `RED.util.cloneMessage` | |
 | `Buffer` | los bytes de los mensajes ya lo son: ver más abajo |
@@ -616,12 +617,45 @@ Como en Node-RED, un campo de un nodo que sea entero `${NOMBRE}` (o `$(NOMBRE)`)
 se cambia al desplegar por el valor de esa variable de entorno; si no existe, se
 queda como está. Vale en cualquier nodo, también en los de configuración, en las
 credenciales y dentro de listas y reglas. En los campos con tipo, `env` lee una variable al usarla:
-su nombre a secas o un texto con varias, `http://${HOST}:${PUERTO}/`. Dentro de
-un subflujo se ven, además, las suyas.
+su nombre a secas o un texto con varias, `http://${HOST}:${PUERTO}/`.
 
-Las variables que Node-RED deja poner en una pestaña, en un grupo o en los
-ajustes globales no se leen todavía, ni las `NR_NODE_…`, `NR_GROUP_…` y
-`NR_FLOW_…`.
+Se busca primero en el [subflujo](#subflujos) en el que esté el nodo, después en
+la pestaña y al final en el proceso.
+
+### Variables de la pestaña
+
+Las variables que se ponen en las propiedades de una pestaña las ven sus nodos y
+los subflujos que contiene, y otra pestaña puede tener las suyas con los mismos
+nombres. Se leen con `env.get("NOMBRE")` en `function` y `rhai` (también en «Al
+iniciar» y «Al parar»), `{{env.NOMBRE}}` en `template`, el tipo `env` y
+`${NOMBRE}` en cualquier campo. Desde un subflujo, `$parent.NOMBRE` se salta las
+del propio subflujo. Van de serie `NR_FLOW_NAME` y `NR_FLOW_ID`, el nombre y el
+id de la pestaña.
+
+Tipos: texto, número, booleano, JSON, buffer, otra variable y credencial
+(`cred`). Con cualquier otro (`jsonata`), o con un valor que no se entiende, el
+despliegue falla y dice en qué pestaña y qué variable.
+
+El valor de una credencial no está en `env`, sino en las `credentials` de la
+pestaña:
+
+```json
+{"id": "…", "type": "tab", "label": "Línea 1",
+ "env": [{"name": "CLAVE_API", "type": "cred"}],
+ "credentials": {"CLAVE_API": "…"}}
+```
+
+La API de administración no lo devuelve nunca, solo si hay uno puesto
+(`has_CLAVE_API`), y al borrar la variable, cambiarle el nombre o el tipo, el
+valor viejo se quita de flows.json. Con `flows_cred.json` de Node-RED, hay que
+volver a escribirlo.
+
+Diferencia con Node-RED: una credencial sin valor se busca en el proceso, así que
+la clave puede llegar en una variable de entorno (`CLAVE_API=… ferrored
+flows.json`) sin guardarla en ningún fichero. En Node-RED queda sin definir.
+
+Las variables que Node-RED deja poner en un grupo o en los ajustes globales
+(`global-config`) no se leen todavía, ni las `NR_NODE_…` y `NR_GROUP_…`.
 
 ## Subflujos
 
@@ -657,7 +691,8 @@ subflujo y en qué instancia, y el editor y el diseñador señalan esa instancia
 Diferencias con Node-RED:
 
 - Una variable con un valor que no se entiende (un número o un JSON mal escrito)
-  o de tipo `cred` o `jsonata` falla al desplegar.
+  o de tipo `cred` o `jsonata` falla al desplegar. `cred` sí vale en las
+  [variables de la pestaña](#variables-de-la-pestaña).
 - `${NOMBRE}` en un campo de tipo texto da un texto, aunque la variable sea un
   número.
 - En la salida de estado, un mensaje que no es un estado ni un texto se enseña

@@ -1,0 +1,177 @@
+[
+    {
+        "id": "5c0a7e0000000001",
+        "type": "tab",
+        "label": "Línea 1",
+        "disabled": false,
+        "info": "",
+        "env": [
+            {
+                "name": "PLANTA",
+                "value": "norte",
+                "type": "str"
+            },
+            {
+                "name": "LIMITE",
+                "value": "70",
+                "type": "num"
+            },
+            {
+                "name": "CLAVE_API",
+                "value": "",
+                "type": "cred"
+            }
+        ]
+    },
+    {
+        "id": "5c0a7e0000000002",
+        "type": "tab",
+        "label": "Línea 2",
+        "disabled": false,
+        "info": "",
+        "env": [
+            {
+                "name": "PLANTA",
+                "value": "sur",
+                "type": "str"
+            },
+            {
+                "name": "LIMITE",
+                "value": "90",
+                "type": "num"
+            }
+        ]
+    },
+    {
+        "id": "5c0a7e0000000111",
+        "type": "inject",
+        "z": "5c0a7e0000000001",
+        "name": "",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "5",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "${PLANTA}",
+        "payload": "80",
+        "payloadType": "num",
+        "x": 120,
+        "y": 80,
+        "wires": [
+            [
+                "5c0a7e0000000112"
+            ]
+        ]
+    },
+    {
+        "id": "5c0a7e0000000112",
+        "type": "function",
+        "z": "5c0a7e0000000001",
+        "name": "compara",
+        "func": "const limite = env.get(\"LIMITE\");\nconst clave = env.get(\"CLAVE_API\") ? \"con clave\" : \"sin clave\";\nmsg.payload = `${env.get(\"NR_FLOW_NAME\")} (${msg.topic}): ${msg.payload > limite ? \"avisa\" : \"normal\"}, ${clave}`;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 280,
+        "y": 80,
+        "wires": [
+            [
+                "5c0a7e0000000113"
+            ]
+        ]
+    },
+    {
+        "id": "5c0a7e0000000113",
+        "type": "debug",
+        "z": "5c0a7e0000000001",
+        "name": "resultado",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 450,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "5c0a7e0000000121",
+        "type": "inject",
+        "z": "5c0a7e0000000002",
+        "name": "",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "5",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "${PLANTA}",
+        "payload": "80",
+        "payloadType": "num",
+        "x": 120,
+        "y": 80,
+        "wires": [
+            [
+                "5c0a7e0000000122"
+            ]
+        ]
+    },
+    {
+        "id": "5c0a7e0000000122",
+        "type": "function",
+        "z": "5c0a7e0000000002",
+        "name": "compara",
+        "func": "const limite = env.get(\"LIMITE\");\nconst clave = env.get(\"CLAVE_API\") ? \"con clave\" : \"sin clave\";\nmsg.payload = `${env.get(\"NR_FLOW_NAME\")} (${msg.topic}): ${msg.payload > limite ? \"avisa\" : \"normal\"}, ${clave}`;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 280,
+        "y": 80,
+        "wires": [
+            [
+                "5c0a7e0000000123"
+            ]
+        ]
+    },
+    {
+        "id": "5c0a7e0000000123",
+        "type": "debug",
+        "z": "5c0a7e0000000002",
+        "name": "resultado",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 450,
+        "y": 80,
+        "wires": []
+    }
+]

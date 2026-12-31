@@ -377,6 +377,57 @@ async fn credentials_stay_on_the_server() {
     server.admin.shutdown().await;
 }
 
+/// Los valores de las variables `cred` de una pestaña no salen nunca, tenga el
+/// nombre que tenga la variable, y no se quedan en el fichero cuando sobran.
+#[tokio::test]
+async fn tab_credentials_never_leave_and_do_not_linger() {
+    let flows = json!([
+        {"id": "t1", "type": "tab", "label": "T", "env": [
+            {"name": "CLAVE_API", "type": "cred"}, {"name": "OTRA", "type": "cred"},
+            {"name": "MANO", "type": "cred", "value": "secreto-3"}, {"name": "URL", "type": "str", "value": "x"}],
+         "credentials": {"CLAVE_API": "secreto-1", "OTRA": "secreto-2"}},
+        {"id": "f1", "type": "function", "z": "t1", "func": "msg.payload = [env.get('CLAVE_API'), env.get('MANO')]; return msg;",
+         "outputs": 1, "wires": [["s1"]]},
+        {"id": "i1", "type": "inject", "z": "t1", "props": [], "repeat": "", "once": false, "wires": [["f1"]]},
+        {"id": "s1", "type": "sink", "z": "t1", "wires": []}
+    ]);
+    let mut server = start("cred-tab", flows, None).await;
+    let saved = |server: &Server| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(&server.flows_file).unwrap()).unwrap()
+    };
+    for path in ["/flows", "/credentials/tab/t1", "/credentials/tab/t1?valores=CLAVE_API,OTRA,MANO"] {
+        let (_, body) = server.get(path).await;
+        assert!(!body.contains("secreto"), "GET {path}: {body}");
+    }
+    assert_eq!(
+        server.get_json("/credentials/tab/t1").await,
+        json!({"has_CLAVE_API": true, "has_OTRA": true, "has_MANO": true})
+    );
+
+    // Desplegar lo mismo que se ha leído conserva los tres valores.
+    let mut got = server.get_json("/flows").await["flows"].clone();
+    assert_eq!(server.deploy(got.clone()).await.0, 200);
+    let all = json!({"MANO": "secreto-3", "CLAVE_API": "secreto-1", "OTRA": "secreto-2"});
+    assert_eq!(saved(&server)[0]["credentials"], all);
+    server.post("/inject/i1", json!({})).await;
+    let (_, msg) = next(&mut server.arrivals).await;
+    assert_eq!(msg.get("payload"), Some(&ferrored::variant!(["secreto-1", "secreto-3"])));
+
+    // Una cambia de nombre, otra de tipo y a la tercera se le pone otro valor.
+    got[0]["env"] = json!([
+        {"name": "CLAVE_NUEVA", "type": "cred"}, {"name": "OTRA", "type": "str", "value": "a la vista"},
+        {"name": "MANO", "type": "cred"}]);
+    got[0]["credentials"] = json!({"CLAVE_NUEVA": "__PWRD__", "MANO": "secreto-4", "has_MANO": true, "SOBRA": "x"});
+    assert_eq!(server.deploy(got.clone()).await.0, 200);
+    assert_eq!(saved(&server)[0]["credentials"], json!({"MANO": "secreto-4"}));
+
+    // Vaciarla la borra.
+    got[0]["credentials"] = json!({"MANO": ""});
+    assert_eq!(server.deploy(got).await.0, 200);
+    assert_eq!(saved(&server)[0].get("credentials"), None);
+    server.admin.shutdown().await;
+}
+
 #[tokio::test]
 async fn reload_reads_the_file_again() {
     let mut server = start("reload", json!([]), None).await;
