@@ -1,3 +1,6 @@
+mod instances;
+mod supervisor;
+
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
@@ -10,9 +13,6 @@ use ferrored::nodes::function::{self, FsRoot, FunctionSettings};
 use ferrored::nodes::tcp::{self, TcpSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
-
-mod instances;
-mod supervisor;
 
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
@@ -257,18 +257,22 @@ fn main() -> Result<()> {
         }
     };
     let tokio = build_tokio(args.threads).context("no se pudo arrancar tokio")?;
-    let supervised = args.stop_with_input;
-    let result = tokio.block_on(run(args));
-    if let (true, Err(e)) = (supervised, &result) {
+    tokio.block_on(run(args))
+}
+
+async fn run(args: Args) -> Result<()> {
+    if !args.stop_with_input {
+        return run_flows(args, None).await;
+    }
+    if let Err(e) = run_flows(args, Some(input_closed())).await {
         // En una línea, que quien la vigila repite como motivo.
         eprintln!("{e:#}");
         std::process::exit(1);
     }
-    result
+    Ok(())
 }
 
-async fn run(args: Args) -> Result<()> {
-    let input = args.stop_with_input.then(input_closed);
+async fn run_flows(args: Args, input: InputClosed) -> Result<()> {
     let path = &args.flows;
 
     let stores = match &args.context_file {
