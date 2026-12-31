@@ -37,7 +37,7 @@ pub struct NodeConfig {
     /// El id en la plantilla de un nodo que sale de un subflujo.
     #[serde(skip)]
     pub(crate) alias: Option<String>,
-    /// Las variables que ve: las de sus subflujos y las del proceso.
+    /// Las variables que ve: las de sus subflujos, su pestaña y el proceso.
     #[serde(skip)]
     pub(crate) env: Env,
     #[serde(skip)]
@@ -64,8 +64,8 @@ impl NodeConfig {
         self.all.values()
     }
 
-    /// Las variables de entorno como las ve el nodo: si está en un subflujo,
-    /// también las suyas.
+    /// Las variables de entorno como las ve el nodo: las de los subflujos en los
+    /// que está, las de su pestaña y las del proceso.
     pub fn env(&self) -> &Env {
         &self.env
     }
