@@ -11,13 +11,21 @@ use ferrored::nodes::tcp::{self, TcpSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
+mod instances;
+mod supervisor;
+
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
                 [--admin-usuarios <usuarios.json>]
                 [--editor <carpeta> | --disenador] [--hilos <n>] [--tcp-limite <MiB>]
                 [--memoria-function <MiB>] [--panel-usuarios <usuarios.json>]
                 <flows.json>
+       ferrored --instancias <instancias.json>
 
+  --instancias <fichero>
+                        arranca varias instancias, cada una en su proceso y con
+                        sus opciones, y las vuelve a arrancar si se caen. El
+                        fichero está explicado en el README
   --contexto <fichero>  guarda el contexto en un fichero JSON (almacén «file»,
                         el predeterminado); «memory» sigue disponible
   --http <dirección>    dónde escucha el servidor de los nodos «http in»
@@ -64,7 +72,9 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         contraseña: un fichero como el de --admin-usuarios, donde
                         «read» solo puede mirar y «*» también manda. Sin esta
                         opción solo responden a la propia máquina; necesita la
-                        feature «panel»";
+                        feature «panel»
+  --parar-con-entrada   para con orden cuando se cierra la entrada estándar; es
+                        lo que usa --instancias";
 
 struct Args {
     flows: String,
@@ -82,6 +92,7 @@ struct Args {
     threads: Option<usize>,
     function: FunctionSettings,
     tcp: TcpSettings,
+    stop_with_input: bool,
 }
 
 /// `0.0.0.0:1880`, `127.0.0.1:8080` o solo el puerto (`8080`).
@@ -119,10 +130,6 @@ fn parse_tcp_limit(text: &str) -> Result<usize> {
     }
 }
 
-fn parse_args() -> Result<Args> {
-    parse_args_from(std::env::args().skip(1))
-}
-
 fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut flows = None;
     let mut context_file = None;
@@ -136,6 +143,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut threads = None;
     let mut function = FunctionSettings::default();
     let mut tcp = TcpSettings::default();
+    let mut stop_with_input = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" | "--ayuda" => {
@@ -177,6 +185,8 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--tcp-limite" => {
                 tcp.max_pending = parse_tcp_limit(&args.next().context("falta el tope tras --tcp-limite")?)?;
             }
+            "--parar-con-entrada" => stop_with_input = true,
+            "--instancias" => bail!("--instancias va sola, con su fichero: las opciones se ponen en él"),
             other if other.starts_with('-') => bail!("opción desconocida: {other}"),
             _ if flows.is_some() => bail!("sobra el argumento «{arg}»"),
             _ => flows = Some(arg),
@@ -206,6 +216,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
         threads,
         function,
         tcp,
+        stop_with_input,
     })
 }
 
@@ -227,9 +238,18 @@ fn build_tokio(threads: Option<usize>) -> std::io::Result<tokio::runtime::Runtim
 
 fn main() -> Result<()> {
     // Los logs del runtime van a stderr; stdout queda para la salida de los nodos debug.
-    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    // Si nadie los lee ya (murió quien lanzó ferrored), se pierden sin más: por
+    // defecto se intentaría avisar por el mismo sitio, y eso acaba en un panic
+    // que se salta la parada ordenada.
+    tracing_subscriber::fmt().with_writer(std::io::stderr).log_internal_errors(false).init();
 
-    let args = match parse_args() {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if let [option, file] = &words[..]
+        && option == "--instancias"
+    {
+        return supervisor::run(file.as_ref());
+    }
+    let args = match parse_args_from(words.into_iter()) {
         Ok(args) => args,
         Err(e) => {
             eprintln!("{e:#}\n\n{USAGE}");
@@ -237,10 +257,18 @@ fn main() -> Result<()> {
         }
     };
     let tokio = build_tokio(args.threads).context("no se pudo arrancar tokio")?;
-    tokio.block_on(run(args))
+    let supervised = args.stop_with_input;
+    let result = tokio.block_on(run(args));
+    if let (true, Err(e)) = (supervised, &result) {
+        // En una línea, que quien la vigila repite como motivo.
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
+    result
 }
 
 async fn run(args: Args) -> Result<()> {
+    let input = args.stop_with_input.then(input_closed);
     let path = &args.flows;
 
     let stores = match &args.context_file {
@@ -250,7 +278,7 @@ async fn run(args: Args) -> Result<()> {
     };
 
     if let Some(listen) = args.admin_listen {
-        return run_admin(&args, listen, stores).await;
+        return run_admin(&args, listen, stores, input).await;
     }
 
     let flow = Flow::from_file(path)?;
@@ -262,7 +290,7 @@ async fn run(args: Args) -> Result<()> {
         .with_context(|| format!("no se pudo desplegar {path}"))?;
     info!("{} nodos en marcha desde {path}; Ctrl-C para salir", runtime.node_count());
 
-    wait_for_stop_signal().await?;
+    wait_for_stop_signal(input).await?;
     info!("parando…");
     runtime.shutdown().await;
     Ok(())
@@ -270,7 +298,7 @@ async fn run(args: Args) -> Result<()> {
 
 /// Con la API de administración: los flujos se despliegan desde el editor.
 #[cfg(feature = "http")]
-async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Result<()> {
+async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores, input: InputClosed) -> Result<()> {
     let auth = args.admin_users.as_ref().map(|f| AdminAuth::from_file(f.as_ref())).transpose()?;
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -330,14 +358,14 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
         info!("API de administración en http://{addr}/; Ctrl-C para salir");
     }
 
-    wait_for_stop_signal().await?;
+    wait_for_stop_signal(input).await?;
     info!("parando…");
     admin.shutdown().await;
     Ok(())
 }
 
 #[cfg(not(feature = "http"))]
-async fn run_admin(args: &Args, listen: SocketAddr, _stores: ContextStores) -> Result<()> {
+async fn run_admin(args: &Args, listen: SocketAddr, _stores: ContextStores, _input: InputClosed) -> Result<()> {
     if args.designer {
         bail!("--disenador necesita ferrored compilado con la feature «disenador»");
     }
@@ -386,8 +414,29 @@ fn register_http(_registry: &mut Registry, args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Ctrl-C o, en Unix, también SIGTERM (lo que envían systemd o `kill`).
-async fn wait_for_stop_signal() -> Result<()> {
+/// Avisa cuando se cierra la entrada estándar.
+type InputClosed = Option<tokio::sync::oneshot::Receiver<()>>;
+
+/// Lee la entrada, sin usarla, hasta que se cierre. En un hilo del sistema: el
+/// de tokio no dejaría terminar mientras siga abierta.
+fn input_closed() -> tokio::sync::oneshot::Receiver<()> {
+    let (closed, wait) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = closed.send(());
+    });
+    wait
+}
+
+/// Ctrl-C, en Unix también SIGTERM (lo que envían systemd o `kill`) o, si se
+/// pide, el cierre de la entrada estándar.
+async fn wait_for_stop_signal(input: InputClosed) -> Result<()> {
+    let input = async {
+        match input {
+            Some(input) => drop(input.await),
+            None => std::future::pending().await,
+        }
+    };
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -395,10 +444,14 @@ async fn wait_for_stop_signal() -> Result<()> {
         tokio::select! {
             result = tokio::signal::ctrl_c() => result?,
             _ = term.recv() => {}
+            () = input => {}
         }
     }
     #[cfg(not(unix))]
-    tokio::signal::ctrl_c().await?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result?,
+        () = input => {}
+    }
     Ok(())
 }
 

@@ -44,6 +44,7 @@ cargo run -- --contexto contexto.json examples/contexto.json   # contexto guarda
 cargo run --features http -- --editor ~/node-red mis-flujos.json   # el editor de Node-RED en http://localhost:1880
 cargo run --features panel -- examples/panel.json   # un panel web para ver y mandar una bomba simulada en http://localhost:1880/dashboard
 cargo run --features disenador -- --disenador mis-flujos.json   # el diseñador de ferrored en http://localhost:1880
+cargo run --features http -- --instancias examples/instancias/instancias.json   # dos instancias con una orden, en los puertos 1881 y 1882
 cargo run -- --hilos 1 examples/funcion.json   # todo en un solo hilo (ver más abajo)
 cargo run -- --memoria-function 64 examples/funcion.json   # 64 MiB como mucho por nodo function
 cargo run -- --tcp-limite 8 examples/tcp.json   # tcp in y tcp request acumulan como mucho 8 MiB por conexión
@@ -75,6 +76,110 @@ de mensajes entre hilos (`CARGA_UN_HILO=1` hace lo mismo en
 `examples/carga.rs`). En la prueba de carga los dos modos tardan parecido: con
 un solo nodo `function` gana por poco un hilo y con varios nodos que trabajan a
 la vez, varios hilos.
+
+## Varias instancias
+
+Con una orden se arrancan varias instancias de ferrored, cada una con sus flujos,
+su puerto y sus opciones, sin Docker:
+
+```sh
+ferrored --instancias instancias.json
+```
+
+```json
+{
+  "comunes": {"disenador": true, "admin-usuarios": "usuarios.json"},
+  "instancias": [
+    {"nombre": "riego", "flujos": "riego/flows.json", "contexto": "riego/contexto.json",
+     "admin": "0.0.0.0:1881", "entorno": {"TZ": "Europe/Madrid", "CLAVE_API": "…"}},
+    {"nombre": "energia", "flujos": "energia/flows.json", "contexto": "energia/contexto.json",
+     "admin": "0.0.0.0:1882", "hilos": 2},
+    {"nombre": "pruebas", "flujos": "pruebas/flows.json", "admin": 1883, "activa": false}
+  ]
+}
+```
+
+| Campo | Qué es |
+|---|---|
+| `nombre` | obligatorio y único; sale delante de cada línea de su salida |
+| `flujos` | obligatorio: su flows.json |
+| `contexto`, `http`, `admin`, `admin-host`, `admin-usuarios`, `editor`, `disenador`, `hilos`, `tcp-limite`, `memoria-function`, `function-fs`, `panel-usuarios` | las [opciones](#uso) de la línea de órdenes, con su nombre. `disenador` es `true` o `false`, y `admin-host` puede ser una lista |
+| `entorno` | variables de entorno propias, además de las que ya hay |
+| `carpeta` | en qué carpeta trabaja (la de los nodos `file` y `exec` con rutas relativas); por defecto, la del fichero de instancias |
+| `activa` | con `false` no se arranca |
+
+`comunes` vale para todas. Lo que diga una instancia manda, y con `null` se quita.
+Las variables de `entorno` se juntan. Las rutas relativas parten de la carpeta del
+fichero de instancias.
+
+- **Antes de arrancar** se revisa el fichero entero y se dicen todos los errores
+  juntos: opciones que no existen, nombres o puertos repetidos (también
+  `0.0.0.0` frente a `127.0.0.1`, y el 1880 si no se dice otro) y dos instancias
+  con el mismo flows.json o el mismo contexto. Los puertos que abren los propios
+  nodos, como `tcp in`, no se miran.
+- **Un proceso por instancia**, y otro que las vigila. Si una se cae, no afecta a
+  las demás y vuelve a arrancar al segundo; si se repite, espera cada vez el doble,
+  hasta un minuto. Una que no consigue arrancar (un flows.json que no vale, un
+  puerto ocupado) se queda parada al cuarto intento, y se dice por qué. Cuando no
+  queda ninguna, la orden termina con error. Con el diseñador o la API, unos flujos
+  que no valen no impiden arrancar: se corrigen desde la página.
+- **Ctrl-C o SIGTERM** las paran todas con orden, guardando el contexto. A los 20 s
+  se fuerza la que siga; con otro Ctrl-C, en el momento. Si el vigilante muere de
+  golpe, las instancias se dan cuenta y paran solas, también con orden.
+- **Los secretos** de `entorno` no salen en los registros ni en la lista de
+  procesos. Si el fichero los lleva, que solo lo lea quien arranca ferrored:
+  `chmod 600 instancias.json`.
+
+Lanzar ferrored varias veces a mano también funciona, y cada una es igual de
+independiente. `--instancias` añade la revisión de los choques, que vuelvan si se
+caen, una sola salida y pararlas a la vez. No hay página para gestionarlas ni se
+puede parar o recargar una sola: para cambiar el fichero, se para y se arranca
+todo.
+
+**¿Hacen falta varias?** Node-RED ejecuta los flujos en un solo hilo, y por eso se
+reparte la carga en varios. Una instancia de ferrored ya usa todos los núcleos, así
+que por carga suele bastar con una. Separar sirve para aislar: los fallos, la
+memoria, los despliegues (cada uno reinicia todos los flujos de su instancia) y
+quién entra en cada una.
+
+**Al arrancar la máquina**, con systemd, en `/etc/systemd/system/ferrored.service`:
+
+```ini
+[Unit]
+Description=Instancias de ferrored
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=ferrored
+ExecStart=/usr/local/bin/ferrored --instancias /srv/ferrored/instancias.json
+Restart=on-failure
+# La señal, solo al vigilante: él para las instancias.
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+y después `systemctl enable --now ferrored`; la salida de todas se ve con
+`journalctl -u ferrored`.
+
+**Desde varios contenedores de Node-RED**:
+
+1. Una carpeta por contenedor, con su flows.json:
+   `docker cp <contenedor>:/data/flows.json riego/flows.json`.
+2. Las credenciales no se pueden copiar: Node-RED las cifra en `flows_cred.json`.
+   Se escriben otra vez en el diseñador, o llegan por `entorno`.
+3. Las variables que se pasaban con `docker run -e` van en `entorno`, y el puerto
+   publicado (`-p 1881:1880`) es el de `admin`.
+4. Las rutas de los nodos eran las de dentro del contenedor (`/data/…`): hay que
+   ponerlas como estén en la máquina. `localhost` ahora es la propia máquina.
+5. Se para el contenedor antes de arrancar la instancia: los dos a la vez se
+   conectarían a los mismos equipos.
+
+En Windows funciona igual, menos Ctrl-C, que llega también a cada instancia; está
+sin probar.
 
 ## Nodos soportados
 
@@ -1985,6 +2090,10 @@ cargo build --features panel && node --test panel/pruebas/*.test.mjs   # con Chr
   `1 == "1"`) para que los flujos se comporten como en Node-RED.
 - **El contexto** (`src/context.rs`) es un almacén en memoria compartido, con
   un ámbito por nodo, uno por pestaña y uno global.
+- **`--instancias`** (`src/instances.rs` y `src/supervisor.rs`) arranca este mismo
+  binario una vez por instancia, con la entrada estándar conectada al vigilante.
+  Cerrarla es lo que la para: vale en todos los sistemas y ocurre sola si el
+  vigilante desaparece.
 - **`catch`, `status` y `complete` no tienen lógica propia**: al desplegar se
   calcula quién escucha a quién (`src/listeners.rs`) y es el runtime quien les
   entrega los errores, estados y mensajes terminados de los demás nodos.

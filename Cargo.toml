@@ -38,7 +38,7 @@ tls = ["dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "rumqttc/use
 # Nodo exec, que ejecuta comandos del sistema. No va por defecto porque da
 # acceso a la máquina a quien pueda desplegar flujos. Solo en Unix:
 # `cargo build --features exec`.
-exec = ["rustix/process", "tokio/process"]
+exec = ["rustix/process"]
 
 [dependencies]
 anyhow = "1"
@@ -77,7 +77,9 @@ rustls-native-certs = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds80", "rustls", "chrono", "sql-browser-tokio"], optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "net", "io-util", "fs"] }
+# `process`, para vigilar los procesos de `--instancias`; el nodo exec sigue
+# teniendo su propia feature.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "net", "io-util", "fs", "process"] }
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"], optional = true }
 tokio-util = "0.7"

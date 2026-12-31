@@ -1,0 +1,26 @@
+{
+  "comunes": {
+    "memoria-function": 64,
+    "entorno": {
+      "SALUDO": "Hola desde"
+    }
+  },
+  "instancias": [
+    {
+      "nombre": "norte",
+      "flujos": "norte.json",
+      "http": "127.0.0.1:1881",
+      "entorno": {
+        "ZONA": "la zona norte"
+      }
+    },
+    {
+      "nombre": "sur",
+      "flujos": "sur.json",
+      "http": "127.0.0.1:1882",
+      "entorno": {
+        "ZONA": "la zona sur"
+      }
+    }
+  ]
+}
