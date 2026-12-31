@@ -260,7 +260,8 @@ fn read(
     for source in [common, own] {
         read_env(source.get("entorno"), &mut env, errors);
     }
-    if errors.len() > before {
+    // De una desactivada basta con que esté bien escrita.
+    if !enabled || errors.len() > before {
         return None;
     }
     let parsed = match parse_args_from(args.iter().cloned()) {
@@ -274,7 +275,7 @@ fn read(
     if parsed.admin_listen.is_none() && !flows.is_file() {
         errors.push(format!("no existe {}", flows.display()));
     }
-    if !enabled || errors.len() > before {
+    if errors.len() > before {
         return None;
     }
     let (listens, address) = addresses(&parsed, &flows);
