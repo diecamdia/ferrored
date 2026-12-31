@@ -1,0 +1,163 @@
+[
+    {
+        "id": "c70a100000000001",
+        "type": "tab",
+        "label": "cronplus",
+        "disabled": false,
+        "info": "Una programación fija cada 5 s y otra que se añade, se para y vuelve a arrancar con mensajes."
+    },
+    {
+        "id": "c70a100000000101",
+        "type": "cronplus",
+        "z": "c70a100000000001",
+        "name": "riego",
+        "outputField": "payload",
+        "timeZone": "",
+        "storeName": "",
+        "commandResponseMsgOutput": "output2",
+        "defaultLocation": "",
+        "defaultLocationType": "default",
+        "outputs": 2,
+        "options": [
+            {
+                "name": "latido",
+                "topic": "latido",
+                "payloadType": "str",
+                "payload": "sigo aquí",
+                "expressionType": "cron",
+                "expression": "*/5 * * * * *",
+                "location": "",
+                "offset": "0",
+                "solarType": "all",
+                "solarEvents": "sunrise,sunset"
+            }
+        ],
+        "x": 480,
+        "y": 160,
+        "wires": [
+            [
+                "c70a100000000105"
+            ],
+            [
+                "c70a100000000106"
+            ]
+        ]
+    },
+    {
+        "id": "c70a100000000102",
+        "type": "inject",
+        "z": "c70a100000000001",
+        "name": "añadir",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "1",
+        "topic": "",
+        "payload": "[{\"command\":\"add\",\"name\":\"bomba\",\"expression\":\"*/2  * * * * *\",\"expressionType\":\"cron\",\"payloadType\":\"default\"},{\"command\":\"status\",\"name\":\"bomba\"}]",
+        "payloadType": "json",
+        "x": 180,
+        "y": 120,
+        "wires": [
+            [
+                "c70a100000000101"
+            ]
+        ]
+    },
+    {
+        "id": "c70a100000000103",
+        "type": "inject",
+        "z": "c70a100000000001",
+        "name": "parar a los 6 s",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "6",
+        "topic": "stop",
+        "payload": "bomba",
+        "payloadType": "str",
+        "x": 180,
+        "y": 160,
+        "wires": [
+            [
+                "c70a100000000101"
+            ]
+        ]
+    },
+    {
+        "id": "c70a100000000104",
+        "type": "inject",
+        "z": "c70a100000000001",
+        "name": "arrancar a los 12 s",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "12",
+        "topic": "start",
+        "payload": "bomba",
+        "payloadType": "str",
+        "x": 180,
+        "y": 200,
+        "wires": [
+            [
+                "c70a100000000101"
+            ]
+        ]
+    },
+    {
+        "id": "c70a100000000105",
+        "type": "debug",
+        "z": "c70a100000000001",
+        "name": "disparo",
+        "active": true,
+        "tosidebar": true,
+        "console": true,
+        "tostatus": false,
+        "complete": "topic",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 680,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "c70a100000000106",
+        "type": "debug",
+        "z": "c70a100000000001",
+        "name": "respuesta",
+        "active": true,
+        "tosidebar": true,
+        "console": true,
+        "tostatus": false,
+        "complete": "payload.result.status.nextDateTZ",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 690,
+        "y": 180,
+        "wires": []
+    }
+]
