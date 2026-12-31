@@ -209,6 +209,13 @@ function renderTabs() {
 function addNode(type, x, y, wire = null) {
   if (!canvas.tab || model.readOnly) return;
   let node = catalog.create(type, newId(), canvas.tab, Math.round(x / GRID) * GRID, Math.round(y / GRID) * GRID);
+  // Los enlaces se eligen por su nombre: que lo tengan desde el principio.
+  if (catalog.get(type).numbered) {
+    const names = new Set(model.nodes.filter((other) => other.type === type).map((other) => other.name));
+    let number = 1;
+    while (names.has(`${type} ${number}`)) number += 1;
+    node.name = `${type} ${number}`;
+  }
   const steps = model.undoStack.length;
   if (catalog.category(node) === 'paneles') {
     const { widget, created } = place(model, catalog, node);

@@ -1,0 +1,15 @@
+{
+  "type": "link in",
+  "category": "enlaces",
+  "inputs": 0,
+  "outputs": 1,
+  "numbered": true,
+  "help": "Recibe los mensajes de los link out y los link call enlazados con él, también desde otras pestañas.",
+  "defaults": {
+    "name": "",
+    "links": []
+  },
+  "fields": [
+    {"name": "links", "label": "Recibe de", "kind": "links", "type": "link out"}
+  ]
+}

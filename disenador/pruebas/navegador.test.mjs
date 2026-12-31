@@ -1,6 +1,6 @@
 // El diseñador entero, en un Chromium de verdad contra un ferrored de verdad.
 //
-//   cargo build --features disenador,panel,websocket,https,mssql
+//   cargo build --features disenador,panel,websocket,https,mssql,exec
 //   npm install --no-save playwright && npx playwright install chromium
 //   node --test disenador/pruebas/navegador.test.mjs
 //
@@ -946,5 +946,89 @@ test('SQL Server: la conexión, la consulta y sus parámetros', async () => {
   await page.locator('.nodo', { hasText: 'MSSQL' }).click();
   await field(page, 'Consulta o nombre del procedimiento: tipo').selectOption('msg.');
   assert.equal(await field(page, 'SQL').count(), 0);
+  assert.deepEqual(problems, []);
+});
+
+test('los enlaces se eligen de una lista con los de todas las pestañas', async () => {
+  const other = { id: 't2', type: 'tab', label: 'Dos' };
+  const { page, saved, problems, shot } = await open([TAB, other,
+    at('i', 'inject', 160, 100, { props: [{ p: 'payload' }], payload: 'hola', payloadType: 'str' }),
+    at('d', 'debug', 640, 240, { wires: [] }),
+    at('destino', 'link in', 200, 100, { z: 't2', links: [], wires: [['vuelta']] }),
+    at('vuelta', 'link out', 400, 100, { z: 't2', mode: 'return', links: [], wires: [] }),
+  ]);
+  const find = (name) => saved().find((node) => node.name === name);
+  await fromPalette(page, 'link in', 400, 240);
+  assert.equal(await field(page, 'Nombre').inputValue(), 'link in 1');
+  // El que responde a una llamada no se puede enlazar.
+  await page.getByText('Todavía no hay ningún link out').waitFor();
+  await fromPalette(page, 'link out', 400, 100);
+  await wire(page, 'i', 'link out 1');
+  await wire(page, 'link in 1', 'd');
+  await page.locator('.nodo', { hasText: 'link out 1' }).click();
+  await field(page, 'destino').check();
+  await field(page, 'link in 1').check();
+  await shot('enlaces');
+  await field(page, 'destino').uncheck();
+  await deploy(page);
+  const ids = { in: find('link in 1').id, out: find('link out 1').id };
+  assert.deepEqual([find('link out 1').links, find('link in 1').links, find('destino').links], [[ids.in], [ids.out], []]);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('hola').waitFor();
+  // Desde el otro extremo se ve igual, y al pasar a responder se quitan los dos.
+  await page.locator('.nodo', { hasText: 'link in 1' }).click();
+  assert.equal(await field(page, 'link out 1').isChecked(), true);
+  await page.locator('.nodo', { hasText: 'link out 1' }).click();
+  await field(page, 'Qué hace').selectOption('return');
+  assert.equal(await field(page, 'link in 1').count(), 0);
+
+  await fromPalette(page, 'link call', 400, 340);
+  await field(page, 'Llama a').selectOption('Dos: destino');
+  await wire(page, 'i', 'link call');
+  await wire(page, 'link call', 'd');
+  await page.getByRole('button', { name: 'Limpiar' }).click();
+  await deploy(page);
+  assert.deepEqual([find('link out 1').links, find('link in 1').links], [[], []]);
+  const call = saved().find(({ type }) => type === 'link call');
+  assert.deepEqual([call.links, call.linkType, call.timeout], [['destino'], 'static', '30']);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('hola').waitFor();
+  assert.deepEqual(problems, []);
+});
+
+test('ficheros, un programa y complete, desde la paleta', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'ferrored-ficheros-'));
+  cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, 'datos.txt');
+  const { page, saved, problems, shot } = await open([TAB, at('i', 'inject', 120, 60, { props: [{ p: 'payload' }], payload: 'uno', payloadType: 'str' }), at('d', 'debug', 760, 240, { wires: [] })], { viewport: { width: 1500, height: 900 } });
+  await fromPalette(page, 'file', 540, 100);
+  await field(page, 'Fichero').fill(path);
+  await field(page, 'Qué hace').selectOption('true');
+  await shot('file');
+  await field(page, 'Nombre').fill('escribe');
+  await fromPalette(page, 'complete', 300, 200);
+  await field(page, 'escribe (file)').check();
+  await shot('complete');
+  await fromPalette(page, 'file in', 540, 200);
+  await field(page, 'Fichero').fill(path);
+  await page.getByText('Más opciones').click();
+  await field(page, 'Codificación').selectOption('hex');
+  await field(page, 'Envía').selectOption('lines');
+  assert.equal(await field(page, 'Codificación').inputValue(), 'none');
+  await field(page, 'Nombre').fill('lee');
+  await fromPalette(page, 'exec', 540, 300);
+  await page.getByText('con sus permisos').waitFor();
+  await field(page, 'Orden').fill('echo leído');
+  await field(page, 'Añadir detrás').fill('payload');
+  await shot('exec');
+  await wire(page, 'i', 'escribe');
+  await wire(page, 'complete', 'lee');
+  await wire(page, 'lee', 'echo leído');
+  await wire(page, 'echo leído', 'd');
+  await deploy(page);
+  assert.deepEqual(saved().find(({ type }) => type === 'complete').scope, [saved().find(({ name }) => name === 'escribe').id]);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('leído uno').first().waitFor();
+  assert.equal(readFileSync(path, 'utf8'), 'uno\n');
   assert.deepEqual(problems, []);
 });

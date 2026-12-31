@@ -1,0 +1,26 @@
+{
+  "type": "file in",
+  "category": "ficheros",
+  "inputs": 1,
+  "outputs": 1,
+  "caption": "filename",
+  "help": "Lee un fichero del equipo de ferrored cuando le llega un mensaje.",
+  "defaults": {
+    "name": "",
+    "filename": "",
+    "filenameType": "str",
+    "format": "utf8",
+    "chunk": false,
+    "sendError": false,
+    "encoding": "none",
+    "allProps": false
+  },
+  "fields": [
+    {"name": "filename", "typeName": "filenameType", "label": "Fichero", "kind": "typed", "types": [{"type": "str", "label": "ruta"}, "msg", "env"]},
+    {"name": "format", "label": "Envía", "kind": "select", "options": [["utf8", "Todo, como texto"], ["lines", "Un mensaje por línea", {"encoding": "none"}], ["", "Todo, como bytes"], ["stream", "Trozos de bytes"]]},
+    {"name": "allProps", "label": "Con las demás propiedades del mensaje, en todos", "kind": "bool", "when": {"format": ["lines", "stream"]}},
+    {"name": "encoding", "label": "Codificación", "kind": "select", "same": {"utf8": "none", "ucs2": "utf-16le"}, "options": [["none", "UTF-8"], ["ascii", "ASCII"], ["binary", "Latin-1"], ["utf-16le", "UTF-16"], ["base64", "Base64"], ["hex", "Hexadecimal"]], "when": {"format": ["utf8"]}, "more": true},
+    {"name": "encoding", "label": "Codificación", "kind": "select", "same": {"utf8": "none", "ucs2": "utf-16le"}, "options": [["none", "UTF-8"], ["ascii", "ASCII"], ["binary", "Latin-1"]], "when": {"format": ["lines"]}, "more": true},
+    {"name": "sendError", "label": "Si falla, enviar también el mensaje con msg.error", "kind": "bool", "more": true}
+  ]
+}

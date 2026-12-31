@@ -1,0 +1,26 @@
+{
+  "type": "exec",
+  "category": "ficheros",
+  "inputs": 1,
+  "outputs": 3,
+  "caption": "command",
+  "help": "Ejecuta un programa. Salidas: lo que escribe, lo que escribe como error y cómo ha terminado.",
+  "warning": "Se ejecuta en el equipo de ferrored y con sus permisos. Si añades algo del mensaje, que no pueda venir de fuera.",
+  "defaults": {
+    "name": "",
+    "command": "",
+    "addpay": "",
+    "append": "",
+    "useSpawn": "false",
+    "timer": "",
+    "winHide": false,
+    "oldrc": false
+  },
+  "fields": [
+    {"name": "command", "label": "Orden", "kind": "text", "required": true, "placeholder": "df -h"},
+    {"name": "addpay", "label": "Añadir detrás", "kind": "text", "prefix": "msg.", "placeholder": "nada"},
+    {"name": "append", "label": "Y después", "kind": "text", "placeholder": "más argumentos", "more": true},
+    {"name": "useSpawn", "label": "Envía lo que escribe", "kind": "select", "options": [["false", "Junto, al terminar"], ["true", "Según lo va escribiendo"]]},
+    {"name": "timer", "label": "Pararlo si pasa de (s)", "kind": "number", "text": true, "min": 0, "placeholder": "sin límite"}
+  ]
+}
