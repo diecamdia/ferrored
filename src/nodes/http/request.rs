@@ -3,7 +3,12 @@
 //!
 //! Sigue las redirecciones a mano (para rellenar `msg.redirectList`) y, si
 //! falla la petición, publica el error y además envía el mensaje con el error
-//! en `msg.payload`, como hace Node-RED.
+//! en `msg.payload`, como hace Node-RED; con `senderr`, solo publica el error.
+//! Una respuesta con un estado que no es 2xx no es un fallo: sale siempre por
+//! la salida, con su `msg.statusCode`.
+//!
+//! Con la cabecera `content-type: multipart/form-data`, un objeto se envía como
+//! un formulario con ficheros (ver el módulo `multipart`).
 //!
 //! El campo `tls` apunta a un nodo `tls-config` (CA, certificado y clave del
 //! cliente, `servername`, `verifyservercert` y ALPN) para las URL https; hace
@@ -100,6 +105,7 @@ struct HttpRequest {
     url: String,
     ret: Ret,
     paytoqs: PayToQs,
+    /// Si la petición falla, avisar solo a los `catch`.
     senderr: bool,
     headers: Vec<(String, HeaderValueSpec)>,
     timeout: Duration,
@@ -491,6 +497,19 @@ impl HttpRequest {
             && let Some(Variant::Object(object)) = payload
         {
             url.query_pairs_mut().extend_pairs(form_pairs(object));
+        } else if method != Method::GET
+            && method != Method::HEAD
+            && content_type(&headers).as_deref().map(str::trim) == Some("multipart/form-data")
+            && let Some(form @ (Variant::Object(_) | Variant::Array(_) | Variant::Null)) = payload
+        {
+            // La cabecera del mensaje o del nodo no lleva el separador, y si
+            // trae el tamaño es el de otro cuerpo.
+            let form = super::multipart::encode(form)?;
+            headers.retain(|(k, _)| {
+                !k.eq_ignore_ascii_case("content-type") && !k.eq_ignore_ascii_case("content-length")
+            });
+            headers.push(("content-type".into(), form.content_type));
+            body = Some(Bytes::from(form.body));
         } else if with_body && let Some(payload) = payload {
             body = Some(match payload {
                 Variant::String(s) => Bytes::from(s.clone()),
@@ -653,29 +672,26 @@ impl Node for HttpRequest {
         match result {
             Ok(received) => {
                 ctx.status(Variant::Null).await;
-                let status = received.status;
+                // Un 4xx o un 5xx también es una respuesta: sale como las demás.
                 self.fill(&mut msg, received)?;
-                if self.senderr && !status.is_success() {
-                    ctx.error(
-                        &format!("la respuesta tiene el código de estado {}", status.as_u16()),
-                        Some(msg),
-                    )
-                    .await;
-                    return Ok(());
-                }
                 ctx.send(msg).await;
             }
             Err(failure) => {
                 let code = failure.code.unwrap_or("ERROR");
                 ctx.status(variant!({"fill": "red", "shape": "ring", "text": code}))
                     .await;
-                // Como Node-RED: el error va a los `catch` y el mensaje sigue
-                // su camino con el error en el payload.
+                // Como Node-RED: a los `catch` va el mensaje tal como llegó
+                // (sirve para reintentar) y por la salida, salvo con
+                // `senderr`, el mismo con el error en el payload.
+                if self.senderr {
+                    ctx.error(&failure.text, Some(msg)).await;
+                    return Ok(());
+                }
+                ctx.error(&failure.text, Some(msg.clone())).await;
                 msg.set("payload", format!("{} : {url}", failure.text))?;
                 if let Some(code) = failure.code {
                     msg.set("statusCode", code)?;
                 }
-                ctx.error(&failure.text, Some(msg.clone())).await;
                 ctx.send(msg).await;
             }
         }

@@ -412,28 +412,77 @@ async fn http_request_connection_error_reaches_catch_and_output() {
             .unwrap()
             .ends_with(&format!(": http://127.0.0.1:{port}/nada"))
     );
+    // Al catch va el mensaje como llegó, sin el payload ni el código del error.
+    assert_eq!(caught.get("payload"), Some(&variant!("hola")));
+    assert_eq!(caught.get("statusCode"), None);
 }
 
 #[tokio::test]
-async fn http_request_senderr_sends_non_2xx_to_catch() {
-    let port = common::free_port();
+async fn http_request_senderr_sends_failures_only_to_catch() {
+    let closed = common::free_port();
+    // Un servidor que acepta y no contesta nunca.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
     let (rt, mut rx) = deploy_on(
-        port,
+        common::free_port(),
         json!([
-            {"id": "in", "type": "http in", "url": "/mal", "method": "get", "wires": [["res"]]},
-            {"id": "res", "type": "http response", "statusCode": "500", "wires": []},
-            {"id": "req", "type": "http request", "method": "GET", "ret": "txt", "senderr": "true",
-             "url": format!("http://127.0.0.1:{port}/mal"), "wires": [["out"]]},
+            {"id": "req", "type": "http request", "method": "POST", "ret": "txt", "senderr": true,
+             "url": "", "wires": [["out"]]},
             {"id": "c", "type": "catch", "scope": ["req"], "wires": [["caught"]]},
             {"id": "out", "type": "sink", "wires": []},
             {"id": "caught", "type": "sink", "wires": []}
         ]),
     );
+    for port in [closed, silent_port] {
+        let mut msg = Msg::with_payload("foto");
+        msg.set("url", format!("http://127.0.0.1:{port}/")).unwrap();
+        msg.set("requestTimeout", 200).unwrap();
+        rt.send("req", msg).await.unwrap();
+        let (id, msg) = next(&mut rx).await;
+        assert_eq!(id, "caught");
+        assert_eq!(msg.get("payload"), Some(&variant!("foto")));
+        assert_eq!(msg.get("statusCode"), None);
+        assert_eq!(msg.get("error.source.id"), Some(&variant!("req")));
+    }
+    let extra = timeout(Duration::from_millis(300), rx.recv()).await;
+    assert!(extra.is_err(), "llegó un mensaje inesperado: {extra:?}");
+}
+
+/// En Node-RED (`throwHttpErrors = false`) un 4xx o un 5xx es una respuesta
+/// más: sale por la salida y no pasa por el `catch`, con `senderr` o sin él.
+#[tokio::test]
+async fn http_request_non_2xx_is_a_normal_response() {
+    let port = common::free_port();
+    let (rt, mut rx) = deploy_on(
+        port,
+        json!([
+            {"id": "in", "type": "http in", "url": "/mal", "method": "post", "wires": [["estado"]]},
+            {"id": "res", "type": "http response", "statusCode": "", "headers": {"x-motivo": "prueba"}, "wires": []},
+            {"id": "con", "type": "http request", "method": "POST", "ret": "txt", "senderr": "true",
+             "url": format!("http://127.0.0.1:{port}/mal"), "wires": [["out"]]},
+            {"id": "sin", "type": "http request", "method": "POST", "ret": "txt", "senderr": false,
+             "url": format!("http://127.0.0.1:{port}/mal"), "wires": [["out"]]},
+            {"id": "estado", "type": "change", "rules": [
+                {"t": "set", "p": "statusCode", "pt": "msg", "to": "payload.estado", "tot": "msg"}], "wires": [["res"]]},
+            {"id": "c", "type": "catch", "scope": ["con", "sin"], "wires": [["caught"]]},
+            {"id": "out", "type": "sink", "wires": []},
+            {"id": "caught", "type": "sink", "wires": []}
+        ]),
+    );
     wait_listening(port).await;
-    rt.send("req", Msg::new()).await.unwrap();
-    let (id, msg) = next(&mut rx).await;
-    assert_eq!(id, "caught");
-    assert_eq!(msg.get("statusCode"), Some(&variant!(500)));
+    for node in ["con", "sin"] {
+        for status in [400, 401, 429, 500] {
+            rt.send(node, Msg::with_payload(variant!({"estado": status})))
+                .await
+                .unwrap();
+            let (id, msg) = next(&mut rx).await;
+            assert_eq!(id, "out");
+            assert_eq!(msg.get("statusCode"), Some(&variant!(status)));
+            assert_eq!(msg.get("headers.x-motivo"), Some(&variant!("prueba")));
+            assert!(msg.get("payload").and_then(Variant::as_str).unwrap().contains("estado"));
+            assert_eq!(msg.get("error"), None);
+        }
+    }
     let extra = timeout(Duration::from_millis(300), rx.recv()).await;
     assert!(extra.is_err(), "llegó un mensaje inesperado: {extra:?}");
 }
@@ -830,4 +879,120 @@ mod tls {
             assert!(result.is_err(), "debería fallar al desplegar: {tls}");
         }
     }
+}
+
+/// Un servidor que contesta 201 a todo y entrega cada petición entera:
+/// cabeceras (en minúsculas) y cuerpo. El `http in` no admite `multipart`.
+async fn raw_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            let head = loop {
+                assert_ne!(tcp.read_buf(&mut data).await.unwrap(), 0);
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break end + 4;
+                }
+            };
+            let headers = String::from_utf8(data[..head].to_vec()).unwrap();
+            let length: usize = headers
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok())
+                .expect("falta content-length");
+            while data.len() < head + length {
+                assert_ne!(tcp.read_buf(&mut data).await.unwrap(), 0);
+            }
+            tcp.write_all(b"HTTP/1.1 201 Created\r\nconnection: close\r\ncontent-length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+            let _ = tx.send((headers, data.split_off(head)));
+        }
+    });
+    (port, rx)
+}
+
+#[tokio::test]
+async fn http_request_sends_multipart_forms() {
+    let (port, mut seen) = raw_server().await;
+    let (rt, mut rx) = deploy_on(
+        common::free_port(),
+        json!([
+            {"id": "req", "type": "http request", "method": "POST", "ret": "txt",
+             "url": format!("http://127.0.0.1:{port}/fotos"), "wires": [["out"]],
+             "headers": [{"keyType": "Content-Type", "keyValue": "", "valueType": "other", "valueValue": "multipart/form-data"}]},
+            {"id": "msg", "type": "http request", "method": "PUT", "ret": "txt",
+             "url": format!("http://127.0.0.1:{port}/fotos"), "wires": [["out"]]},
+            {"id": "c", "type": "catch", "scope": null, "wires": [["caught"]]},
+            {"id": "out", "type": "sink", "wires": []},
+            {"id": "caught", "type": "sink", "wires": []}
+        ]),
+    );
+    // Dos «fotos» de 4 MB con todos los bytes posibles, saltos de línea incluidos.
+    let photo: Vec<u8> = (0..4 * 1024 * 1024u32).map(|i| (i % 251 + i / 65536) as u8).collect();
+    let field = |filename: &str| {
+        let mut field = variant!({"options": {"filename": filename, "contentType": "image/jpeg"}});
+        let bytes = Variant::bytes(photo.clone());
+        field.as_object_mut().unwrap().insert("value".into(), bytes);
+        field
+    };
+    let mut payload = variant!({"nota": "añil", "vacio": null});
+    let fields = payload.as_object_mut().unwrap();
+    fields.insert("izquierda".into(), field("a\"b\r\nX-Mala: 1.jpg"));
+    fields.insert("derecha".into(), field("cámara 2.jpg"));
+
+    for (node, content_type) in [("req", "text/plain"), ("msg", "Multipart/Form-Data")] {
+        let mut msg = Msg::with_payload(payload.clone());
+        let mut headers = variant!({"content-type": content_type, "X-Api-Key": "clave"});
+        if node == "msg" {
+            // Un tamaño que venía de otro cuerpo no cuenta.
+            headers.as_object_mut().unwrap().insert("content-length".into(), variant!(3));
+        }
+        msg.set("headers", headers).unwrap();
+        msg.set("followRedirects", false).unwrap();
+        msg.set("requestTimeout", 5000).unwrap();
+        rt.send(node, msg).await.unwrap();
+        let (id, reply) = next(&mut rx).await;
+        assert_eq!((id.as_str(), reply.get("statusCode")), ("out", Some(&variant!(201))));
+
+        let (headers, body) = seen.recv().await.unwrap();
+        assert_eq!(headers.matches("content-type:").count(), 1, "{headers}");
+        assert!(headers.contains("x-api-key: clave\r\n"), "{headers}");
+        let boundary = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-type: multipart/form-data; boundary="))
+            .unwrap();
+        let mut expected = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"nota\"\r\n\r\nañil\r\n"
+        )
+        .into_bytes();
+        for (name, filename) in [
+            ("izquierda", "a%22b%0D%0AX-Mala: 1.jpg"),
+            ("derecha", "cámara 2.jpg"),
+        ] {
+            expected.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; \
+                     filename=\"{filename}\"\r\nContent-Type: image/jpeg\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            expected.extend_from_slice(&photo);
+            expected.extend_from_slice(b"\r\n");
+        }
+        expected.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        assert!(body == expected, "el cuerpo no es el esperado ({} bytes)", body.len());
+    }
+
+    // Un campo que no se puede enviar llega al catch.
+    let mut msg = Msg::with_payload(variant!({"a": {"value": {"b": 1}}}));
+    msg.set("headers", variant!({"content-type": "multipart/form-data"})).unwrap();
+    rt.send("msg", msg).await.unwrap();
+    let mut ids = [next(&mut rx).await.0, next(&mut rx).await.0];
+    ids.sort();
+    assert_eq!(ids, ["caught", "out"]);
 }
