@@ -178,6 +178,10 @@ input[type="color"].sin { opacity: .35; }
 .rama a { color: var(--acento); }
 #formulario > fieldset > .borrar { margin-top: 12px; }
 
+#ver-depuracion { display: flex; align-items: center; gap: 6px; }
+#ver-depuracion[aria-expanded="true"] { border-color: var(--suave); background: var(--lienzo); }
+.nuevos { padding: 0 6px; border-radius: 9px; background: var(--acento); color: var(--fondo); font-size: 11px; font-weight: 600; }
+.nuevos.error { background: var(--peligro); }
 #depuracion { grid-area: depuracion; border-top: 1px solid var(--linea); }
 #depuracion:empty { display: none; }
 #depuracion header { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--linea); }

@@ -1626,6 +1626,10 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 - **Probar**: el botón de `inject` envía su mensaje, y el de `debug` lo activa o
   lo calla. Los mensajes y los errores salen abajo, con el nodo que los envía, y
   el estado de cada nodo, debajo de su dibujo.
+- **Ocultar la depuración**: el botón «Depuración», arriba, quita ese panel y deja
+  su sitio al lienzo. Los mensajes se siguen guardando (los 500 últimos), y el
+  botón dice cuántos han llegado y cuántos son errores. El navegador recuerda la
+  elección.
 - **Arreglar un fichero que no arranca**: si un nodo de `flows.json` está mal
   configurado, el diseñador se abre igual, con los flujos parados, y dice qué
   nodo es. Al corregirlo y desplegar, arrancan.
