@@ -1,0 +1,34 @@
+{
+  "type": "csv",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Pasa un texto CSV a objetos, o unos objetos a CSV, según lo que llegue en msg.payload.",
+  "defaults": {
+    "name": "",
+    "spec": "rfc",
+    "sep": ",",
+    "hdrin": "",
+    "hdrout": "none",
+    "multi": "one",
+    "ret": "\\r\\n",
+    "temp": "",
+    "skip": "0",
+    "strings": true,
+    "include_empty_strings": "",
+    "include_null_values": ""
+  },
+  "fields": [
+    {"name": "temp", "label": "Columnas", "kind": "text", "placeholder": "nombre,peso,fecha", "help": "Separadas por comas. Vacío, col1, col2…, o las de la primera línea."},
+    {"name": "sep", "label": "Separador", "kind": "text", "required": true, "suggest": [",", ";", "\\t", ":"], "help": "\\t es un tabulador."},
+    {"name": "hdrin", "label": "La primera línea tiene los nombres de las columnas", "kind": "bool"},
+    {"name": "skip", "label": "Saltarse líneas al principio", "kind": "number", "text": true, "min": 0, "step": 1},
+    {"name": "multi", "label": "De CSV a objetos, envía", "kind": "select", "options": [["one", "Un mensaje por fila"], ["mult", "Un array con todas"]]},
+    {"name": "hdrout", "label": "De objetos a CSV, los nombres", "kind": "select", "options": [["none", "No se escriben"], ["all", "Se escriben siempre"], ["once", "Solo la primera vez"]], "same": {"false": "none", "true": "all"}},
+    {"name": "strings", "label": "Pasar a número lo que lo parezca", "kind": "bool", "more": true},
+    {"name": "include_empty_strings", "label": "Conservar los textos vacíos", "kind": "bool", "more": true},
+    {"name": "include_null_values", "label": "Conservar los valores nulos", "kind": "bool", "more": true},
+    {"name": "ret", "label": "Fin de línea al escribir", "kind": "select", "options": [["\\r\\n", "Windows (\\r\\n)"], ["\\n", "Linux (\\n)"], ["\\r", "Mac antiguo (\\r)"]], "more": true},
+    {"name": "spec", "label": "Formato", "kind": "select", "options": [["rfc", "El estándar (RFC 4180)"], ["", "El de antes de Node-RED 4"]], "more": true}
+  ]
+}

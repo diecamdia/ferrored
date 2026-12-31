@@ -1657,9 +1657,11 @@ las [features](#uso) con que se compile:
 
 | Grupo | Nodos | Feature |
 |---|---|---|
-| Comunes | `inject`, `debug`, `catch`, `status`, `complete` | |
+| Comunes | `inject`, `debug`, `catch`, `status`, `complete`, `cronplus` | |
 | Enlaces | `link in`, `link out`, `link call` | |
-| Proceso | `function`, `change`, `switch`, `delay`, `template`, `json` | |
+| Proceso | `function`, `change`, `switch`, `delay`, `range`, `rbe`, `trigger`, `template`, `json`, `csv`, `xml`, `rhai` | |
+| Secuencias | `split`, `join`, `batch`, `sort` | |
+| Cola en memoria | `memqueue in`, `memqueue out`, `memqueue ack`, `memqueue resend`, `memory-queue` | |
 | Ficheros y programas | `file in`, `file` y, con `exec`, `exec` | `exec` |
 | TCP | `tcp in`, `tcp out`, `tcp request` y, con `tls`, `tls-config` | `tls` (de serie) |
 | MQTT | `mqtt in`, `mqtt out`, `mqtt-broker` | |
@@ -1668,6 +1670,12 @@ las [features](#uso) con que se compile:
 | OPC UA | `OpcUa-Item`, `OpcUa-Client`, `OpcUa-Endpoint` | `opcua` (de serie) |
 | SQL Server | `MSSQL`, `MSSQL-CN` | `mssql` |
 | Paneles | los `ui-*` | `panel` |
+
+Para verlos todos:
+
+```sh
+cargo run --release --features disenador,panel,websocket,https,mssql,exec -- --disenador
+```
 
 Los formularios ofrecen lo que ferrored soporta. Si un flujo importado trae otra
 cosa, se conserva y se ve en «Editar como JSON».

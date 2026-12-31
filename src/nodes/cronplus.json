@@ -1,0 +1,28 @@
+{
+  "type": "cronplus",
+  "category": "comunes",
+  "inputs": 1,
+  "outputs": {"field": "outputs"},
+  "help": "Envía mensajes a sus horas, con varias programaciones cron. También se añaden, paran y arrancan con mensajes.",
+  "defaults": {
+    "name": "",
+    "outputField": "payload",
+    "timeZone": "",
+    "storeName": "",
+    "commandResponseMsgOutput": "output1",
+    "defaultLocation": "",
+    "defaultLocationType": "",
+    "outputs": 1,
+    "options": []
+  },
+  "fields": [
+    {"name": "options", "label": "Programaciones", "kind": "list", "numbered": "schedule", "ports": {"when": {"commandResponseMsgOutput": ["fanOut"]}, "extra": 2}, "item": {"name": "", "topic": "", "payloadType": "default", "payload": "", "expressionType": "cron", "expression": "0 0 8 * * * *", "location": "", "offset": "0", "solarType": "all", "solarEvents": "sunrise,sunset"}, "fields": [
+      {"name": "name", "label": "Nombre", "kind": "text", "required": true},
+      {"name": "expression", "label": "Expresión cron", "kind": "text", "required": true, "help": "Segundo, minuto, hora, día, mes, día de la semana y año: «0 0 8 * * * *», todos los días a las 8."},
+      {"name": "payload", "typeName": "payloadType", "label": "Envía", "kind": "typed", "types": [{"type": "default", "label": "los datos del disparo", "value": ""}, "str", "num", "bool", "json", "bin", "date", "flow", "global", "env"]},
+      {"name": "topic", "label": "Tema (msg.topic)", "kind": "text", "placeholder": "el nombre"}
+    ]},
+    {"name": "outputField", "label": "Lo que se envía va en", "kind": "text", "prefix": "msg."},
+    {"name": "commandResponseMsgOutput", "label": "Salidas", "kind": "select", "options": [["output1", "Una para todo", {"outputs": 1}], ["output2", "Los mensajes, y las respuestas a las órdenes", {"outputs": 2}], ["fanOut", "Una por programación, las añadidas y las respuestas", {"outputs": {"list": "options", "extra": 2}}]], "more": true}
+  ]
+}

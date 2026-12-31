@@ -1,0 +1,18 @@
+{
+  "type": "xml",
+  "category": "proceso",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Pasa un texto XML a un objeto, o un objeto a XML.",
+  "defaults": {
+    "name": "",
+    "property": "payload",
+    "attr": "",
+    "chr": ""
+  },
+  "fields": [
+    {"name": "property", "label": "Propiedad", "kind": "text", "prefix": "msg."},
+    {"name": "attr", "label": "Clave de los atributos", "kind": "text", "placeholder": "$", "more": true},
+    {"name": "chr", "label": "Clave del texto", "kind": "text", "placeholder": "_", "more": true}
+  ]
+}

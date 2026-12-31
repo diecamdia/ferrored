@@ -1,0 +1,14 @@
+{
+  "type": "memqueue resend",
+  "category": "cola",
+  "inputs": 1,
+  "outputs": 0,
+  "help": "Vuelve a sacar el primero de la cola, sin quitarlo.",
+  "defaults": {
+    "name": "",
+    "queue": ""
+  },
+  "fields": [
+    {"name": "queue", "label": "Cola", "kind": "node", "type": "memory-queue"}
+  ]
+}

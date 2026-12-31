@@ -1,0 +1,25 @@
+{
+  "type": "sort",
+  "category": "secuencias",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Ordena un array, o los mensajes de una secuencia.",
+  "defaults": {
+    "name": "",
+    "order": "ascending",
+    "as_num": false,
+    "target": "payload",
+    "targetType": "msg",
+    "msgKey": "payload",
+    "msgKeyType": "elem",
+    "seqKey": "payload",
+    "seqKeyType": "msg"
+  },
+  "fields": [
+    {"name": "target", "typeName": "targetType", "label": "Ordenar", "kind": "typed", "types": [{"type": "msg", "label": "el array de msg."}, {"type": "seq", "label": "una secuencia de mensajes", "value": ""}]},
+    {"name": "msgKey", "typeName": "msgKeyType", "label": "Según", "kind": "typed", "types": [{"type": "elem", "label": "cada elemento", "value": ""}, "jsonata"], "when": {"targetType": ["msg"]}},
+    {"name": "seqKey", "typeName": "seqKeyType", "label": "Según", "kind": "typed", "types": ["msg", "jsonata"], "when": {"targetType": ["seq"]}},
+    {"name": "order", "label": "Orden", "kind": "select", "options": [["ascending", "De menor a mayor"], ["descending", "De mayor a menor"]]},
+    {"name": "as_num", "label": "Como números", "kind": "bool"}
+  ]
+}

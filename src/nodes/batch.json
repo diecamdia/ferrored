@@ -1,0 +1,28 @@
+{
+  "type": "batch",
+  "category": "secuencias",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Agrupa los mensajes en secuencias, que después junta un join.",
+  "defaults": {
+    "name": "",
+    "mode": "count",
+    "count": 10,
+    "overlap": 0,
+    "interval": 10,
+    "allowEmptySequence": false,
+    "honourParts": false,
+    "topics": [{"topic": ""}]
+  },
+  "fields": [
+    {"name": "mode", "label": "Agrupar", "kind": "select", "options": [["count", "Por número de mensajes"], ["interval", "Por tiempo"], ["concat", "Uniendo secuencias"]]},
+    {"name": "count", "label": "Mensajes por grupo", "kind": "number", "min": 1, "step": 1, "when": {"mode": ["count"]}},
+    {"name": "overlap", "label": "Repetidos del grupo anterior", "kind": "number", "min": 0, "step": 1, "when": {"mode": ["count"]}},
+    {"name": "honourParts", "label": "Cerrar el grupo al acabar una secuencia (msg.parts)", "kind": "bool", "when": {"mode": ["count"]}},
+    {"name": "interval", "label": "Segundos por grupo", "kind": "number", "min": 1, "when": {"mode": ["interval"]}},
+    {"name": "allowEmptySequence", "label": "Enviar algo aunque no haya llegado nada", "kind": "bool", "when": {"mode": ["interval"]}},
+    {"name": "topics", "label": "En este orden, las de msg.topic", "kind": "list", "when": {"mode": ["concat"]}, "item": {"topic": ""}, "fields": [
+      {"name": "topic", "label": "Tema", "kind": "text"}
+    ]}
+  ]
+}

@@ -56,7 +56,9 @@ fn certificate() -> &'static Certificate {
 /// Un valor para un campo que se escribe. Casi siempre vale cualquiera.
 fn written(field: &Value) -> Value {
     if field["kind"] == "number" {
-        return field.get("min").cloned().unwrap_or(json!(1));
+        // En un `range`, el máximo no puede ser igual que el mínimo.
+        let any = json!(if field["name"] == "maxin" { 2 } else { 1 });
+        return field.get("min").cloned().unwrap_or(any);
     }
     if field["kind"] == "node" {
         return field["type"].clone();
@@ -70,6 +72,10 @@ fn written(field: &Value) -> Value {
         "localfile" | "usercertificate" => json!(tls.cert_path),
         "localkeyfile" | "userprivatekey" => json!(tls.key_path),
         "endpoint" => json!("opc.tcp://127.0.0.1:9"),
+        "expression" => json!("0 */5 * * * *"),
+        "sep" => json!(";"),
+        "gap" => json!("5%"),
+        "start" => json!("1"),
         "item" => json!("ns=2;s=a"),
         "path" if field["label"] == "URL" => json!("ws://127.0.0.1:9/"),
         _ => json!("payload"),
@@ -198,6 +204,7 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                     write(&mut node, field, written(field));
                     out.push(node);
                 }
+                "code" if field["required"] == true => push(&[(name, written(field))]),
                 "code" => push(&[(name, json!(""))]),
                 "bool" => {
                     push(&[(name, json!(true))]);
@@ -223,6 +230,9 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                                 kind.get("value").cloned().unwrap_or_else(|| {
                                     if let Some(pick) = kind.get("pick") {
                                         return kind.pointer("/options/0/0").unwrap_or(pick).clone();
+                                    }
+                                    if kind["number"] == true || kind["type"] == "bin" {
+                                        return json!(if kind["number"] == true { "1" } else { "[1]" });
                                     }
                                     let json = kind["type"] == "json";
                                     json!(if json { sample("json") } else { "a+" })
@@ -257,6 +267,11 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                     }
                 }
                 "pick" => push(&[(name, field["type"].clone())]),
+                "wait" => {
+                    for duration in ["0", "-250", "250"] {
+                        push(&[(name, json!(duration))]);
+                    }
+                }
                 "links" => {
                     push(&[(name, json!([]))]);
                     push(&[(name, json!([field["type"]]))]);
@@ -300,6 +315,7 @@ fn surroundings() -> Vec<Value> {
         json!({"id": "websocket-listener", "type": "websocket-listener", "path": "/ws"}),
         json!({"id": "websocket-client", "type": "websocket-client", "path": "ws://127.0.0.1:9/"}),
         json!({"id": "OpcUa-Endpoint", "type": "OpcUa-Endpoint", "endpoint": "opc.tcp://127.0.0.1:9"}),
+        json!({"id": "memory-queue", "type": "memory-queue", "name": "cola"}),
         json!({"id": "MSSQL-CN", "type": "MSSQL-CN", "server": "127.0.0.1", "credentials": {"username": "sa"}}),
         json!({"id": "link in", "type": "link in", "z": "t1"}),
         json!({"id": "link out", "type": "link out", "z": "t1"}),
@@ -318,6 +334,7 @@ fn user(kind: &str) -> Option<Value> {
         "websocket-listener" => json!({"id": "n2", "type": "websocket in", "z": "t1", "server": "n1"}),
         "websocket-client" => json!({"id": "n2", "type": "websocket in", "z": "t1", "client": "n1"}),
         "OpcUa-Endpoint" => json!({"id": "n2", "type": "OpcUa-Client", "z": "t1", "endpoint": "n1"}),
+        "memory-queue" => json!({"id": "n2", "type": "memqueue in", "z": "t1", "queue": "n1"}),
         "MSSQL-CN" => json!({"id": "n2", "type": "MSSQL", "z": "t1", "mssqlCN": "n1"}),
         "mqtt-broker" => json!({"id": "n2", "type": "mqtt in", "z": "t1", "topic": "a", "broker": "n1"}),
         _ => return None,
@@ -393,6 +410,21 @@ async fn nodes_accept_everything_their_description_offers() {
             }
         }
     }
+}
+
+/// Que ningún nodo que ferrored ejecuta se quede fuera de la paleta.
+#[test]
+fn every_node_has_a_description() {
+    let mut registry = Registry::with_builtins();
+    http::register(&mut registry, http::HttpSettings::default());
+    let described: Vec<Value> = descriptions::all();
+    let missing: Vec<&str> = registry
+        .kinds()
+        .into_iter()
+        .filter(|kind| !described.iter().any(|d| d["type"] == *kind))
+        .collect();
+    // Un `junction` es un punto en un cable: ni tiene opciones ni va en la paleta.
+    assert_eq!(missing, ["junction"], "les falta su descripción en src/nodes/");
 }
 
 struct Server {

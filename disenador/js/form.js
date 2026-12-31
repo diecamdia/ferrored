@@ -9,6 +9,7 @@ import { newId } from './model.js';
 const TYPES = {
   str: 'texto', num: 'número', bool: 'booleano', json: 'JSON', bin: 'bytes', date: 'fecha y hora',
   msg: 'msg.', flow: 'flow.', global: 'global.', env: 'entorno',
+  jsonata: 'expresión JSONata',
 };
 /** Lo que no es configuración del nodo: no se enseña al editarlo como JSON. */
 const STRUCTURE = ['id', 'type', 'z', 'g', 'x', 'y', 'wires', 'credentials'];
@@ -29,7 +30,8 @@ function settings({ x, y, wires, ...rest } = {}) {
 function isVisible(field, values, find = () => undefined) {
   return Object.entries(field.when ?? {}).every(([name, allowed]) => {
     const [own, inner] = name.split('.');
-    const current = inner ? find(values[own])?.[inner] : values[own];
+    let current = inner ? find(values[own])?.[inner] : values[own];
+    if (inner === 'sign') current = Math.sign(Number(values[own]) || 0);
     return allowed.some((value) => value === (current ?? null) || (value !== null && String(value) === String(current)));
   });
 }
@@ -366,7 +368,7 @@ export class Form {
       store({ ...patch, [field.name]: value }, rebuild);
     };
     const options = field.types.map(typeOf);
-    const kind = values[field.typeName] ?? options[0].type;
+    const kind = field.same?.[values[field.typeName]] ?? values[field.typeName] ?? options[0].type;
     if (field.open && kind && !options.some(({ type }) => type === kind)) options.push({ type: kind, label: kind, value: '' });
     const option = options.find(({ type }) => type === kind);
     const initial = values[field.name] ?? '';
@@ -376,6 +378,7 @@ export class Form {
       const wasFixed = option?.value !== undefined || option?.pick || kind === 'date';
       let text = String(values[field.name] ?? '');
       if (fixed !== undefined) text = fixed;
+      else if (next?.number) text = Number(text) > 0 ? text : '1';
       else if (type === 'bool') text = text === 'false' ? 'false' : 'true';
       else if (type === 'json' && text && !isJson(text)) text = JSON.stringify(text);
       else if (wasFixed || kind === 'bool') text = ['msg', 'flow', 'global'].includes(type) ? 'payload' : '';
@@ -389,7 +392,7 @@ export class Form {
     } else if (kind !== 'date' && option?.value === undefined) {
       const check = (input) => {
         let problem = '';
-        if (kind === 'num' && Number.isNaN(Number(input.value))) problem = 'No es un número';
+        if ((kind === 'num' || option?.number) && Number.isNaN(Number(input.value))) problem = 'No es un número';
         if (kind === 'json' || (kind === 'bin' && input.value)) {
           try { JSON.parse(input.value); } catch { problem = kind === 'json' ? 'No es JSON válido' : 'Un array de bytes o una cadena JSON'; }
         }
@@ -458,9 +461,12 @@ export class Form {
       case 'bool':
         // Los paneles tienen además `always`, que aquí es lo mismo que sí.
         return this.#check(key, field.label, value === true || value === 'true' || value === 'always', (checked) => save({ [field.name]: checked }, controls), field.help);
+      case 'wait': return this.#wait(key, field, values, save);
       case 'select':
         return this.#labelled(field.label, this.#select(key, field.same?.[value] ?? String(value ?? ''), field.options, (text) => {
-          const [, , more] = field.options.find(([option]) => option === text) ?? [];
+          const [, , found] = field.options.find(([option]) => option === text) ?? [];
+          const count = (to) => (to?.list ? (this.model.get(node.id)[to.list]?.length ?? 0) + to.extra : to);
+          const more = Object.fromEntries(Object.entries(found ?? {}).map(([name, to]) => [name, count(to)]));
           const patch = { [field.name]: text, ...(field.mirror ? { [field.mirror]: text } : {}), ...more };
           if (!controls) save(patch);
           else save(normalize({ ...(prefix === 'n' ? {} : values), ...patch }, prefix === 'n' ? [] : parent.fields), true);
@@ -715,12 +721,19 @@ export class Form {
       (next, order) => {
         this.writing = true;
         // Con una salida por regla, los cables se mueven con la suya.
-        if (ports?.list === field.name) this.model.updatePorts(node.id, { [field.name]: next, [ports.field]: next.length }, order);
+        const fixed = field.ports && isVisible(field.ports, this.model.get(node.id)) ? Array.from({ length: field.ports.extra }, (_, i) => read().length + i) : null;
+        if (fixed) this.model.updatePorts(node.id, { [field.name]: next, outputs: next.length + fixed.length }, [...order, ...fixed]);
+        else if (ports?.list === field.name) this.model.updatePorts(node.id, { [field.name]: next, [ports.field]: next.length }, order);
         else this.model.update(node.id, { [field.name]: next });
         this.writing = false;
         this.render();
       },
-      () => ({ ...structuredClone(field.item), ...(field.ids ? { id: newId() } : {}) }));
+      () => {
+        const names = new Set(read().map(({ name }) => name));
+        let number = 1;
+        while (names.has(`${field.numbered}${number}`)) number += 1;
+        return { ...structuredClone(field.item), ...(field.ids ? { id: newId() } : {}), ...(field.numbered ? { name: `${field.numbered}${number}` } : {}) };
+      });
   }
 
   /** Los nodos con los que se enlaza, de todas las pestañas; de un subflujo solo se sale con un `link call`. */
@@ -796,6 +809,25 @@ export class Form {
         }),
       ];
     }, (props) => save({ props }, true), () => ({ p: '', v: '', vt: 'str' }));
+  }
+
+  /** Lo que hace un `trigger` después de enviar: nada (0), esperar o repetir (negativo). */
+  #wait(key, field, values, save) {
+    const amount = Number(values[field.name]) || 0;
+    const mode = amount > 0 ? 'wait' : amount < 0 ? 'loop' : 'block';
+    const select = this.#select(`${key}.modo`, mode, [['wait', 'Espera'], ['loop', 'Lo repite cada'], ['block', 'No hace nada hasta que se anule']], (next) => {
+      const time = Math.abs(amount) || 250;
+      save({ [field.name]: String({ wait: time, loop: -time, block: 0 }[next]), ...(next === 'wait' ? {} : { outputs: 1 }), ...(next === 'block' ? { overrideDelay: 'false' } : {}) }, true);
+    });
+    const box = this.#labelled(field.label, select);
+    if (mode !== 'block') {
+      const input = this.#text(key, Math.abs(amount), (text) => { if (Number(text) > 0) save({ [field.name]: String(mode === 'loop' ? -Number(text) : Number(text)) }); }, { type: 'number', min: 0, step: 'any' });
+      input.ariaLabel = 'Tiempo';
+      const units = this.#select(`${key}.unidad`, values[field.units] || 'ms', [['ms', 'milisegundos'], ['s', 'segundos'], ['min', 'minutos'], ['hr', 'horas']], (unit) => save({ [field.units]: unit }));
+      units.ariaLabel = 'Unidad';
+      select.after(h('div', { className: 'tipado mitades' }, input, units));
+    }
+    return box;
   }
 
   #schedule(field, node, save) {

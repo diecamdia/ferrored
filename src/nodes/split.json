@@ -1,0 +1,24 @@
+{
+  "type": "split",
+  "category": "secuencias",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Parte un texto, unos bytes, un array o un objeto en un mensaje por trozo. Un join los vuelve a juntar.",
+  "defaults": {
+    "name": "",
+    "splt": "\\n",
+    "spltType": "str",
+    "arraySplt": 1,
+    "arraySpltType": "len",
+    "stream": false,
+    "addname": "",
+    "property": "payload"
+  },
+  "fields": [
+    {"name": "property", "label": "Qué se parte", "kind": "text", "prefix": "msg."},
+    {"name": "splt", "typeName": "spltType", "label": "Textos y bytes, por", "kind": "typed", "types": [{"type": "str", "label": "un separador"}, {"type": "len", "label": "trozos de", "number": true}, {"type": "bin", "label": "unos bytes"}], "help": "En el separador valen \\n, \\r y \\t."},
+    {"name": "arraySplt", "label": "Arrays, en trozos de", "kind": "number", "min": 1, "step": 1},
+    {"name": "addname", "label": "Objetos: copiar la clave en", "kind": "text", "prefix": "msg.", "placeholder": "nada"},
+    {"name": "stream", "label": "Los mensajes son trozos de un mismo texto", "kind": "bool", "more": true, "help": "Lo que queda tras el último separador espera al mensaje siguiente."}
+  ]
+}
