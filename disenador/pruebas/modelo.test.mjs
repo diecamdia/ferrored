@@ -235,3 +235,163 @@ test('los enlaces se guardan en los dos extremos y al pegar también', () => {
   model.undo();
   assert.deepEqual(model.get('b').links, ['a']);
 });
+
+// ---------------------------------------------------------------- Grupos
+
+/** Tres nodos y, si se pide, un grupo con los dos primeros. */
+function grouped() {
+  const model = new Model();
+  model.load([
+    { id: 't', type: 'tab', label: 'Uno' }, { id: 'u', type: 'tab', label: 'Dos' },
+    { id: 'a', type: 'inject', z: 't', x: 100, y: 100, wires: [['b']] },
+    { id: 'b', type: 'function', z: 't', x: 300, y: 100, wires: [['c']] },
+    { id: 'c', type: 'debug', z: 't', x: 500, y: 100, wires: [] },
+    { id: 'n', type: 'comment', z: 't', x: 100, y: 200, wires: [] },
+    { id: 'j', type: 'junction', z: 't', x: 200, y: 200, wires: [[]] },
+    { id: 'z', type: 'debug', z: 'u', x: 100, y: 100, wires: [] },
+  ], 'r');
+  // Una medida sencilla, en lugar de la del lienzo.
+  model.fit = (group) => {
+    const inside = model.inside(group.id).map((id) => model.get(id)).map((node) => (node.type === 'group' ? model.fit(node) : node));
+    const [x, y] = ['x', 'y'].map((axis) => Math.min(...inside.map((node) => node[axis])) - 10);
+    return { x, y, w: Math.max(...inside.map((node) => node.x + (node.w ?? 0))) + 10 - x, h: Math.max(...inside.map((node) => node.y + (node.h ?? 0))) + 10 - y };
+  };
+  return model;
+}
+
+/** Cada nodo está en el `nodes` del grupo que dice su `g`, y al revés. */
+function assertCoherent(model) {
+  for (const node of model.nodes) {
+    if (node.g) assert.ok(model.get(node.g)?.nodes.includes(node.id), `${node.id} no está en ${node.g}`);
+    for (const id of node.type === 'group' ? node.nodes : []) assert.equal(model.get(id)?.g, node.id, `${id} no dice ${node.id}`);
+  }
+}
+
+test('agrupar y desagrupar, también un grupo dentro de otro, de un paso cada vez', () => {
+  const model = grouped();
+  const before = model.nodes;
+  const inner = model.group(new Set(['a', 'b']));
+  assert.deepEqual(model.get(inner), {
+    id: inner, type: 'group', z: 't', name: '', style: { label: true }, nodes: ['a', 'b'], x: 90, y: 90, w: 220, h: 20,
+  });
+  const outer = model.group([inner, 'n', 'j']);
+  assert.deepEqual(model.get(outer).nodes, [inner, 'n', 'j']);
+  assert.equal(model.get(inner).g, outer);
+  assert.deepEqual([model.depth(outer), model.depth(inner), model.depth('a')], [0, 1, 2]);
+  assertCoherent(model);
+
+  // Un grupo nuevo entre nodos de otro queda dentro de él.
+  const third = model.group(['a']);
+  assert.equal(model.get(third).g, inner);
+  assert.deepEqual(model.get(inner).nodes, ['b', third]);
+  assertCoherent(model);
+  model.undo();
+
+  assert.deepEqual(model.ungroup([inner]), ['a', 'b']);
+  assert.equal(model.get(inner), undefined);
+  assert.equal(model.get('a').g, outer);
+  assert.deepEqual([...model.get(outer).nodes].sort(), ['a', 'b', 'j', 'n']);
+  assertCoherent(model);
+  assert.deepEqual(model.ungroup([outer]).sort(), ['a', 'b', 'j', 'n']);
+  assert.deepEqual(model.nodes, before);
+  for (let i = 0; i < 4; i++) model.undo();
+  assert.equal(model.nodes, before);
+  model.redo();
+  assert.deepEqual(model.get(inner).nodes, ['a', 'b']);
+});
+
+test('solo se agrupa lo que está al mismo nivel, y sin ciclos', () => {
+  const model = grouped();
+  const inner = model.group(['a', 'b']);
+  const outer = model.group([inner, 'n']);
+  const { nodes } = model;
+  assert.throws(() => model.group([]), /no hay nodos/);
+  assert.throws(() => model.group(['c', 'z']), /misma pestaña/);
+  assert.throws(() => model.group(['a', 'c']), /unos están en un grupo/);
+  assert.throws(() => model.addToGroup(inner, [outer]), /dentro de sí mismo/);
+  assert.throws(() => model.addToGroup(outer, ['z']), /otra pestaña/);
+  assert.throws(() => model.removeFromGroup(['c']), /ningún grupo/);
+  assert.equal(model.nodes, nodes);
+  // Elegir un grupo y algo suyo es elegir el grupo.
+  model.group([outer, 'a']);
+  assert.equal(model.get('a').g, inner);
+  assertCoherent(model);
+});
+
+test('meter y sacar cambia el tamaño, y un grupo vacío desaparece con los de fuera', () => {
+  const model = grouped();
+  const inner = model.group(['a']);
+  const outer = model.group([inner]);
+  model.addToGroup(inner, ['c']);
+  assert.deepEqual([model.get(inner).w, model.get(outer).w], [420, 440]);
+  assertCoherent(model);
+  model.removeFromGroup(['c']);
+  assert.equal(model.get('c').g, outer);
+  model.removeFromGroup(['c']);
+  assert.ok(!('g' in model.get('c')));
+  const steps = model.undoStack.length;
+  model.addToGroup(model.group(['n']), ['c']);
+  model.remove(['a']);
+  assert.equal(model.get(inner), undefined);
+  assert.equal(model.get(outer), undefined);
+  assertCoherent(model);
+  assert.equal(model.undoStack.length, steps + 3);
+  model.undo();
+  assert.equal(model.get(inner).g, outer);
+});
+
+test('mover, borrar y copiar un grupo lleva lo que contiene', () => {
+  const model = grouped();
+  const inner = model.group(['a', 'b']);
+  const outer = model.group([inner, 'n']);
+  const box = (id) => (({ x, y, w, h }) => [x, y, w, h])(model.get(id));
+  assert.deepEqual([box(inner), box(outer)], [[90, 90, 220, 20], [80, 80, 240, 130]]);
+  model.move(new Set([outer]), 20, 40);
+  assert.deepEqual([model.get('a').x, model.get('n').y, model.get('c').x], [120, 240, 500]);
+  assert.deepEqual([box(inner), box(outer)], [[110, 130, 220, 20], [100, 120, 240, 130]]);
+  // Al mover uno de dentro cambian los dos.
+  model.move(new Set(['b']), 100, 0);
+  assert.deepEqual([box(inner)[2], box(outer)[2]], [320, 340]);
+
+  const copy = JSON.parse(model.export(new Set([outer])));
+  assert.deepEqual(copy.map((node) => node.id).sort(), ['a', 'b', inner, 'n', outer].sort());
+  const [root, ...others] = model.import(copy, 'u', 20);
+  assert.equal(others.length, 0);
+  assert.notEqual(root, outer);
+  assert.equal(model.expand([root]).size, 5);
+  for (const id of model.expand([root])) assert.equal(model.get(id).z, 'u');
+  assertCoherent(model);
+
+  // De un grupo que no se copia, sus nodos salen sueltos.
+  assert.ok(JSON.parse(model.export(new Set(['a']))).every((node) => !('g' in node)));
+
+  const count = model.nodes.length;
+  model.remove(new Set([outer]));
+  assert.equal(model.nodes.length, count - 5);
+  assert.deepEqual(model.get('c').wires, []);
+  model.undo();
+  assert.equal(model.nodes.length, count);
+});
+
+test('un fichero con grupos rotos se abre, no se toca y se puede arreglar', () => {
+  const model = grouped();
+  const flows = [
+    { id: 't', type: 'tab' }, { id: 'u', type: 'tab' },
+    { id: 'g1', type: 'group', z: 't', g: 'g2', nodes: ['a', 'no', 'g2'], x: 0, y: 0, w: 9, h: 9 },
+    { id: 'g2', type: 'group', z: 't', g: 'g1', nodes: ['g1', 'b'], x: 0, y: 0, w: 9, h: 9 },
+    { id: 'g3', type: 'group', z: 'u', nodes: null, x: 0, y: 0, w: 9, h: 9 },
+    { id: 'a', type: 'debug', z: 't', g: 'nada', x: 1, y: 1, wires: [] },
+    { id: 'b', type: 'debug', z: 't', x: 2, y: 2, wires: [] },
+    { id: 'c', type: 'debug', z: 't', g: 'g3', x: 3, y: 3, wires: [] },
+    { id: 'd', type: 'debug', z: 't', g: 'g1', x: 4, y: 4, wires: [] },
+  ];
+  model.load(flows, 'r');
+  assert.equal(model.nodes, flows);
+  // El primero que lo dice manda; el que cerraría el ciclo no cuenta.
+  assert.deepEqual([model.parentOf('g1'), model.parentOf('g2')], ['g2', undefined]);
+  assert.deepEqual([model.parentOf('a'), model.parentOf('b'), model.parentOf('c'), model.parentOf('d')], ['g1', 'g2', undefined, 'g1']);
+  assert.deepEqual(model.inside('g1'), ['a', 'd']);
+  model.ungroup(['g1', 'g2']);
+  assert.ok(['a', 'b', 'd'].every((id) => model.parentOf(id) === undefined));
+  assert.ok(!model.nodes.some((node) => ['g1', 'g2'].includes(node.id)));
+});

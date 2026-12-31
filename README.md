@@ -1636,8 +1636,18 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 - **Subflujos**: se ven las instancias y se conservan sus plantillas, que por
   ahora se crean y se cambian en Node-RED. Lo que mandan los `debug` de dentro sale con
   el nombre de la instancia delante.
-- **Lo que no conoce lo conserva**: grupos y nodos de terceros vuelven al
-  fichero tal como estaban.
+- **Grupos**, los de Node-RED (nodos `group`): «Agrupar» (Ctrl+Mayús+G) mete lo
+  elegido en un grupo nuevo y «Desagrupar» (Ctrl+Mayús+U) lo deshace sin tocar los
+  nodos. Un grupo se elige por el borde, el fondo o el nombre; al arrastrarlo,
+  moverlo con las flechas, copiarlo o borrarlo va con todo lo que contiene,
+  también los grupos de dentro. Un nodo suelto entra al soltarlo dentro y, para
+  sacarlo o llevarlo a otro grupo, están los botones del formulario. Solo se agrupa
+  lo que está al mismo nivel, y un grupo que se queda vacío desaparece. Se cambian
+  el nombre y el estilo; `env` e `info` se conservan sin enseñarse. Si el color del
+  nombre no se lee sobre su fondo, se dibuja en claro o en oscuro sin cambiar el
+  fichero.
+- **Lo que no conoce lo conserva**: los nodos de terceros vuelven al fichero tal
+  como estaban.
 
 La página (`disenador/`) son módulos de JavaScript sin compilación ni
 dependencias, incrustados en el binario. Al compilar sin `--release` se leen

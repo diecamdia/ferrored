@@ -101,8 +101,10 @@ main { grid-area: lienzo; position: relative; min-width: 0; }
 .pendiente { stroke-dasharray: 6 4; }
 .pendiente.vale { stroke: var(--acento); stroke-dasharray: none; }
 .seleccion { fill: var(--acento); fill-opacity: .1; stroke: var(--acento); pointer-events: none; }
-.grupo rect { fill: var(--suave); fill-opacity: .06; stroke: var(--linea); }
-.grupo { pointer-events: none; }
+.grupo { cursor: move; }
+.grupo .cuerpo { fill: var(--suave); fill-opacity: .06; stroke: var(--cable); }
+.grupo text { user-select: none; }
+.grupo.destino .marco { display: inline; stroke-dasharray: 6 4; }
 .boton { cursor: pointer; }
 .boton rect { fill: var(--fondo); stroke: var(--cable); }
 .boton:hover rect { stroke: var(--acento); }
@@ -161,6 +163,12 @@ summary { cursor: pointer; color: var(--acento); }
 .color { display: grid; grid-template-columns: minmax(0, 1fr) 36px; gap: 5px; }
 input[type="color"] { width: 36px; height: 28px; padding: 2px; cursor: pointer; }
 input[type="color"].sin { opacity: .35; }
+.deslizador { display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 8px; align-items: center; }
+.deslizador output { text-align: right; }
+.agrupar { margin: 12px 0; }
+.agrupar select { margin-top: 6px; }
+#formulario nav { margin-top: 14px; }
+#formulario nav button { display: block; margin: 0 0 6px; }
 .muestras { display: flex; flex-wrap: wrap; gap: 5px; }
 .campo textarea { width: 100%; padding: 6px 7px; resize: vertical; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .secreto { display: flex; align-items: center; gap: 10px; }

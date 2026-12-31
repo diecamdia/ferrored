@@ -1232,3 +1232,165 @@ test('cada nodo se reconoce por su icono y su familia por el color, en claro y e
   assert.deepEqual([definition.icon, definition.color], ['node-red/cog.svg', '#DDAA99']);
   assert.deepEqual(problems, []);
 });
+
+const groupOf = (page, name) => page.locator(`.grupo[aria-label="Grupo «${name}»"]`);
+
+/** Un sitio del grupo sin nodos encima: junto a la esquina de abajo. */
+async function corner(group) {
+  const box = await group.locator('.cuerpo').boundingBox();
+  return { x: box.x + 6, y: box.y + box.height - 6 };
+}
+
+test('agrupar, mover, meter, sacar y desagrupar; Node-RED lo encuentra coherente', async () => {
+  const { page, saved, problems } = await open([TAB,
+    at('a', 'inject', 200, 100, { wires: [['b']] }), at('b', 'json', 400, 100, { wires: [['c']] }),
+    at('c', 'debug', 700, 100), at('d', 'comment', 500, 300)]);
+  await nodeOf(page, 'a').click();
+  await nodeOf(page, 'b').click({ modifiers: ['Shift'] });
+  await page.keyboard.press('Control+Shift+g');
+  await page.locator('#formulario h2', { hasText: 'Grupo' }).waitFor();
+  await field(page, 'Nombre').fill('Entrada');
+  const group = groupOf(page, 'Entrada');
+  assert.equal(await group.getAttribute('class'), 'grupo elegido');
+
+  // Arrastrarlo lleva los nodos y los cables; las flechas también.
+  const from = await corner(group);
+  const before = await middle(nodeOf(page, 'a').locator('.cuerpo'));
+  await page.keyboard.press('Escape');
+  await drag(page, from, { x: from.x + 40, y: from.y + 60 });
+  const after = await middle(nodeOf(page, 'a').locator('.cuerpo'));
+  assert.deepEqual([Math.round(after.x - before.x), Math.round(after.y - before.y)], [40, 60]);
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(Math.round((await middle(nodeOf(page, 'b').locator('.cuerpo'))).x - after.x), 220);
+
+  // Un nodo de dentro se mueve solo, y el grupo lo sigue.
+  const width = (await group.locator('.cuerpo').boundingBox()).width;
+  const b = await middle(nodeOf(page, 'b').locator('.cuerpo'));
+  await drag(page, b, { x: b.x + 60, y: b.y });
+  assert.equal(Math.round((await group.locator('.cuerpo').boundingBox()).width - width), 60);
+
+  // Uno suelto entra al soltarlo dentro; mientras, el grupo lo dice.
+  const d = await middle(nodeOf(page, 'd').locator('.cuerpo'));
+  const inside = await corner(group);
+  await page.mouse.move(d.x, d.y);
+  await page.mouse.down();
+  await page.mouse.move(inside.x + 120, inside.y - 10, { steps: 6 });
+  assert.match(await group.getAttribute('class'), /destino/);
+  await page.mouse.up();
+  await page.locator('#formulario').getByRole('button', { name: 'Sacar del grupo' }).waitFor();
+  // De la paleta, igual. Los dos se deshacen de un paso.
+  const spot = await corner(group);
+  await fromPalette(page, 'template', spot.x + 60, spot.y - 5);
+  await page.locator('#formulario nav button', { hasText: '«Entrada»' }).waitFor();
+  await page.keyboard.press('Control+z');
+  assert.equal(await nodeOf(page, 'template').count(), 0);
+
+  // `c` se mete por el formulario y se saca con el botón.
+  await nodeOf(page, 'c').click();
+  await page.getByLabel('Añadir a un grupo').selectOption({ label: 'Entrada' });
+  await nodeOf(page, 'c').click();
+  await page.getByRole('button', { name: 'Sacar del grupo' }).click();
+  // De niveles distintos no se puede, y se dice.
+  await nodeOf(page, 'a').click({ modifiers: ['Shift'] });
+  await page.getByText('No se pueden agrupar: unos están en un grupo y otros no').waitFor();
+  await page.keyboard.press('Control+Shift+g');
+  await page.locator('#aviso', { hasText: 'No se puede agrupar' }).waitFor();
+
+  await page.click('#desplegar');
+  await page.getByText('Todo desplegado').waitFor();
+  const nodes = saved();
+  const written = nodes.find((node) => node.type === 'group');
+  assert.deepEqual([...written.nodes].sort(), ['a', 'b', 'd']);
+  assert.deepEqual(nodes.filter((node) => node.g === written.id).map((node) => node.id).sort(), ['a', 'b', 'd']);
+  const box = await group.locator('.cuerpo').boundingBox();
+  const canvas = await page.locator('#lienzo').boundingBox();
+  assert.deepEqual([written.w, written.h], [Math.round(box.width) - 1, Math.round(box.height) - 1]);
+  assert.ok(written.x > 0 && written.y > 0 && canvas.width > written.w);
+
+  await page.locator('#lienzo').press('Escape');
+  await page.mouse.click(...Object.values(await corner(group)));
+  await page.keyboard.press('Control+Shift+u');
+  assert.equal(await page.locator('.grupo').count(), 0);
+  assert.equal(await page.locator('.nodo.elegido').count(), 3);
+  assert.equal(await page.locator('.nodo').count(), 4);
+  assert.deepEqual(problems, []);
+});
+
+test('grupos anidados: copiar, borrar y deshacer, con el de fuera por debajo', async () => {
+  const { page } = await open([TAB,
+    { id: 'dentro', type: 'group', z: 't1', g: 'fuera', name: 'Dentro', style: { label: true }, nodes: ['a'], x: 0, y: 0, w: 0, h: 0 },
+    { id: 'fuera', type: 'group', z: 't1', name: 'Fuera', style: { label: true }, nodes: ['dentro', 'b'], x: 0, y: 0, w: 0, h: 0 },
+    at('a', 'json', 200, 200, { g: 'dentro' }), at('b', 'junction', 400, 200, { g: 'fuera' })].map((n) => (n.z ? { ...n, z: TAB.id } : n)));
+  const [inner, outer] = [groupOf(page, 'Dentro'), groupOf(page, 'Fuera')];
+  const [small, big] = [await inner.locator('.cuerpo').boundingBox(), await outer.locator('.cuerpo').boundingBox()];
+  assert.ok(big.x < small.x && big.y < small.y && big.x + big.width > small.x + small.width && big.y + big.height > small.y + small.height);
+  assert.deepEqual(await page.locator('.grupo').evaluateAll((all) => all.map((el) => el.dataset.group)), ['fuera', 'dentro']);
+  // Abrirlo no cambia nada.
+  await page.getByText('Todo desplegado').waitFor();
+
+  await page.mouse.click(big.x + 6, big.y + big.height - 6);
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
+  assert.equal(await page.locator('.grupo').count(), 4);
+  assert.equal(await page.locator('.grupo.elegido').count(), 1);
+  await page.keyboard.press('Delete');
+  assert.equal(await page.locator('.grupo').count(), 2);
+  await page.keyboard.press('Control+z');
+  assert.equal(await page.locator('.nodo').count(), 4);
+  await page.keyboard.press('Control+z');
+  assert.equal(await page.locator('.nodo').count(), 2);
+  // Con el teclado se llega a un grupo desde la pestaña.
+  await page.locator('#lienzo').press('Escape');
+  await page.getByRole('navigation', { name: 'Grupos de la pestaña' }).getByRole('button', { name: 'Dentro' }).press('Enter');
+  assert.match(await inner.getAttribute('class'), /elegido/);
+});
+
+test('el estilo de un grupo se cambia, se respeta el importado y se lee en los dos temas', async () => {
+  const { page, saved } = await open([TAB,
+    { id: 'g1', type: 'group', z: TAB.id, name: 'Caja', nodes: ['a'], x: 0, y: 0, w: 0, h: 0, env: [{ name: 'X', value: '1', type: 'str' }], info: 'hola',
+      style: { label: true, fill: '#ffffbf', 'fill-opacity': '0.5', stroke: 'none', 'label-position': 'se', color: '#777777', otro: 1 } },
+    at('a', 'json', 300, 200, { g: 'g1' })]);
+  const group = groupOf(page, 'Caja');
+  const css = (selector, name) => group.locator(selector).evaluate((el, key) => getComputedStyle(el)[key], name);
+  assert.deepEqual([await css('.cuerpo', 'fill'), await css('.cuerpo', 'stroke'), await css('.cuerpo', 'fillOpacity')], ['rgb(255, 255, 191)', 'none', '0.5']);
+  assert.equal(await group.locator('text').getAttribute('text-anchor'), 'end');
+  assert.equal(await css('text', 'fill'), 'rgb(119, 119, 119)');
+  // En oscuro ese gris no se lee sobre el fondo.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.grupo text')).fill !== 'rgb(119, 119, 119)');
+
+  await page.mouse.click(...Object.values(await corner(group)));
+  await field(page, 'Borde').fill('#ff0000');
+  await field(page, 'Fondo').fill('');
+  await field(page, 'Opacidad del borde').fill('50');
+  await field(page, 'Sitio del nombre').selectOption('n');
+  assert.equal(await css('.cuerpo', 'stroke'), 'rgb(255, 0, 0)');
+  // A medio escribir no se guarda nada raro.
+  await field(page, 'Color del nombre').fill('url(http');
+  await page.click('#desplegar');
+  await page.getByText('Todo desplegado').waitFor();
+  const written = saved().find((node) => node.id === 'g1');
+  assert.deepEqual(written.style, { label: true, 'fill-opacity': '0.5', stroke: '#ff0000', 'stroke-opacity': 0.5, 'label-position': 'n', color: '#777777', otro: 1 });
+  assert.deepEqual([written.env, written.info], [[{ name: 'X', value: '1', type: 'str' }], 'hola']);
+  await field(page, 'Mostrar el nombre').uncheck();
+  assert.equal(await group.locator('text').count(), 0);
+  assert.equal(await page.getByLabel('Sitio del nombre').count(), 0);
+});
+
+test('en solo lectura los grupos se ven y se eligen, pero no se cambian', async () => {
+  const users = [{ username: 'panel', password: HASH, permissions: 'read' }];
+  const { page } = await open([TAB, { id: 'g1', type: 'group', z: TAB.id, name: 'Caja', style: { label: true }, nodes: ['a'], x: 0, y: 0, w: 0, h: 0 },
+    at('a', 'json', 300, 200, { g: 'g1' })], { users });
+  await page.getByLabel('Usuario').fill('panel');
+  await page.getByLabel('Contraseña').fill('secreta');
+  await page.keyboard.press('Enter');
+  const group = groupOf(page, 'Caja');
+  const from = await corner(group);
+  await drag(page, from, { x: from.x + 100, y: from.y + 100 });
+  assert.deepEqual(await corner(group), from);
+  assert.ok(await field(page, 'Nombre').isDisabled());
+  for (const key of ['Control+Shift+u', 'Control+Shift+g', 'Delete']) await page.keyboard.press(key);
+  assert.equal(await page.locator('.grupo').count(), 1);
+});
