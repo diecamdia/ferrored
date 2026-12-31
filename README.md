@@ -1661,6 +1661,8 @@ las [features](#uso) con que se compile:
 | Proceso | `function`, `change`, `switch`, `delay`, `template`, `json` | |
 | TCP | `tcp in`, `tcp out`, `tcp request` y, con `tls`, `tls-config` | `tls` (de serie) |
 | MQTT | `mqtt in`, `mqtt out`, `mqtt-broker` | |
+| HTTP y WebSocket | `http in`, `http response`, `http request` (elegir certificados pide `https`) | |
+| HTTP y WebSocket | `websocket in`, `websocket out`, `websocket-listener`, `websocket-client` | `websocket` |
 | Paneles | los `ui-*` | `panel` |
 
 Los formularios ofrecen lo que ferrored soporta. Si un flujo importado trae otra

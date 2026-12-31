@@ -69,11 +69,17 @@ export class Catalog {
 
   label(node, model) {
     if (node.type.startsWith('subflow:')) return node.name || model?.get(node.type.slice(8))?.name || 'subflujo';
-    const caption = this.get(node.type)?.caption;
-    if (node.name || !caption) return node.name || node.type;
-    if (!caption.includes('{')) return node[caption] || node.type;
-    let filled = false;
-    const text = caption.replace(/\{(\w+)\}/g, (_, field) => { filled ||= Boolean(node[field]); return node[field] ?? ''; });
-    return filled ? text : node.type;
+    if (node.name) return node.name;
+    for (const caption of [this.get(node.type)?.caption ?? []].flat()) {
+      if (!caption.includes('{')) return node[caption] || node.type;
+      let filled = true;
+      const text = caption.replace(/\{(\w+)(?:\.(\w+))?\}/g, (_, field, inner) => {
+        const value = inner ? model?.get(node[field])?.[inner] : node[field];
+        filled &&= Boolean(value);
+        return value ?? '';
+      });
+      if (filled) return text;
+    }
+    return node.type;
   }
 }

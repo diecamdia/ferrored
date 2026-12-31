@@ -124,6 +124,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .filas { list-style: none; margin: 0 0 6px; padding: 0; }
 .filas li { margin-bottom: 7px; padding: 6px 8px; border: 1px solid var(--linea); border-radius: 6px; }
 .fila .campo { margin: 6px 0; }
+.fila > input + input { margin-top: 6px; }
 .fila .prefijo { margin-bottom: 6px; }
 .orden { display: flex; align-items: center; color: var(--suave); }
 .orden span { flex: 1; }

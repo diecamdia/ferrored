@@ -56,7 +56,10 @@ fn certificate() -> &'static Certificate {
 /// Un valor para un campo que se escribe. Casi siempre vale cualquiera.
 fn written(field: &Value) -> Value {
     if field["kind"] == "number" {
-        return json!(1);
+        return field.get("min").cloned().unwrap_or(json!(1));
+    }
+    if field["kind"] == "node" {
+        return field["type"].clone();
     }
     let tls = certificate();
     match field["name"].as_str().unwrap() {
@@ -64,15 +67,21 @@ fn written(field: &Value) -> Value {
         "keydata" => json!(tls.key),
         "cert" | "ca" => json!(tls.cert_path),
         "key" => json!(tls.key_path),
+        "path" if field["label"] == "URL" => json!("ws://127.0.0.1:9/"),
         _ => json!("payload"),
     }
 }
 
-/// Los campos, con los de las secciones, que son del mismo nodo.
+/// Los campos, con los de las secciones y los `either`, que son del mismo nodo.
 fn flat(fields: &[Value]) -> Vec<Value> {
-    let inner = |field: &Value| match field["kind"] == "section" {
-        true => field["fields"].as_array().unwrap().clone(),
-        false => vec![field.clone()],
+    let list = |value: &Value| value.as_array().unwrap().clone();
+    let inner = |field: &Value| match field["kind"].as_str().unwrap() {
+        "section" => list(&field["fields"]),
+        "either" => {
+            let options = list(&field["options"]).into_iter();
+            options.flat_map(|option| list(&option["fields"])).collect()
+        }
+        _ => vec![field.clone()],
     };
     fields.iter().flat_map(inner).collect()
 }
@@ -86,6 +95,15 @@ fn write(values: &mut Map<String, Value>, field: &Value, value: Value) {
     }
     let credentials = values.entry("credentials").or_insert_with(|| json!({}));
     credentials[name] = value;
+}
+
+/// Vacía los campos de las otras opciones, como al elegir una.
+fn clear(values: &mut Map<String, Value>, fields: &[Value]) {
+    for field in flat(fields) {
+        if field["kind"] != "secret" && field["credential"] != true {
+            values.insert(field["name"].as_str().unwrap().into(), json!(""));
+        }
+    }
 }
 
 /// Lo que hace el formulario al cambiar una opción: lo que queda a la vista pasa
@@ -122,6 +140,10 @@ fn normalize(values: &mut Map<String, Value>, fields: &[Value]) {
 fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Value>> {
     let mut out = Vec::new();
     for field in fields {
+        if field["kind"] == "section" {
+            out.extend(variants(base, field["fields"].as_array().unwrap()));
+            continue;
+        }
         let mut starts = vec![base.clone()];
         for (key, values) in field["when"].as_object().into_iter().flatten() {
             // Lo que mira otro nodo ya lo cumplen los de `surroundings`.
@@ -141,8 +163,9 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
         }
         if field["kind"] == "either" {
             for option in field["options"].as_array().unwrap() {
-                let fields = option["fields"].as_array().unwrap();
                 let mut start = base.clone();
+                clear(&mut start, std::slice::from_ref(field));
+                let fields = option["fields"].as_array().unwrap();
                 for field in fields {
                     write(&mut start, field, written(field));
                 }
@@ -216,6 +239,7 @@ fn variants(base: &Map<String, Value>, fields: &[Value]) -> Vec<Map<String, Valu
                         push(&[(name, json!(object))]);
                     }
                 }
+                "map" => push(&[(name, json!({"clave": "valor"}))]),
                 "color" => push(&[(name, json!("#0d74ce"))]),
                 "colors" => push(&[(name, json!(["#0d74ce"]))]),
                 "icon" => push(&[(name, json!("home"))]),
@@ -258,6 +282,8 @@ fn surroundings() -> Vec<Value> {
     vec![
         json!({"id": "tls-config", "type": "tls-config", "cert": tls.cert_path, "key": tls.key_path}),
         json!({"id": "mqtt-broker", "type": "mqtt-broker", "broker": "127.0.0.1", "port": "9", "protocolVersion": "5"}),
+        json!({"id": "websocket-listener", "type": "websocket-listener", "path": "/ws"}),
+        json!({"id": "websocket-client", "type": "websocket-client", "path": "ws://127.0.0.1:9/"}),
         json!({"id": "ui-base", "type": "ui-base", "path": "/dashboard"}),
         json!({"id": "ui-theme", "type": "ui-theme"}),
         json!({"id": "ui-page", "type": "ui-page", "ui": "ui-base", "path": "/uno"}),
@@ -270,6 +296,8 @@ fn surroundings() -> Vec<Value> {
 fn user(kind: &str) -> Option<Value> {
     Some(match kind {
         "tls-config" => json!({"id": "n2", "type": "tcp request", "z": "t1", "tls": "n1"}),
+        "websocket-listener" => json!({"id": "n2", "type": "websocket in", "z": "t1", "server": "n1"}),
+        "websocket-client" => json!({"id": "n2", "type": "websocket in", "z": "t1", "client": "n1"}),
         "mqtt-broker" => json!({"id": "n2", "type": "mqtt in", "z": "t1", "topic": "a", "broker": "n1"}),
         _ => return None,
     })
@@ -279,6 +307,13 @@ fn user(kind: &str) -> Option<Value> {
 /// rellena los que no pueden quedar vacíos.
 fn place(defaults: &Map<String, Value>, fields: &[Value]) -> Map<String, Value> {
     let mut placed = defaults.clone();
+    for field in fields.iter().filter(|f| f["kind"] == "either") {
+        for field in field["options"][0]["fields"].as_array().unwrap() {
+            if field["kind"] == "node" {
+                write(&mut placed, field, written(field));
+            }
+        }
+    }
     for field in fields.iter().filter(|f| f["kind"] == "node") {
         placed.insert(
             field["name"].as_str().unwrap().into(),
@@ -305,8 +340,8 @@ async fn nodes_accept_everything_their_description_offers() {
         let kind = description["type"].as_str().unwrap();
         assert!(kinds.contains(&kind), "{kind} no está registrado");
         let defaults = description["defaults"].as_object().unwrap();
-        let fields = &flat(description["fields"].as_array().unwrap());
-        for field in fields {
+        let fields = description["fields"].as_array().unwrap();
+        for field in &flat(fields) {
             if field["kind"] == "secret" || field["credential"] == true {
                 let name = field["name"].as_str().unwrap();
                 assert!(!defaults.contains_key(name), "{kind}: «{name}» es una credencial");

@@ -1,0 +1,25 @@
+{
+  "type": "websocket-client",
+  "config": true,
+  "caption": "path",
+  "help": "La conexión con otro servidor WebSocket, que se repite si se corta.",
+  "defaults": {
+    "path": "",
+    "tls": "",
+    "wholemsg": "false",
+    "hb": "",
+    "subprotocol": "",
+    "headers": []
+  },
+  "fields": [
+    {"name": "path", "label": "URL", "kind": "text", "required": true, "placeholder": "ws://equipo:1880/ruta"},
+    {"name": "tls", "label": "Certificados, con wss://", "kind": "node", "type": "tls-config", "optional": "Los del sistema"},
+    {"name": "wholemsg", "label": "Lo que se envía y se recibe", "kind": "select", "options": [["false", "Va en msg.payload"], ["true", "Es el mensaje entero, en JSON"]]},
+    {"name": "hb", "label": "Comprobar la conexión cada (s)", "kind": "number", "text": true, "min": 0, "step": 1, "more": true, "placeholder": "no se comprueba"},
+    {"name": "subprotocol", "label": "Subprotocolos", "kind": "text", "more": true, "help": "Separados por comas."},
+    {"name": "headers", "label": "Cabeceras", "kind": "list", "item": {"keyType": "other", "keyValue": "", "valueType": "other", "valueValue": ""}, "more": true, "fields": [
+      {"name": "keyValue", "typeName": "keyType", "label": "Cabecera", "kind": "typed", "open": true, "types": [{"type": "other", "label": "otra"}, {"type": "Authorization", "label": "Authorization", "value": ""}, {"type": "User-Agent", "label": "User-Agent", "value": ""}]},
+      {"name": "valueValue", "typeName": "valueType", "label": "Valor", "kind": "typed", "open": true, "types": [{"type": "other", "label": "texto"}, "env"]}
+    ]}
+  ]
+}

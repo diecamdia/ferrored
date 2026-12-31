@@ -1,0 +1,23 @@
+{
+  "type": "websocket out",
+  "category": "web",
+  "inputs": 1,
+  "outputs": 0,
+  "caption": ["{client.path}", "{server.path}"],
+  "help": "Envía lo que recibe por WebSocket: a quien lo mandó o, si no viene de ninguno, a todos.",
+  "defaults": {
+    "name": "",
+    "server": "",
+    "client": ""
+  },
+  "fields": [
+    {"kind": "either", "label": "Qué hace", "options": [
+      {"label": "Espera conexiones en una ruta", "fields": [
+        {"name": "server", "label": "Ruta", "kind": "node", "type": "websocket-listener"}
+      ]},
+      {"label": "Se conecta a otro servidor", "fields": [
+        {"name": "client", "label": "Servidor", "kind": "node", "type": "websocket-client"}
+      ]}
+    ]}
+  ]
+}

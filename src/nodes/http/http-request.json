@@ -1,0 +1,33 @@
+{
+  "type": "http request",
+  "category": "web",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "Hace una petición HTTP y envía la respuesta: el cuerpo en msg.payload y el estado en msg.statusCode.",
+  "defaults": {
+    "name": "",
+    "method": "GET",
+    "ret": "txt",
+    "paytoqs": false,
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": []
+  },
+  "fields": [
+    {"name": "method", "label": "Método", "kind": "select", "options": [["GET", "GET"], ["POST", "POST"], ["PUT", "PUT"], ["DELETE", "DELETE"], ["PATCH", "PATCH"], ["HEAD", "HEAD"], ["use", "El de msg.method"]]},
+    {"name": "url", "label": "URL", "kind": "text", "placeholder": "la de msg.url", "help": "Vale {{payload.id}} para poner algo del mensaje."},
+    {"name": "paytoqs", "label": "msg.payload", "kind": "select", "same": {"false": "ignore", "true": "query"}, "options": [["ignore", "No se envía"], ["query", "Va en la URL, como parámetros"], ["body", "Va en el cuerpo"]], "when": {"method": ["GET"]}},
+    {"name": "ret", "label": "La respuesta es", "kind": "select", "options": [["txt", "Texto"], ["bin", "Bytes"], ["obj", "JSON: su valor"]]},
+    {"name": "tls", "label": "Certificados", "kind": "node", "type": "tls-config", "needs": "https", "optional": "Los del sistema"},
+    {"name": "headers", "label": "Cabeceras", "kind": "list", "item": {"keyType": "other", "keyValue": "", "valueType": "other", "valueValue": ""}, "fields": [
+      {"name": "keyValue", "typeName": "keyType", "label": "Cabecera", "kind": "typed", "open": true, "types": [{"type": "other", "label": "otra"}, {"type": "Accept", "label": "Accept", "value": ""}, {"type": "Authorization", "label": "Authorization", "value": ""}, {"type": "Content-Type", "label": "Content-Type", "value": ""}, {"type": "User-Agent", "label": "User-Agent", "value": ""}]},
+      {"name": "valueValue", "typeName": "valueType", "label": "Valor", "kind": "typed", "open": true, "types": [{"type": "other", "label": "texto"}, "msg", {"type": "application/json", "label": "application/json", "value": ""}, {"type": "text/plain", "label": "text/plain", "value": ""}]}
+    ]},
+    {"name": "senderr", "label": "Si falla, avisar solo a los catch", "kind": "bool", "more": true, "help": "Sin esto, el error sale también como un mensaje, con el texto en msg.payload."}
+  ]
+}

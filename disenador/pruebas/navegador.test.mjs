@@ -1,6 +1,6 @@
 // El diseñador entero, en un Chromium de verdad contra un ferrored de verdad.
 //
-//   cargo build --features disenador,panel
+//   cargo build --features disenador,panel,websocket,https
 //   npm install --no-save playwright && npx playwright install chromium
 //   node --test disenador/pruebas/navegador.test.mjs
 //
@@ -780,5 +780,73 @@ test('MQTT: el broker se crea desde el nodo y lo de MQTT 5 sale solo con esa ver
   await deploy(page);
   assert.deepEqual([config().protocolVersion, config().willMsg, config().userProps], ['5', { delay: '5' }, '{"linea":"2"}']);
   assert.equal(saved().find(({ type }) => type === 'mqtt in').rh, '2');
+  assert.deepEqual(problems, []);
+});
+
+test('HTTP: un flujo se llama a sí mismo y responde con sus cabeceras', async () => {
+  const { page, url, saved, problems, shot } = await open([TAB, at('i', 'inject', 160, 300, { props: [{ p: 'payload' }], payload: '7', payloadType: 'num' }), at('d', 'debug', 640, 300, { wires: [], complete: 'statusCode', targetType: 'msg' })]);
+  await fromPalette(page, 'http in', 200, 100);
+  await field(page, 'Ruta').fill('/linea/:id');
+  await fromPalette(page, 'http response', 560, 100);
+  await field(page, 'Código de estado').fill('201');
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  await field(page, 'Cabecera').fill('x-planta');
+  await field(page, 'Valor').fill('norte');
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  await shot('http-response');
+  await wire(page, '\\[get\\] /linea/:id', 'http \\(201\\)');
+  await fromPalette(page, 'http request', 400, 300);
+  await field(page, 'URL').fill(`${url}linea/{{payload}}`);
+  assert.equal(await field(page, 'msg.payload').inputValue(), 'ignore');
+  await field(page, 'msg.payload').selectOption('Va en la URL, como parámetros');
+  await field(page, 'Método').selectOption('POST');
+  assert.equal(await field(page, 'msg.payload').count(), 0);
+  await field(page, 'Método').selectOption('GET');
+  await field(page, 'msg.payload').selectOption('No se envía');
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  await field(page, 'Cabecera: tipo').selectOption('Authorization');
+  await field(page, 'Valor').fill('Bearer uno');
+  await shot('http-request');
+  await wire(page, 'i', 'http request');
+  await wire(page, 'http request', 'd');
+  await deploy(page);
+  const find = (type) => saved().find((node) => node.type === type);
+  assert.deepEqual(find('http response').headers, { 'x-planta': 'norte' });
+  assert.deepEqual(find('http request').headers, [{ keyType: 'Authorization', keyValue: '', valueType: 'other', valueValue: 'Bearer uno' }]);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('201').waitFor();
+  const response = await page.request.get(`${url}linea/3`);
+  assert.deepEqual([response.status(), response.headers()['x-planta']], [201, 'norte']);
+  assert.deepEqual(problems, []);
+});
+
+test('WebSocket: el servidor y el cliente son el mismo ferrored', async () => {
+  const { page, url, saved, problems, shot } = await open([TAB, at('i', 'inject', 160, 100, { props: [{ p: 'payload' }], payload: 'hola', payloadType: 'str' }), at('d', 'debug', 640, 240, { wires: [] })]);
+  await fromPalette(page, 'websocket in', 400, 240);
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  assert.equal(await field(page, 'Nombre').count(), 0);
+  await field(page, 'Ruta').fill('/ws/planta');
+  await page.getByRole('button', { name: '‹ /ws/planta' }).click();
+  await shot('websocket-in');
+  await fromPalette(page, 'websocket out', 400, 100);
+  await field(page, 'Qué hace').selectOption('Se conecta a otro servidor');
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  const target = `${url.replace('http', 'ws')}ws/planta`;
+  await field(page, 'URL').fill(target);
+  await page.getByText('Más opciones').click();
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  await field(page, 'Valor: tipo').selectOption('entorno');
+  await field(page, 'Cabecera').fill('x-quien');
+  await shot('websocket-client');
+  await page.getByRole('button', { name: `‹ ${target}` }).click();
+  await wire(page, 'i', 'ws://.*');
+  await wire(page, '/ws/planta', 'd');
+  await deploy(page);
+  const find = (type) => saved().find((node) => node.type === type);
+  assert.deepEqual([find('websocket in').server, find('websocket in').client], [find('websocket-listener').id, '']);
+  assert.deepEqual([find('websocket out').server, find('websocket out').client], ['', find('websocket-client').id]);
+  await nodeOf(page, 'ws://.*').getByText('conectado').waitFor();
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('hola').waitFor();
   assert.deepEqual(problems, []);
 });
