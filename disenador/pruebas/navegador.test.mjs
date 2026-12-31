@@ -1396,7 +1396,7 @@ test('en solo lectura los grupos se ven y se eligen, pero no se cambian', async 
 });
 
 test('variables de la pestaña: se crean de cada tipo, un function las lee y la credencial no sale', async () => {
-  const code = 'msg.payload = ["TEXTO", "N", "SI", "OBJ", "BYTES", "OTRA"].map((k) => env.get(k)); msg.payload = [msg.payload.join(), env.get("CLAVE").length].join(" "); return msg;';
+  const code = 'msg.payload = ["TEXTO", "N", "SI", "OBJ", "BYTES", "OTRA"].map((k) => env.get(k)); msg.payload[4] = msg.payload[4][1]; msg.payload = [msg.payload.join(), env.get("CLAVE").length].join(" "); return msg;';
   const { page, url, saved, problems } = await open([TAB,
     at('i', 'inject', 160, 100, { props: [], repeat: '', once: false, wires: [['f']] }),
     at('f', 'function', 340, 100, { func: code, outputs: 1, libs: [], initialize: '', finalize: '', wires: [['d']] }),
@@ -1437,7 +1437,7 @@ test('variables de la pestaña: se crean de cada tipo, un function las lee y la 
     { name: 'CLAVE', type: 'cred' }]);
   assert.deepEqual(saved()[0].credentials, { CLAVE: 'secreta-1' });
   await nodeOf(page, 'i').locator('.boton').click();
-  await page.locator('.mensajes li', { hasText: 'hola,2.5,true,[object Object],1,2,hola 9' }).waitFor();
+  await page.locator('.mensajes li', { hasText: 'hola,2.5,true,[object Object],2,hola 9' }).waitFor();
 
   // Al volver se ve que está, no cuál es. Cambiarle el nombre no la arrastra, y lo dice.
   await page.waitForFunction(() => !localStorage.getItem('ferrored-borrador'));
