@@ -412,28 +412,77 @@ async fn http_request_connection_error_reaches_catch_and_output() {
             .unwrap()
             .ends_with(&format!(": http://127.0.0.1:{port}/nada"))
     );
+    // Al catch va el mensaje como llegó, sin el payload ni el código del error.
+    assert_eq!(caught.get("payload"), Some(&variant!("hola")));
+    assert_eq!(caught.get("statusCode"), None);
 }
 
 #[tokio::test]
-async fn http_request_senderr_sends_non_2xx_to_catch() {
-    let port = common::free_port();
+async fn http_request_senderr_sends_failures_only_to_catch() {
+    let closed = common::free_port();
+    // Un servidor que acepta y no contesta nunca.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
     let (rt, mut rx) = deploy_on(
-        port,
+        common::free_port(),
         json!([
-            {"id": "in", "type": "http in", "url": "/mal", "method": "get", "wires": [["res"]]},
-            {"id": "res", "type": "http response", "statusCode": "500", "wires": []},
-            {"id": "req", "type": "http request", "method": "GET", "ret": "txt", "senderr": "true",
-             "url": format!("http://127.0.0.1:{port}/mal"), "wires": [["out"]]},
+            {"id": "req", "type": "http request", "method": "POST", "ret": "txt", "senderr": true,
+             "url": "", "wires": [["out"]]},
             {"id": "c", "type": "catch", "scope": ["req"], "wires": [["caught"]]},
             {"id": "out", "type": "sink", "wires": []},
             {"id": "caught", "type": "sink", "wires": []}
         ]),
     );
+    for port in [closed, silent_port] {
+        let mut msg = Msg::with_payload("foto");
+        msg.set("url", format!("http://127.0.0.1:{port}/")).unwrap();
+        msg.set("requestTimeout", 200).unwrap();
+        rt.send("req", msg).await.unwrap();
+        let (id, msg) = next(&mut rx).await;
+        assert_eq!(id, "caught");
+        assert_eq!(msg.get("payload"), Some(&variant!("foto")));
+        assert_eq!(msg.get("statusCode"), None);
+        assert_eq!(msg.get("error.source.id"), Some(&variant!("req")));
+    }
+    let extra = timeout(Duration::from_millis(300), rx.recv()).await;
+    assert!(extra.is_err(), "llegó un mensaje inesperado: {extra:?}");
+}
+
+/// En Node-RED (`throwHttpErrors = false`) un 4xx o un 5xx es una respuesta
+/// más: sale por la salida y no pasa por el `catch`, con `senderr` o sin él.
+#[tokio::test]
+async fn http_request_non_2xx_is_a_normal_response() {
+    let port = common::free_port();
+    let (rt, mut rx) = deploy_on(
+        port,
+        json!([
+            {"id": "in", "type": "http in", "url": "/mal", "method": "post", "wires": [["estado"]]},
+            {"id": "res", "type": "http response", "statusCode": "", "headers": {"x-motivo": "prueba"}, "wires": []},
+            {"id": "con", "type": "http request", "method": "POST", "ret": "txt", "senderr": "true",
+             "url": format!("http://127.0.0.1:{port}/mal"), "wires": [["out"]]},
+            {"id": "sin", "type": "http request", "method": "POST", "ret": "txt", "senderr": false,
+             "url": format!("http://127.0.0.1:{port}/mal"), "wires": [["out"]]},
+            {"id": "estado", "type": "change", "rules": [
+                {"t": "set", "p": "statusCode", "pt": "msg", "to": "payload.estado", "tot": "msg"}], "wires": [["res"]]},
+            {"id": "c", "type": "catch", "scope": ["con", "sin"], "wires": [["caught"]]},
+            {"id": "out", "type": "sink", "wires": []},
+            {"id": "caught", "type": "sink", "wires": []}
+        ]),
+    );
     wait_listening(port).await;
-    rt.send("req", Msg::new()).await.unwrap();
-    let (id, msg) = next(&mut rx).await;
-    assert_eq!(id, "caught");
-    assert_eq!(msg.get("statusCode"), Some(&variant!(500)));
+    for node in ["con", "sin"] {
+        for status in [400, 401, 429, 500] {
+            rt.send(node, Msg::with_payload(variant!({"estado": status})))
+                .await
+                .unwrap();
+            let (id, msg) = next(&mut rx).await;
+            assert_eq!(id, "out");
+            assert_eq!(msg.get("statusCode"), Some(&variant!(status)));
+            assert_eq!(msg.get("headers.x-motivo"), Some(&variant!("prueba")));
+            assert!(msg.get("payload").and_then(Variant::as_str).unwrap().contains("estado"));
+            assert_eq!(msg.get("error"), None);
+        }
+    }
     let extra = timeout(Duration::from_millis(300), rx.recv()).await;
     assert!(extra.is_err(), "llegó un mensaje inesperado: {extra:?}");
 }
