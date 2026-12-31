@@ -1394,3 +1394,88 @@ test('en solo lectura los grupos se ven y se eligen, pero no se cambian', async 
   for (const key of ['Control+Shift+u', 'Control+Shift+g', 'Delete']) await page.keyboard.press(key);
   assert.equal(await page.locator('.grupo').count(), 1);
 });
+
+test('variables de la pestaña: se crean de cada tipo, un function las lee y la credencial no sale', async () => {
+  const code = 'msg.payload = ["TEXTO", "N", "SI", "OBJ", "BYTES", "OTRA"].map((k) => env.get(k)); msg.payload = [msg.payload.join(), env.get("CLAVE").length].join(" "); return msg;';
+  const { page, url, saved, problems } = await open([TAB,
+    at('i', 'inject', 160, 100, { props: [], repeat: '', once: false, wires: [['f']] }),
+    at('f', 'function', 340, 100, { func: code, outputs: 1, libs: [], initialize: '', finalize: '', wires: [['d']] }),
+    at('d', 'debug', 560, 100, { complete: 'payload', targetType: 'msg', active: true, tosidebar: true, wires: [] })]);
+  const answers = [];
+  page.on('response', async (response) => { answers.push(await response.text().catch(() => '')); });
+  const rows = page.locator('.variables .filas > li');
+  const add = async (name, type, value) => {
+    const count = await rows.count();
+    await page.locator('.variables').getByRole('button', { name: '+ Añadir' }).click();
+    const row = rows.nth(count);
+    await row.getByLabel('Nombre').fill(name);
+    await row.getByLabel('Valor: tipo').selectOption(type);
+    if (type === 'bool') await row.getByLabel('Valor', { exact: true }).selectOption(value);
+    else await row.getByLabel(type === 'cred' ? 'Valor de la credencial' : 'Valor', { exact: true }).fill(value);
+    return row;
+  };
+  await add('TEXTO', 'str', 'hola');
+  const number = await add('N', 'num', '2a');
+  await number.getByText('No es un número').waitFor();
+  await number.getByLabel('Valor', { exact: true }).fill('2.5');
+  assert.ok(await number.locator('.problema').isHidden());
+  await add('SI', 'bool', 'true');
+  await add('OBJ', 'json', '{"a":1}');
+  await add('BYTES', 'bin', '[1,2]');
+  const other = await add('TEXTO', 'env', 'TEXTO');
+  await other.getByText('Hay otra variable con este nombre').waitFor();
+  await other.getByLabel('Nombre').fill('OTRA');
+  const secret = await add('CLAVE', 'cred', 'secreta-1');
+  assert.equal(await page.locator('.variables .problema:visible').count(), 0);
+  assert.equal(await page.locator('.variables select').first().locator('option', { hasText: 'JSONata' }).count(), 0);
+  await page.waitForTimeout(400);
+  assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('secreta'));
+  await deploy(page);
+  assert.deepEqual(saved()[0].env, [
+    { name: 'TEXTO', value: 'hola', type: 'str' }, { name: 'N', value: '2.5', type: 'num' }, { name: 'SI', value: 'true', type: 'bool' },
+    { name: 'OBJ', value: '{"a":1}', type: 'json' }, { name: 'BYTES', value: '[1,2]', type: 'bin' }, { name: 'OTRA', value: 'TEXTO', type: 'env' },
+    { name: 'CLAVE', type: 'cred' }]);
+  assert.deepEqual(saved()[0].credentials, { CLAVE: 'secreta-1' });
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes li', { hasText: 'hola,2.5,true,[object Object],1,2,hola 9' }).waitFor();
+
+  // Al volver se ve que está, no cuál es. Cambiarle el nombre no la arrastra, y lo dice.
+  await page.waitForFunction(() => !localStorage.getItem('ferrored-borrador'));
+  await page.goto(url);
+  await secret.getByText('Guardado en ferrored').waitFor();
+  assert.equal(await secret.getByLabel('Valor de la credencial').inputValue(), '');
+  await secret.getByLabel('Nombre').fill('CLAVE_2');
+  await secret.getByText('El que está guardado como «CLAVE»').waitFor();
+  await deploy(page);
+  assert.equal(saved()[0].credentials, undefined);
+  await secret.getByLabel('Valor de la credencial').fill('secreta-2');
+  await deploy(page);
+  assert.deepEqual(saved()[0].credentials, { CLAVE_2: 'secreta-2' });
+  await secret.getByRole('button', { name: 'Borrar lo guardado' }).click();
+  await secret.getByText('Se borrará al desplegar').waitFor();
+  await secret.getByRole('button', { name: 'No borrar' }).click();
+  // Ordenar, quitar y deshacer.
+  await rows.nth(1).getByRole('button', { name: 'Subir' }).click();
+  assert.equal(await rows.first().getByLabel('Nombre').inputValue(), 'N');
+  await secret.getByRole('button', { name: 'Quitar' }).click();
+  assert.equal(await rows.count(), 6);
+  await page.click('#deshacer');
+  assert.equal(await rows.count(), 7);
+  assert.ok(answers.length > 5);
+  assert.ok(!answers.some((text) => text.includes('secreta-')));
+  assert.deepEqual(problems, []);
+});
+
+test('una variable de tipo jsonata se conserva y se avisa; al pegar una pestaña, faltan sus credenciales', async () => {
+  const { page } = await open([TAB, at('a', 'json', 200, 100)]);
+  const env = [{ name: 'J', value: '$now()', type: 'jsonata' }, { name: 'K', type: 'cred' }];
+  await page.evaluate((text) => navigator.clipboard.writeText(text), JSON.stringify([{ id: 'x', type: 'tab', label: 'Otra', env }]));
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+v');
+  await page.locator('#aviso', { hasText: 'Las credenciales no se copian: escribe las de «Otra»' }).waitFor();
+  await page.getByRole('tab', { name: 'Otra' }).click();
+  await page.locator('.variables').getByText('no puede ejecutarla').waitFor();
+  await field(page, 'Nombre').first().fill('Otra más');
+  await page.click('#desplegar');
+  await page.locator('#aviso', { hasText: 'jsonata' }).waitFor();
+});
