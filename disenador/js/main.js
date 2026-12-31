@@ -101,6 +101,7 @@ async function load({ draft = readDraft() } = {}) {
     toast('Se ha recuperado lo que no estaba desplegado.', { actions: [['Descartarlo', () => load({ draft: null })]] });
   }
   if (!nodes && !flows.some((node) => node.type === 'tab') && !model.readOnly) nodes = [...flows, newTab(1)];
+  form.forget();
   model.load(flows, rev, nodes);
   await checkState();
 }
@@ -117,7 +118,8 @@ function setStopped(failure) {
   box.hidden = !failure;
   canvas.fail(failure?.node ?? null);
   if (failure) {
-    const drawn = typeof model.get(failure.node)?.x === 'number' || isPanelConfig(model.get(failure.node));
+    const culprit = model.get(failure.node);
+    const drawn = typeof culprit?.x === 'number' || isPanelConfig(culprit) || catalog.isConfig(culprit);
     box.replaceChildren(...[
       h('span', {}, h('strong', {}, 'Los flujos están parados: '), failure.message, model.readOnly ? '' : '. Corrígelo y despliega.'),
       drawn && h('button', { type: 'button', onclick: () => reveal(failure.node) }, 'Ver el nodo'),
@@ -136,6 +138,7 @@ async function deploy(overwrite = false) {
   try {
     if (overwrite) model.rev = (await authorized(() => request('GET', 'flows'))).rev;
     const { rev } = await authorized(() => request('POST', 'flows', { flows: nodes, rev: model.rev }, { 'Node-RED-Deployment-Type': 'full' }));
+    form.forget();
     model.markDeployed(nodes, rev);
     setStopped(null);
     toast('Desplegado.');
@@ -229,7 +232,7 @@ function addNode(type, x, y, wire = null) {
 /** Lleva a un nodo: a su pestaña o, si es de un panel, a su formulario. */
 function reveal(id) {
   if (canvas.reveal(id)) refresh();
-  else if (isPanelConfig(model.get(id))) form.openPanels(id);
+  else if (isPanelConfig(model.get(id)) || catalog.isConfig(model.get(id))) form.openPanels(id);
 }
 
 /** Pone un nodo en el centro, bajando si el sitio ya está ocupado. */
@@ -351,7 +354,11 @@ async function main() {
       quickAdd(event, catalog, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0), (type) => addNode(type, x, y, wire));
     },
   });
-  form = new Form($('#formulario'), model, catalog, canvas, { removeTab: (tab) => model.remove([tab.id]), reveal });
+  form = new Form($('#formulario'), model, catalog, canvas, {
+    removeTab: (tab) => model.remove([tab.id]),
+    reveal,
+    credentials: (node, shown) => authorized(() => request('GET', `credentials/${encodeURIComponent(node.type)}/${encodeURIComponent(node.id)}?valores=${shown.join()}`)),
+  });
   debug = new DebugPanel($('#depuracion'), {
     reveal: (id) => { if (canvas.reveal(id)) refresh(); },
     tab: () => canvas.tab,

@@ -574,9 +574,15 @@ impl Inner {
                 // Quien solo puede leer no ve ningún valor: por el nombre del
                 // campo no siempre se sabe si es un secreto.
                 let values = session.is_none_or(|s| s.can("credentials.write"));
+                // El diseñador dice qué valores enseña (`?valores=user`): los
+                // demás, como un certificado, no salen de aquí.
+                let wanted = query.split('&').find_map(|p| p.strip_prefix("valores="));
+                let shown = |key: &str| {
+                    values && wanted.is_none_or(|wanted| wanted.split(',').any(|w| w == key))
+                };
                 json_response(
                     StatusCode::OK,
-                    flows::safe_credentials(&state.flows, id, values),
+                    flows::safe_credentials(&state.flows, id, shown),
                 )
             }
             ["context", rest @ ..] if get || method == Method::DELETE => {

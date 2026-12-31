@@ -1,0 +1,25 @@
+{
+  "type": "tcp out",
+  "category": "tcp",
+  "inputs": 1,
+  "outputs": 0,
+  "caption": "tcp:{port}",
+  "help": "Envía msg.payload por TCP: a otro equipo, a los que se conecten a un puerto o como respuesta a un tcp in.",
+  "defaults": {
+    "name": "",
+    "host": "",
+    "port": "",
+    "beserver": "client",
+    "base64": false,
+    "end": false,
+    "tls": ""
+  },
+  "fields": [
+    {"name": "beserver", "label": "Qué hace", "kind": "select", "options": [["client", "Se conecta a otro equipo"], ["server", "Escucha y envía a los que se conecten"], ["reply", "Responde a un tcp in"]]},
+    {"name": "host", "label": "Equipo", "kind": "text", "required": true, "placeholder": "nombre o dirección IP", "when": {"beserver": ["client"]}},
+    {"name": "port", "label": "Puerto", "kind": "number", "required": true, "text": true, "min": 1, "max": 65535, "step": 1, "when": {"beserver": ["client", "server"]}},
+    {"name": "tls", "label": "Cifrado (TLS)", "kind": "node", "type": "tls-config", "optional": "Sin cifrar", "when": {"beserver": ["client", "server"]}},
+    {"name": "end", "label": "Cerrar la conexión después de cada mensaje", "kind": "bool", "when": {"beserver": ["client"]}},
+    {"name": "base64", "label": "El texto viene en base64", "kind": "bool", "help": "Se envían los bytes que representa."}
+  ]
+}

@@ -7,9 +7,10 @@
 // Otro binario: variable FERRORED. Capturas al fallar o con CAPTURAS=carpeta.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
@@ -99,6 +100,25 @@ async function deploy(page) {
 }
 
 const field = (page, label) => page.locator('#formulario').getByLabel(label, { exact: true });
+
+/** Un puerto libre, como lo guardan los formularios. */
+const freePort = () => new Promise((resolve) => {
+  const server = createServer().listen(0, '127.0.0.1', () => {
+    const port = String(server.address().port);
+    server.close(() => resolve(port));
+  });
+});
+
+/** Un certificado para localhost y su clave, en PEM. */
+function certificate() {
+  const dir = mkdtempSync(join(tmpdir(), 'ferrored-tls-'));
+  const [cert, key] = [join(dir, 'cert.pem'), join(dir, 'clave.pem')];
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost', '-addext', 'basicConstraints=critical,CA:FALSE', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  const pem = { cert: readFileSync(cert, 'utf8'), key: readFileSync(key, 'utf8') };
+  rmSync(dir, { recursive: true });
+  return pem;
+}
 
 const TAB = { id: 't1', type: 'tab', label: 'Uno', disabled: false, info: '' };
 /** Lo mínimo de un panel; sin widgets. */
@@ -470,6 +490,99 @@ test('pestañas, ventanas y el botón que las abre', async () => {
   assert.deepEqual([second.groupType, of('ui-button')[0].payload, of('ui-button')[0].payloadType], ['dialog', second.id, 'popup']);
   assert.equal(of('ui-control')[0].actions[0].target, `${id}:${tab.id}`);
   assert.deepEqual(problems, []);
+});
+
+test('TCP cifrado: el certificado se pega, no se enseña y se puede cambiar', async () => {
+  const { page, url, saved, problems, shot } = await open([TAB, at('i', 'inject', 160, 100, { props: [{ p: 'payload' }], payload: 'hola\n', payloadType: 'str' }), at('d', 'debug', 600, 240, { wires: [] })]);
+  const { cert, key } = certificate();
+  const port = await freePort();
+  await fromPalette(page, 'tcp in', 360, 240);
+  await field(page, 'Puerto').fill(port);
+  await field(page, 'msg.payload es').selectOption('utf8');
+  await field(page, 'Partir por').fill('\\n');
+  assert.equal(await field(page, 'Equipo').count(), 0);
+  // El nodo de configuración se crea y se rellena sin salir del formulario.
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  await field(page, 'Nombre').fill('servidor');
+  await field(page, 'Certificado propio').fill(cert);
+  await field(page, 'Clave privada').fill(key);
+  await shot('tls');
+  await page.getByRole('button', { name: `‹ tcp:${port}` }).click();
+  assert.equal(await field(page, 'Cifrado (TLS)').locator('option:checked').textContent(), 'servidor');
+  await shot('tcp-in');
+
+  await fromPalette(page, 'tcp out', 440, 100);
+  await field(page, 'Equipo').fill('localhost');
+  await field(page, 'Puerto').fill(port);
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  await field(page, 'Nombre').fill('cliente');
+  await field(page, 'Autoridad (CA)').fill(cert);
+  await wire(page, 'i', `tcp:${port}`);
+  await wire(page, `tcp:${port}`, 'd').catch(() => {});
+  // Ni el borrador ni lo que se copia llevan el certificado.
+  await page.waitForFunction(() => localStorage.getItem('ferrored-borrador')?.includes('cliente'));
+  assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('BEGIN'));
+  await deploy(page);
+
+  const find = (name) => saved().find((node) => node.name === name);
+  const tcpIn = saved().find(({ type }) => type === 'tcp in');
+  assert.deepEqual(find('servidor').credentials, { certdata: cert, keydata: key });
+  assert.deepEqual(find('cliente').credentials, { cadata: cert });
+  assert.deepEqual([tcpIn.port, tcpIn.tls, tcpIn.newline, tcpIn.server], [port, find('servidor').id, '\\n', 'server']);
+  await page.waitForTimeout(300);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('hola').waitFor();
+
+  // Vuelto a abrir se ve que está puesto, pero no cuál es, ni en la respuesta.
+  const answers = [];
+  page.on('response', async (response) => { if (response.url().includes('credentials/')) answers.push(await response.text()); });
+  await page.reload();
+  await page.locator('.nodo', { hasText: `tcp:${port}` }).first().click();
+  await page.getByRole('button', { name: 'Editar', exact: true }).click();
+  await page.getByText('Guardado en ferrored').first().waitFor();
+  assert.equal(await field(page, 'Clave privada').inputValue(), '');
+  assert.deepEqual(answers.map((text) => JSON.parse(text)), [{ has_certdata: true, has_keydata: true }]);
+  assert.ok(!(await (await page.request.get(`${url}flows`)).text()).includes('BEGIN'));
+  // Cambiar otra cosa no lo borra; borrarlo es cosa de su botón, y se puede uno arrepentir.
+  await field(page, 'Nombre').fill('otro');
+  await page.getByRole('button', { name: 'Borrar lo guardado' }).first().click();
+  await page.getByText('Se borrará al desplegar').waitFor();
+  await page.getByRole('button', { name: 'No borrar' }).click();
+  await deploy(page);
+  assert.deepEqual(find('otro').credentials, { certdata: cert, keydata: key });
+  await page.getByRole('button', { name: 'Borrar lo guardado' }).nth(1).click();
+  await page.getByRole('button', { name: 'Borrar lo guardado' }).first().click();
+  await field(page, 'Certificados').selectOption({ label: 'En ficheros del equipo de ferrored' });
+  await field(page, 'Certificado propio').fill('/no/existe.pem');
+  await field(page, 'Certificados').selectOption({ label: 'Pegados aquí' });
+  await page.getByRole('button', { name: 'Borrar', exact: true }).click();
+  await page.locator('dialog').getByText(`Lo usa un nodo: tcp:${port}`).waitFor();
+  await page.locator('dialog').getByRole('button', { name: 'Borrar' }).click();
+  assert.equal(await field(page, 'Cifrado (TLS)').locator('option:checked').textContent(), 'Uno que ya no existe');
+  assert.deepEqual(problems, []);
+});
+
+test('tcp request pide lo que hace falta en cada modo', async () => {
+  const echo = createServer((socket) => socket.on('data', (data) => socket.write(`${data}fin;sobra`)));
+  await new Promise((resolve) => { echo.listen(0, '127.0.0.1', resolve); });
+  cleanup.push(() => echo.close());
+  const { page, saved } = await open([TAB, at('i', 'inject', 160, 100, { props: [{ p: 'payload' }], payload: 'eco', payloadType: 'str' }), at('d', 'debug', 640, 100, { wires: [] })]);
+  await fromPalette(page, 'tcp request', 400, 100);
+  await field(page, 'Nombre').fill('pide');
+  await field(page, 'Equipo').fill('127.0.0.1');
+  await field(page, 'Puerto').fill(String(echo.address().port));
+  assert.equal(await field(page, 'Milisegundos').inputValue(), '0');
+  await field(page, 'La respuesta acaba').selectOption('char');
+  assert.equal(await field(page, 'Carácter').inputValue(), '\\n');
+  await field(page, 'Carácter').fill(';');
+  await field(page, 'msg.payload es').selectOption('string');
+  await wire(page, 'i', 'pide');
+  await wire(page, 'pide', 'd');
+  await deploy(page);
+  const { out, splitc, ret } = saved().find(({ name }) => name === 'pide');
+  assert.deepEqual([out, splitc, ret], ['char', ';', 'string']);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('ecofin;').waitFor();
 });
 
 test('un widget nuevo y lo que crea se deshacen de una vez', async () => {

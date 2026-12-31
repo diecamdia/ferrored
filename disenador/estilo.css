@@ -145,6 +145,9 @@ summary { cursor: pointer; color: var(--acento); }
 input[type="color"] { width: 36px; height: 28px; padding: 2px; cursor: pointer; }
 input[type="color"].sin { opacity: .35; }
 .muestras { display: flex; flex-wrap: wrap; gap: 5px; }
+.campo textarea { width: 100%; padding: 6px 7px; resize: vertical; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.secreto { display: flex; align-items: center; gap: 10px; }
+.secreto small { flex: 1; margin: 0; }
 .enlaces { display: flex; gap: 14px; margin-top: -8px; }
 .volver { border: 0; background: none; padding: 0; margin-bottom: 10px; color: var(--acento); }
 .arbol ul { list-style: none; margin: 0; padding: 0; }

@@ -1,0 +1,50 @@
+{
+  "type": "tls-config",
+  "config": true,
+  "help": "Cómo se cifra una conexión: en quién se confía y, si hace falta, el certificado propio.",
+  "defaults": {
+    "name": "",
+    "certType": "files",
+    "cert": "",
+    "key": "",
+    "p12": "",
+    "p12name": "",
+    "ca": "",
+    "certname": "",
+    "keyname": "",
+    "caname": "",
+    "servername": "",
+    "verifyservercert": true,
+    "alpnprotocol": "",
+    "certEnv": "",
+    "keyEnv": "",
+    "caEnv": ""
+  },
+  "fields": [
+    {
+      "kind": "either",
+      "label": "Certificados",
+      "options": [
+        {
+          "label": "Pegados aquí",
+          "fields": [
+            {"name": "certdata", "label": "Certificado propio", "kind": "secret", "rows": 4, "help": "En PEM. Hace falta para escuchar, y en un cliente, solo si el servidor lo pide."},
+            {"name": "keydata", "label": "Clave privada", "kind": "secret", "rows": 4, "help": "La de ese certificado, en PEM y sin frase de paso."},
+            {"name": "cadata", "label": "Autoridad (CA)", "kind": "secret", "rows": 4, "help": "Con la que se comprueba el servidor. Sin ella, las del sistema."}
+          ]
+        },
+        {
+          "label": "En ficheros del equipo de ferrored",
+          "fields": [
+            {"name": "cert", "label": "Certificado propio", "kind": "text", "placeholder": "/ruta/cert.pem", "help": "En PEM. Hace falta para escuchar, y en un cliente, solo si el servidor lo pide."},
+            {"name": "key", "label": "Clave privada", "kind": "text", "placeholder": "/ruta/clave.pem", "help": "La de ese certificado, en PEM y sin frase de paso."},
+            {"name": "ca", "label": "Autoridad (CA)", "kind": "text", "placeholder": "/ruta/ca.pem", "help": "Con la que se comprueba el servidor. Sin ella, las del sistema."}
+          ]
+        }
+      ]
+    },
+    {"name": "verifyservercert", "label": "Comprobar el certificado del servidor", "kind": "bool", "help": "Sin esto, cualquiera puede hacerse pasar por él."},
+    {"name": "servername", "label": "Nombre del servidor", "kind": "text", "more": true, "help": "El que tiene que llevar su certificado, si no es el de la dirección."},
+    {"name": "alpnprotocol", "label": "Protocolo ALPN", "kind": "text", "more": true}
+  ]
+}

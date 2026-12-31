@@ -58,9 +58,25 @@ export class Model {
 
   /** Lo que se acaba de desplegar pasa a ser la referencia. */
   markDeployed(nodes, rev) {
-    this.deployed = nodes;
+    // Las credenciales ya están en ferrored: aquí no se guardan más. Las que se
+    // hayan escrito mientras tanto siguen pendientes.
+    const sent = new Set(nodes.map((node) => node.credentials).filter(Boolean));
+    const clean = new Map();
+    const strip = (node) => {
+      if (!sent.has(node.credentials)) return node;
+      if (!clean.has(node)) {
+        const { credentials, ...rest } = node;
+        clean.set(node, rest);
+      }
+      return clean.get(node);
+    };
+    const all = (list) => (sent.size ? list.map(strip) : list);
+    this.undoStack = this.undoStack.map(all);
+    this.redoStack = this.redoStack.map(all);
+    const now = all(this.nodes);
+    this.deployed = nodes === this.nodes ? now : all(nodes);
     this.rev = rev;
-    this.#set(this.nodes);
+    this.#set(now);
   }
 
   get(id) {

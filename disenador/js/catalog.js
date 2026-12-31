@@ -1,7 +1,11 @@
 // Lo que se sabe de cada tipo de nodo: su descripción, si la tiene, y cómo se
 // dibuja. Los que no tienen descripción también se ven y se cablean.
 
-export const CATEGORIES = { comunes: 'Comunes', proceso: 'Proceso', paneles: 'Paneles' };
+/** Los grupos de la paleta, en orden. Los que no tienen nodos no salen. */
+export const CATEGORIES = {
+  comunes: 'Comunes', enlaces: 'Enlaces', proceso: 'Proceso', secuencias: 'Secuencias', cola: 'Cola en memoria', ficheros: 'Ficheros y programas',
+  tcp: 'TCP', mqtt: 'MQTT', web: 'HTTP y WebSocket', opcua: 'OPC UA', mssql: 'SQL Server', paneles: 'Paneles',
+};
 
 export class Catalog {
   constructor({ nodes, types, mounted = false }) {
@@ -18,6 +22,11 @@ export class Catalog {
   /** ferrored sabe ejecutar este tipo (los demás los ignora al desplegar). */
   runs(node) {
     return this.types.has(node.type) || ['comment', 'junction'].includes(node.type);
+  }
+
+  /** Un nodo de configuración: no se dibuja y se abre desde los que lo usan. */
+  isConfig(node) {
+    return Boolean(this.get(node?.type)?.config);
   }
 
   category(node) {
@@ -60,6 +69,11 @@ export class Catalog {
 
   label(node, model) {
     if (node.type.startsWith('subflow:')) return node.name || model?.get(node.type.slice(8))?.name || 'subflujo';
-    return node.name || node[this.get(node.type)?.caption] || node.type;
+    const caption = this.get(node.type)?.caption;
+    if (node.name || !caption) return node.name || node.type;
+    if (!caption.includes('{')) return node[caption] || node.type;
+    let filled = false;
+    const text = caption.replace(/\{(\w+)\}/g, (_, field) => { filled ||= Boolean(node[field]); return node[field] ?? ''; });
+    return filled ? text : node.type;
   }
 }

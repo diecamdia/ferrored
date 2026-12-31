@@ -1,0 +1,42 @@
+{
+  "type": "tcp request",
+  "category": "tcp",
+  "inputs": 1,
+  "outputs": 1,
+  "caption": "tcp:{port}",
+  "help": "Envía msg.payload a un equipo por TCP y devuelve lo que responde.",
+  "defaults": {
+    "name": "",
+    "server": "",
+    "port": "",
+    "out": "time",
+    "ret": "buffer",
+    "splitc": "0",
+    "newline": "",
+    "trim": false,
+    "tls": ""
+  },
+  "fields": [
+    {"name": "server", "label": "Equipo", "kind": "text", "placeholder": "el de msg.host"},
+    {"name": "port", "label": "Puerto", "kind": "number", "text": true, "min": 1, "max": 65535, "step": 1, "placeholder": "el de msg.port"},
+    {"name": "tls", "label": "Cifrado (TLS)", "kind": "node", "type": "tls-config", "optional": "Sin cifrar"},
+    {
+      "name": "out",
+      "label": "La respuesta acaba",
+      "kind": "select",
+      "options": [
+        ["time", "Un tiempo después del primer dato", {"splitc": "0"}],
+        ["char", "Al llegar un carácter", {"splitc": "\\n"}],
+        ["count", "Al llegar tantos bytes", {"splitc": "12"}],
+        ["sit", "Nunca: la conexión sigue abierta", {"splitc": " "}],
+        ["immed", "No se espera ninguna", {"splitc": " "}]
+      ]
+    },
+    {"name": "splitc", "label": "Milisegundos", "kind": "number", "text": true, "min": 0, "when": {"out": ["time"]}},
+    {"name": "splitc", "label": "Carácter", "kind": "text", "when": {"out": ["char"]}, "help": "Uno, o \\n, \\r, \\t o su código: 0x03."},
+    {"name": "splitc", "label": "Bytes", "kind": "number", "text": true, "min": 1, "step": 1, "when": {"out": ["count"]}},
+    {"name": "ret", "label": "msg.payload es", "kind": "select", "options": [["buffer", "Bytes"], ["string", "Texto"]]},
+    {"name": "newline", "label": "Partir por", "kind": "text", "placeholder": "\\n", "when": {"out": ["sit"], "ret": ["string"]}, "help": "Un mensaje por trozo. Vale \\n, \\r y \\t. Vacío, tal como llega."},
+    {"name": "trim", "label": "Dejar el separador al final de cada mensaje", "kind": "bool", "when": {"out": ["sit"], "ret": ["string"]}}
+  ]
+}
