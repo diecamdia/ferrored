@@ -394,6 +394,13 @@ pub struct NodeFailure {
 
 impl NodeFailure {
     pub(crate) fn of(cfg: &NodeConfig) -> Self {
+        if cfg.kind == "tab" {
+            let label = cfg.props.get("label").and_then(serde_json::Value::as_str).unwrap_or_default();
+            return NodeFailure {
+                id: cfg.id.clone(),
+                text: format!("pestaña «{label}» (id {})", cfg.id),
+            };
+        }
         let own = cfg.alias.as_deref().unwrap_or(&cfg.id);
         NodeFailure {
             id: cfg.env.drawn_instance().unwrap_or(&cfg.id).to_string(),

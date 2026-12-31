@@ -7,8 +7,9 @@
 //! primeros de dentro. Los cables que en la plantilla van a una salida llegan
 //! directamente a lo que la instancia tenga detrás.
 //!
-//! Aquí están también las variables (`env`) de los subflujos, que ven los nodos
-//! de dentro: con `env.get`, con el tipo `env` y con `${NOMBRE}` en un campo.
+//! Aquí están también las variables (`env`) de las pestañas y de los subflujos,
+//! que ven los nodos de dentro: con `env.get`, con el tipo `env` y con
+//! `${NOMBRE}` en un campo.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -27,7 +28,8 @@ use crate::variant::Variant;
 /// multiplican: es mejor un error que quedarse sin memoria.
 const MAX_NODES: usize = 100_000;
 
-/// Tipos de variable que Node-RED tiene y ferrored no.
+/// Tipos de variable que Node-RED tiene y ferrored no. `cred` sí vale en las
+/// variables de una pestaña.
 const UNSUPPORTED_TYPES: &[&str] = &["cred", "jsonata", "flow", "global", "msg", "re"];
 
 /// Qué hace un nodo del despliegue en una instancia de subflujo.
@@ -44,14 +46,22 @@ pub(crate) enum Role {
 }
 
 /// Las variables que ve un nodo: las de su subflujo, las de los que lo
-/// contienen y, al final, las del proceso.
-#[derive(Debug, Clone, Default)]
+/// contienen, las de la pestaña y, al final, las del proceso.
+#[derive(Clone, Default)]
 pub struct Env(Option<Arc<Level>>);
 
-/// Una instancia de subflujo, vista desde los nodos de dentro.
-#[derive(Debug)]
+/// Sin los valores: puede haber contraseñas.
+impl std::fmt::Debug for Env {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.levels().map(|level| &level.id)).finish()
+    }
+}
+
+/// Una pestaña o una instancia de subflujo, vista desde los nodos de dentro.
 struct Level {
-    /// El id de la instancia.
+    /// Es una pestaña: el nivel de más afuera.
+    tab: bool,
+    /// El id de la pestaña o de la instancia.
     id: String,
     name: String,
     /// El flujo que la contiene.
@@ -66,6 +76,13 @@ struct Level {
     outer: Env,
 }
 
+/// De quién son unas variables.
+struct Owner<'a> {
+    tab: bool,
+    id: &'a str,
+    name: &'a str,
+}
+
 impl Level {
     fn label(&self) -> &str {
         if self.name.is_empty() {
@@ -77,14 +94,19 @@ impl Level {
 }
 
 impl Env {
-    /// El valor de una variable. `$parent.NOMBRE` la busca fuera del subflujo.
+    /// El valor de una variable. `$parent.NOMBRE` la busca fuera del subflujo
+    /// o de la pestaña.
     pub fn get(&self, name: &str) -> Option<Variant> {
         let mut name = name;
         for level in self.levels() {
-            match name {
-                "NR_SUBFLOW_NAME" => return Some(Variant::from(level.name.as_str())),
-                "NR_SUBFLOW_ID" => return Some(Variant::from(level.id.as_str())),
-                "NR_SUBFLOW_PATH" => return Some(Variant::from(level.path.as_str())),
+            match (name, level.tab) {
+                ("NR_FLOW_NAME", true) | ("NR_SUBFLOW_NAME", false) => {
+                    return Some(Variant::from(level.name.as_str()));
+                }
+                ("NR_FLOW_ID", true) | ("NR_SUBFLOW_ID", false) => {
+                    return Some(Variant::from(level.id.as_str()));
+                }
+                ("NR_SUBFLOW_PATH", false) => return Some(Variant::from(level.path.as_str())),
                 _ => {}
             }
             if let Some(rest) = name.strip_prefix("$parent.") {
@@ -130,24 +152,29 @@ impl Env {
         std::iter::successors(self.0.as_deref(), |level| level.outer.0.as_deref())
     }
 
+    /// Las instancias de subflujo, sin la pestaña.
+    fn subflows(&self) -> impl Iterator<Item = &Level> {
+        self.levels().filter(|level| !level.tab)
+    }
+
     /// Los flujos que contienen a este subflujo, de dentro afuera.
     pub(crate) fn outer_flows(&self) -> impl Iterator<Item = &str> {
-        self.levels().map(|level| level.z.as_str())
+        self.subflows().map(|level| level.z.as_str())
     }
 
     /// Por dónde se llega a los nodos de este subflujo: pestaña e instancias.
     pub(crate) fn path(&self) -> Option<&str> {
-        self.0.as_deref().map(|level| level.path.as_str())
+        self.subflows().next().map(|level| level.path.as_str())
     }
 
     /// La instancia que está dibujada en una pestaña: la de más afuera.
     pub(crate) fn drawn_instance(&self) -> Option<&str> {
-        self.levels().last().map(|level| level.id.as_str())
+        self.subflows().last().map(|level| level.id.as_str())
     }
 
     /// Dónde están los nodos de este subflujo, para un mensaje de error.
     pub(crate) fn describe(&self) -> String {
-        self.levels()
+        self.subflows()
             .map(|level| {
                 format!(
                     " del subflujo «{}», en «{}» (id {})",
@@ -217,6 +244,13 @@ pub(crate) fn expand(flow: &Flow) -> Result<Flow> {
         .map(|n| n.id.as_str())
         .collect();
 
+    let mut tabs: HashMap<&str, Env> = HashMap::new();
+    for tab in &flow.nodes {
+        if tab.kind == "tab" && !off.contains(tab.id.as_str()) {
+            tabs.insert(&tab.id, tab_env(tab).with_context(|| NodeFailure::of(tab))?);
+        }
+    }
+
     let mut expansion = Expansion {
         templates: &templates,
         open: Vec::new(),
@@ -227,7 +261,11 @@ pub(crate) fn expand(flow: &Flow) -> Result<Flow> {
         if off.contains(z) {
             expansion.nodes.push(node.clone());
         } else {
-            expansion.add(node.clone(), z)?;
+            let mut node = node.clone();
+            if let Some(env) = tabs.get(z) {
+                node.env = env.clone();
+            }
+            expansion.add(node, z)?;
         }
     }
     let mut nodes = expansion.nodes;
@@ -243,6 +281,23 @@ pub(crate) fn expand(flow: &Flow) -> Result<Flow> {
         }
     }
     Ok(Flow::linked(nodes))
+}
+
+/// Lo que ven los nodos de una pestaña.
+fn tab_env(tab: &NodeConfig) -> Result<Env> {
+    let label = tab.props.get("label").and_then(Value::as_str).unwrap_or_default();
+    let owner = Owner { tab: true, id: &tab.id, name: label };
+    let vars = variables(&[tab], owner, &Env::default())?;
+    Ok(Env(Some(Arc::new(Level {
+        tab: true,
+        id: tab.id.clone(),
+        name: label.to_string(),
+        z: String::new(),
+        path: tab.id.clone(),
+        template: String::new(),
+        vars,
+        outer: Env::default(),
+    }))))
 }
 
 struct Expansion<'a> {
@@ -289,6 +344,7 @@ impl<'a> Expansion<'a> {
 
         let alias = instance.alias.as_deref().unwrap_or(&instance.id);
         let mut level = Level {
+            tab: false,
             id: instance.id.clone(),
             name: instance.name.clone(),
             z: instance.z.clone().unwrap_or_default(),
@@ -297,8 +353,9 @@ impl<'a> Expansion<'a> {
             vars: HashMap::new(),
             outer: instance.env.clone(),
         };
-        level.vars =
-            variables(def, &instance, &level.outer).with_context(|| NodeFailure::of(&instance))?;
+        let owner = Owner { tab: false, id: &instance.id, name: &instance.name };
+        level.vars = variables(&[def, &instance], owner, &level.outer)
+            .with_context(|| NodeFailure::of(&instance))?;
         let path = level.path.clone();
         let env = Env(Some(Arc::new(level)));
 
@@ -425,16 +482,30 @@ fn remap(props: &mut Map<String, Value>, ids: &HashMap<&str, String>) {
     }
 }
 
-/// Las variables de una instancia: las de la plantilla, con las que ella
-/// cambie. Se leen en el flujo que la contiene.
+/// El valor de una variable `cred` de una pestaña. Está en `credentials`; en
+/// `value` solo si se ha escrito a mano. Vacío es que no hay.
+fn credential(tab: &NodeConfig, name: &str, value: &Value) -> Option<Variant> {
+    let saved = tab.props.get("credentials").and_then(|all| all.get(name));
+    [saved, Some(value)]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.is_null())
+        .map(|value| Variant::from(value.clone()))
+        .find(|value| !to_js_string(value).trim().is_empty())
+}
+
+/// Las variables que declaran `sources`, donde las últimas cambian a las
+/// primeras: las de una pestaña, o las de la plantilla y las de su instancia.
+/// Se leen en el flujo que contiene a la instancia.
 fn variables(
-    def: &NodeConfig,
-    instance: &NodeConfig,
+    sources: &[&NodeConfig],
+    owner: Owner,
     outer: &Env,
 ) -> Result<HashMap<String, Variant>> {
+    let place = if owner.tab { "de la pestaña" } else { "del subflujo" };
     let mut declared: Vec<(&str, &str, &Value)> = Vec::new();
-    for owner in [def, instance] {
-        let list = owner.props.get("env").and_then(Value::as_array);
+    for source in sources {
+        let list = source.props.get("env").and_then(Value::as_array);
         for var in list.into_iter().flatten() {
             let Some(name) = var.get("name").and_then(Value::as_str) else {
                 continue;
@@ -451,12 +522,18 @@ fn variables(
     let mut vars = HashMap::new();
     for (name, kind, value) in declared.iter().filter(|(_, kind, _)| *kind != "env") {
         let found = match *kind {
+            // Sin valor, como si no estuviera: se busca más afuera, y así la
+            // clave puede llegar en una variable del proceso.
+            "cred" if owner.tab => match credential(sources[0], name, value) {
+                Some(value) => value,
+                None => continue,
+            },
             "str" | "num" | "bool" | "json" | "bin" | "date" => TypedValue::parse(value, kind)
                 .and_then(|value| value.eval(&Msg::new(), &nowhere))
-                .with_context(|| format!("variable «{name}» del subflujo"))?,
-            kind if UNSUPPORTED_TYPES.contains(&kind) => {
+                .with_context(|| format!("variable «{name}» {place}"))?,
+            kind if owner.tab || UNSUPPORTED_TYPES.contains(&kind) => {
                 bail!(
-                    "la variable «{name}» del subflujo es de tipo «{kind}», que no está soportado todavía"
+                    "la variable «{name}» {place} es de tipo «{kind}», que no está soportado todavía"
                 )
             }
             // Un nodo de configuración (`conf-type`, `ui-group`…): su id, o la
@@ -478,8 +555,9 @@ fn variables(
             Some(known) if text != *name => known.clone(),
             _ => {
                 let level = Level {
-                    id: instance.id.clone(),
-                    name: instance.name.clone(),
+                    tab: owner.tab,
+                    id: owner.id.to_string(),
+                    name: owner.name.to_string(),
                     z: String::new(),
                     path: String::new(),
                     template: String::new(),
