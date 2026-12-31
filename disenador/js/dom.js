@@ -24,6 +24,11 @@ export function s(tag, props, ...children) {
   return fill(document.createElementNS(SVG, tag), props, children);
 }
 
+/** Un icono: `path` es su trazo en un cuadro de 20 × 20. */
+export function icon(path) {
+  return s('svg', { class: 'dibujo', viewBox: '0 0 20 20', 'aria-hidden': 'true' }, s('path', { d: path }));
+}
+
 let toastTimer;
 
 /** Un aviso breve abajo; con `actions` ([texto, función]) se queda hasta cerrarlo. */

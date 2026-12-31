@@ -1,6 +1,7 @@
 {
   "type": "memqueue out",
   "category": "cola",
+  "icon": "M13 10h5M15.5 7.5 18 10l-2.5 2.5M2.5 3.5H10V7H2.5zM2.5 8.3H10v3.5H2.5zM2.5 13H10v3.5H2.5z",
   "inputs": 0,
   "outputs": 1,
   "help": "Saca el primero de la cola y espera a que un memqueue ack diga que ya está.",

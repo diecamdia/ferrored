@@ -1671,6 +1671,10 @@ las [features](#uso) con que se compile:
 | SQL Server | `MSSQL`, `MSSQL-CN` | `mssql` |
 | Paneles | los `ui-*` | `panel` |
 
+Cada nodo tiene su icono, y los de un mismo grupo, el mismo color. Los dos salen de
+su descripción (`icon` y `category`): los campos `icon` y `color` que traiga un nodo
+de Node-RED se conservan en el fichero, pero no cambian el dibujo.
+
 Para verlos todos:
 
 ```sh

@@ -1,6 +1,7 @@
 {
   "type": "cronplus",
   "category": "comunes",
+  "icon": "M10 2.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15zM10 6v4.3l3 1.7",
   "inputs": 1,
   "outputs": {"field": "outputs"},
   "help": "Envía mensajes a sus horas, con varias programaciones cron. También se añaden, paran y arrancan con mensajes.",

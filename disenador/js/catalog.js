@@ -7,6 +7,11 @@ export const CATEGORIES = {
   tcp: 'TCP', mqtt: 'MQTT', web: 'HTTP y WebSocket', opcua: 'OPC UA', mssql: 'SQL Server', paneles: 'Paneles',
 };
 
+/** Los iconos de lo que no tiene descripción: comentarios, subflujos y tipos que no se conocen. */
+const COMMENT = 'M3 3.5h14v10H9.5L6 17v-3.5H3zM6 7h8M6 10h5';
+const SUBFLOW = 'M2.5 3h15v14h-15zM5 8h3.5v4H5zM11.5 6H15v3h-3.5zM11.5 11H15v3h-3.5zM8.5 10h1.5M10 7.5v5M10 7.5h1.5M10 12.5h1.5';
+const UNKNOWN = 'M7 7.5a3 3 0 1 1 4.7 2.5c-1.2.8-1.7 1.3-1.7 2.7M10 15.5h.01';
+
 export class Catalog {
   constructor({ nodes, types, mounted = false }) {
     this.descriptions = new Map(nodes.map((description) => [description.type, description]));
@@ -29,9 +34,17 @@ export class Catalog {
     return Boolean(this.get(node?.type)?.config);
   }
 
+  /** Su familia: da el color y, en la paleta, el grupo. */
   category(node) {
     if (node.type === 'comment') return 'comentario';
+    if (node.type.startsWith('subflow:')) return 'subflujo';
     return this.get(node.type)?.category ?? 'otros';
+  }
+
+  icon(node) {
+    if (node.type === 'comment') return COMMENT;
+    if (node.type.startsWith('subflow:')) return SUBFLOW;
+    return this.get(node.type)?.icon ?? UNKNOWN;
   }
 
   /** Un nodo recién creado, con los campos que tendría en Node-RED. */

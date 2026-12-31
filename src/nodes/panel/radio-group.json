@@ -1,6 +1,7 @@
 {
   "type": "ui-radio-group",
   "category": "paneles",
+  "icon": "M5 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM5 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM5 6h.01M10.5 6H18M10.5 14H18",
   "caption": "label",
   "inputs": 1,
   "outputs": 1,

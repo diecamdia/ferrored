@@ -1,6 +1,7 @@
 {
   "type": "json",
   "category": "proceso",
+  "icon": "M8 3C5.5 3 6 5 6 7s-.5 3-2.5 3C5.5 10 6 11 6 13s-.5 4 2 4M12 3c2.5 0 2 2 2 4s.5 3 2.5 3c-2 0-2.5 1-2.5 3s.5 4-2 4",
   "inputs": 1,
   "outputs": 1,
   "help": "Convierte texto JSON en objeto y al revés.",

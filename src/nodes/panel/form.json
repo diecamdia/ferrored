@@ -1,6 +1,7 @@
 {
   "type": "ui-form",
   "category": "paneles",
+  "icon": "M3 2.5h14v15H3zM6 6.5h8M6 10h8M10.5 14H14",
   "caption": "label",
   "inputs": 1,
   "outputs": 1,

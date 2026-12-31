@@ -1,6 +1,7 @@
 {
   "type": "ui-control",
   "category": "paneles",
+  "icon": "M2 3.5h16v13H2zM2 7h16M6 12h6M10 9.8l2.3 2.2-2.3 2.2",
   "caption": "name",
   "inputs": 1,
   "outputs": 1,

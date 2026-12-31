@@ -1,6 +1,7 @@
 {
   "type": "status",
   "category": "comunes",
+  "icon": "M10 2.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15zM10 9.5V14M10 6.5h.01",
   "inputs": 0,
   "outputs": 1,
   "help": "Recibe los cambios de estado de otros nodos de la pestaña, en msg.status.",

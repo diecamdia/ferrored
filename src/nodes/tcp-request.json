@@ -1,6 +1,7 @@
 {
   "type": "tcp request",
   "category": "tcp",
+  "icon": "M5.5 8.5h9v9h-9zM8 17.5v-3M10 17.5v-3M12 17.5v-3M3 4.5h14M5 2.5l-2 2 2 2M15 2.5l2 2-2 2",
   "inputs": 1,
   "outputs": 1,
   "caption": "tcp:{port}",

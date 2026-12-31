@@ -1118,3 +1118,61 @@ test('cronplus: con una salida por programación, los cables siguen a la suya', 
   await page.locator('.mensajes > li').getByText('tic').first().waitFor();
   assert.deepEqual(problems, []);
 });
+
+test('cada nodo se reconoce por su icono y su familia por el color, en claro y en oscuro', async () => {
+  const subflow = [
+    { id: 's1', type: 'subflow', name: 'Contar', color: '#DDAA99', icon: 'node-red/cog.svg', in: [{ x: 50, y: 30, wires: [{ id: 'k' }] }], out: [] },
+    { id: 'k', type: 'debug', z: 's1', name: '', active: false, x: 200, y: 30, wires: [] },
+  ];
+  const { page, saved, problems, shot } = await open([TAB, ...subflow,
+    at('i', 'inject', 260, 80, { icon: 'node-red/alert.svg', color: '#ff0000' }), at('m', 'mqtt in', 260, 140, { d: true }),
+    at('s', 'subflow:s1', 260, 200), at('r', 'tipo-raro', 260, 260), at('c', 'comment', 260, 320)]);
+  const drawn = (selector) => page.locator(selector).evaluateAll((all) => all.map((path) => path.getAttribute('d')));
+  await nodeOf(page, 'i').waitFor();
+  const palette = await drawn('#paleta .ficha path');
+  assert.equal(palette.length, await page.locator('#paleta .ficha').count());
+  assert.equal(new Set(palette).size, palette.length);
+  const canvas = await drawn('.nodo > .dibujo');
+  assert.equal(new Set(canvas).size, 5);
+  assert.equal(canvas[0], palette[0]);
+
+  // Contraste (WCAG) del icono con su franja, de la franja con el lienzo y del texto con el nodo.
+  const contrast = () => page.evaluate(() => {
+    const context = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+    const light = (color) => {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+    };
+    const ratio = (a, b) => { const [x, y] = [light(a), light(b)]; return Math.max(x, y) / Math.min(x, y); };
+    const back = getComputedStyle(document.querySelector('#lienzo')).backgroundColor;
+    return [...document.querySelectorAll('#paleta .ficha')].map((item) => {
+      const icon = getComputedStyle(item.querySelector('svg'));
+      const own = getComputedStyle(item);
+      return { name: item.textContent, icon: ratio(icon.stroke, icon.backgroundColor), strip: ratio(icon.backgroundColor, back), text: ratio(own.color, own.backgroundColor) };
+    });
+  });
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    for (const { name, icon, strip, text } of await contrast()) {
+      assert.ok(icon >= 4.5 && strip >= 3 && text >= 4.5, `${name} (${colorScheme}): ${[icon, strip, text].map((n) => n.toFixed(1))}`);
+    }
+    await shot(`iconos-${colorScheme}`);
+  }
+
+  // En el buscador del lienzo, también.
+  await page.mouse.dblclick(700, 500);
+  assert.equal(new Set(await drawn('.rapido .ficha path')).size, palette.length);
+  await page.keyboard.press('Escape');
+
+  // El icono y el color que traiga un nodo se quedan en el fichero.
+  await nodeOf(page, 'i').click();
+  await field(page, 'Nombre').fill('otro');
+  await deploy(page);
+  const node = saved().find(({ id }) => id === 'i');
+  assert.deepEqual([node.name, node.icon, node.color], ['otro', 'node-red/alert.svg', '#ff0000']);
+  const definition = saved().find(({ id }) => id === 's1');
+  assert.deepEqual([definition.icon, definition.color], ['node-red/cog.svg', '#DDAA99']);
+  assert.deepEqual(problems, []);
+});

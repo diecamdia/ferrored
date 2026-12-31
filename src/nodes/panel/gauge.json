@@ -1,6 +1,7 @@
 {
   "type": "ui-gauge",
   "category": "paneles",
+  "icon": "M2.5 14.5a7.5 7.5 0 1 1 15 0zM10 14.5l3.5-5",
   "caption": "title",
   "inputs": 1,
   "outputs": 1,

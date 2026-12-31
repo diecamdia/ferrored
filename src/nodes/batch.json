@@ -1,6 +1,7 @@
 {
   "type": "batch",
   "category": "secuencias",
+  "icon": "M5 3H2.5v14H5M15 3h2.5v14H15M6.5 6h7M6.5 10h7M6.5 14h7",
   "inputs": 1,
   "outputs": 1,
   "help": "Agrupa los mensajes en secuencias, que después junta un join.",

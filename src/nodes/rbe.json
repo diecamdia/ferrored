@@ -1,6 +1,7 @@
 {
   "type": "rbe",
   "category": "proceso",
+  "icon": "M2.5 3.5h15L12 10.5V17l-4-2.2v-4.3z",
   "inputs": 1,
   "outputs": 1,
   "help": "Deja pasar un mensaje solo si su valor ha cambiado, o si cambia bastante. En la paleta de Node-RED se llama «filter».",
