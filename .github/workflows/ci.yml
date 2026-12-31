@@ -81,7 +81,7 @@ jobs:
         with:
           node-version: 22
       - name: build
-        run: cargo build --locked --features disenador,panel,websocket,https
+        run: cargo build --locked --features disenador,panel,websocket,https,mssql
       # Solo para las pruebas: ni ferrored ni la página usan npm.
       - name: navegador
         run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium

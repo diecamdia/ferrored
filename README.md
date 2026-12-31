@@ -875,8 +875,8 @@ binario pasa de unos 23 MB a 13 MB.
 
 - **`OpcUa-Endpoint`** es el nodo de configuración: dirección
   (`opc.tcp://…`), política y modo de seguridad, e identidad. Node-RED no
-  exporta las credenciales, así que para entrar con usuario hay que añadirlas
-  a mano al nodo: `"credentials": {"user": "…", "password": "…"}`. Con
+  exporta las credenciales, así que para entrar con usuario hay que ponerlas en
+  el [diseñador](#el-diseñador-de-ferrored) o a mano en el nodo: `"credentials": {"user": "…", "password": "…"}`. Con
   certificado de usuario (`usercert`), `usercertificate` y `userprivatekey`
   son las rutas del certificado y de su clave (PEM o DER). El cliente
   acepta el certificado de cualquier servidor, como node-red-contrib-opcua, y
@@ -1042,7 +1042,7 @@ Rust puro, con un pool [bb8](https://github.com/djc/bb8). Van en la feature
   el original, el del nodo no cuenta; `host\instancia,puerto` va directo a ese
   puerto. Como en Node-RED,
   `{{VARIABLE}}` en cualquier campo se sustituye por la variable de entorno.
-  Las credenciales, que Node-RED guarda aparte, se ponen en el propio nodo:
+  Las credenciales, que Node-RED guarda aparte, se ponen en el diseñador o en el propio nodo:
   `"credentials": {"username": "sa", "password": "{{MSSQL_SA_PASSWORD}}"}`.
   Todos los nodos que la usan comparten el pool, que no conecta hasta la
   primera petición.
@@ -1663,6 +1663,8 @@ las [features](#uso) con que se compile:
 | MQTT | `mqtt in`, `mqtt out`, `mqtt-broker` | |
 | HTTP y WebSocket | `http in`, `http response`, `http request` (elegir certificados pide `https`) | |
 | HTTP y WebSocket | `websocket in`, `websocket out`, `websocket-listener`, `websocket-client` | `websocket` |
+| OPC UA | `OpcUa-Item`, `OpcUa-Client`, `OpcUa-Endpoint` | `opcua` (de serie) |
+| SQL Server | `MSSQL`, `MSSQL-CN` | `mssql` |
 | Paneles | los `ui-*` | `panel` |
 
 Los formularios ofrecen lo que ferrored soporta. Si un flujo importado trae otra

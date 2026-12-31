@@ -168,6 +168,8 @@ export class Form {
     }
     const focused = this.element.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     this.before = this.#state(node);
+    /** Los controles que cambian al saber qué credenciales hay guardadas. */
+    this.waiting = [];
     let content;
     if (!node) content = this.#several();
     else if (node.type === 'tab') content = this.#tab(node);
@@ -405,7 +407,14 @@ export class Form {
   }
 
   /** El control de un campo; `save(cambios, rehacer)` recibe solo lo que cambia. */
-  #field(field, values, prefix, store, parent, node) {
+  #field(...args) {
+    const [{ credential, kind }] = args;
+    const item = { element: this.#control(...args), again: () => this.#control(...args) };
+    if (item.element && (credential || kind === 'secret')) this.waiting.push(item);
+    return item.element;
+  }
+
+  #control(field, values, prefix, store, parent, node) {
     if (!isVisible(field, values, (id) => this.model.get(id))) return null;
     // `values` es de todos los controles del nodo (o de la fila): se mantiene
     // al día para que uno no parta de lo que había al pintar el formulario.
@@ -429,7 +438,13 @@ export class Form {
         });
         check?.(input.value);
         const control = field.prefix ? h('div', { className: 'prefijo' }, h('span', {}, field.prefix), input) : input;
-        return this.#labelled(field.label, control, field.help);
+        const box = this.#labelled(field.label, control, field.help);
+        if (field.suggest) {
+          const list = h('datalist', { id: `campo-${++lastId}` }, field.suggest.map((option) => h('option', { value: option })));
+          input.setAttribute('list', list.id);
+          box.append(list);
+        }
+        return box;
       }
       case 'number': {
         const input = this.#text(key, value ?? '', (text, el) => {
@@ -495,7 +510,15 @@ export class Form {
       stored.set(node.id, null);
       this.fetchCredentials(node, shown).then((found) => {
         stored.set(node.id, found);
-        if (this.stored === stored && this.shown === node.id) this.render();
+        if (this.stored !== stored || this.shown !== node.id) return;
+        // Solo lo que dependía de la respuesta: puede que ya se esté escribiendo en otro campo.
+        for (const item of this.waiting) {
+          const next = item.again();
+          const focused = item.element.contains(document.activeElement);
+          item.element.replaceWith(next);
+          item.element = next;
+          if (focused) next.querySelector('input, textarea')?.focus();
+        }
       }).catch(() => { /* se queda sin saber */ });
     }
     return stored.get(node.id) ?? {};
@@ -537,12 +560,13 @@ export class Form {
   #either(field, values, prefix, save, node) {
     const id = `${node.id}/${field.label}`;
     const plain = (option) => option.fields.filter((inner) => inner.kind !== 'secret' && !inner.credential).map((inner) => inner.name);
-    const used = field.options.findIndex((option) => plain(option).some((name) => values[name]));
-    const mode = this.modes.get(id) ?? Math.max(0, used);
+    const used = field.options.findIndex(({ set, ...option }) => (set
+      ? Object.entries(set).some(([name, on]) => on === true && String(values[name]) === 'true') : plain(option).some((name) => values[name])));
+    const mode = field.options[0].set ? Math.max(0, used) : this.modes.get(id) ?? Math.max(0, used);
     const select = this.#select(`${prefix}.${field.label}`, String(mode), field.options.map(({ label }, i) => [String(i), label]), (chosen) => {
       this.modes.set(id, Number(chosen));
       const others = field.options.filter((_, i) => i !== Number(chosen)).flatMap(plain).filter((name) => values[name]);
-      save(Object.fromEntries(others.map((name) => [name, ''])), true);
+      save({ ...Object.fromEntries(others.map((name) => [name, ''])), ...field.options[chosen].set }, true);
     });
     return h('div', {}, this.#labelled(field.label, select, field.help),
       field.options[mode].fields.map((inner) => this.#field(inner, values, prefix, save, field.options[mode], node)));

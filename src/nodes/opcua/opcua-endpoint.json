@@ -1,0 +1,34 @@
+{
+  "type": "OpcUa-Endpoint",
+  "config": true,
+  "caption": "endpoint",
+  "help": "Un servidor OPC UA: su dirección, cómo se cifra y quién entra. Se acepta el certificado de cualquier servidor.",
+  "defaults": {
+    "name": "",
+    "endpoint": "",
+    "secpol": "None",
+    "secmode": "None",
+    "none": true,
+    "login": false,
+    "usercert": false,
+    "usercertificate": "",
+    "userprivatekey": ""
+  },
+  "fields": [
+    {"name": "endpoint", "label": "Dirección", "kind": "text", "required": true, "placeholder": "opc.tcp://equipo:4840"},
+    {"name": "secpol", "label": "Política de seguridad", "kind": "select", "options": [["None", "Ninguna: sin firmar ni cifrar", {"secmode": "None"}], ["Basic256Sha256", "Basic256Sha256", {"secmode": "SignAndEncrypt"}], ["Aes128_Sha256_RsaOaep", "Aes128_Sha256_RsaOaep", {"secmode": "SignAndEncrypt"}], ["Basic256", "Basic256, ya obsoleta", {"secmode": "SignAndEncrypt"}], ["Basic128Rsa15", "Basic128Rsa15, ya obsoleta", {"secmode": "SignAndEncrypt"}]]},
+    {"name": "secmode", "label": "Modo", "kind": "select", "options": [["SignAndEncrypt", "Firmado y cifrado"], ["Sign", "Solo firmado"]], "when": {"secpol": ["Basic256Sha256", "Aes128_Sha256_RsaOaep", "Basic256", "Basic128Rsa15"]}},
+    {"kind": "either", "label": "Quién entra", "options": [
+      {"label": "Anónimo", "set": {"none": true, "login": false, "usercert": false}, "fields": [
+      ]},
+      {"label": "Usuario y contraseña", "set": {"none": false, "login": true, "usercert": false}, "fields": [
+        {"name": "user", "label": "Usuario", "kind": "text", "credential": true, "required": true},
+        {"name": "password", "label": "Contraseña", "kind": "secret"}
+      ]},
+      {"label": "Un certificado", "set": {"none": false, "login": false, "usercert": true}, "fields": [
+        {"name": "usercertificate", "label": "Fichero del certificado", "kind": "text", "required": true, "placeholder": "/ruta/usuario.pem"},
+        {"name": "userprivatekey", "label": "Fichero de la clave", "kind": "text", "required": true, "placeholder": "/ruta/clave.pem"}
+      ]}
+    ]}
+  ]
+}

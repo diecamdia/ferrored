@@ -1,6 +1,6 @@
 // El diseñador entero, en un Chromium de verdad contra un ferrored de verdad.
 //
-//   cargo build --features disenador,panel,websocket,https
+//   cargo build --features disenador,panel,websocket,https,mssql
 //   npm install --no-save playwright && npx playwright install chromium
 //   node --test disenador/pruebas/navegador.test.mjs
 //
@@ -12,14 +12,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as absolute } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const BINARY = process.env.FERRORED ?? join(ROOT, 'target/debug/ferrored');
+const BINARY = absolute(process.env.FERRORED ?? join(ROOT, 'target/debug/ferrored'));
 /** «secreta» con bcrypt. */
 const HASH = '$2b$04$Bf1i0FBsV5b3rPLmcJX3qu655r5wuK7LTPidveeNAl9dr/Njx1j..';
 
@@ -43,7 +43,7 @@ async function open(flows = [], { users = null, viewport = { width: 1280, height
     writeFileSync(join(dir, 'usuarios.json'), JSON.stringify({ type: 'credentials', users }));
     args.push('--admin-usuarios', join(dir, 'usuarios.json'));
   }
-  const server = spawn(BINARY, [...args, file], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
+  const server = spawn(BINARY, [...args, file], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
   cleanup.push(() => { server.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
   const url = await new Promise((resolve, reject) => {
     let log = '';
@@ -731,6 +731,26 @@ async function broker() {
   return { port: String(server.address().port), received };
 }
 
+test('la respuesta de las credenciales no estorba a lo que se está escribiendo', async () => {
+  const { page, problems } = await open([TAB, at('a', 'mqtt in', 300, 100, { topic: 'a', broker: 'b' }),
+    { id: 'b', type: 'mqtt-broker', name: '', broker: 'antiguo', port: '1883', protocolVersion: '4' }]);
+  let answer;
+  const asked = new Promise((resolve) => { answer = resolve; });
+  let release;
+  const wait = new Promise((resolve) => { release = resolve; });
+  await page.route('**/credentials/**', async (route) => { answer(); await wait; await route.continue(); });
+  await nodeOf(page, 'a').click();
+  await page.getByRole('button', { name: 'Editar', exact: true }).click();
+  await asked;
+  await page.getByText('Comprobando si hay algo guardado').waitFor();
+  await field(page, 'Servidor').selectText();
+  release();
+  await page.getByText('Sin poner.').waitFor();
+  await page.keyboard.type('nuevo');
+  assert.equal(await field(page, 'Servidor').inputValue(), 'nuevo');
+  assert.deepEqual(problems, []);
+});
+
 test('MQTT: el broker se crea desde el nodo y lo de MQTT 5 sale solo con esa versión', async () => {
   const { port, received } = await broker();
   const { page, saved, problems, shot } = await open([TAB, at('i', 'inject', 160, 100, { props: [{ p: 'payload' }], payload: 'hola', payloadType: 'str' }), at('d', 'debug', 640, 240, { wires: [] })]);
@@ -848,5 +868,83 @@ test('WebSocket: el servidor y el cliente son el mismo ferrored', async () => {
   await nodeOf(page, 'ws://.*').getByText('conectado').waitFor();
   await nodeOf(page, 'i').locator('.boton').click();
   await page.locator('.mensajes > li').getByText('hola').waitFor();
+  assert.deepEqual(problems, []);
+});
+
+test('OPC UA: la seguridad y quién entra se eligen sin poder contradecirse', async () => {
+  const { page, saved, problems, shot } = await open([TAB]);
+  await fromPalette(page, 'OpcUa-Item', 200, 100);
+  await field(page, 'Variable').fill('ns=2;s=Temperatura');
+  await field(page, 'Tipo').selectOption('Double');
+  await shot('opcua-item');
+  await fromPalette(page, 'OpcUa-Client', 440, 100);
+  assert.equal(await field(page, 'Mirar si cambia cada').count(), 0);
+  await field(page, 'Qué hace').selectOption('monitor');
+  await field(page, 'Mirar si cambia cada').fill('500');
+  await field(page, 'Unidad').selectOption('milisegundos');
+  await field(page, 'Avisar si cambia más de').fill('0.5');
+  await shot('opcua-client');
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  await field(page, 'Dirección').fill('opc.tcp://127.0.0.1:9');
+  assert.equal(await field(page, 'Modo').count(), 0);
+  await field(page, 'Política de seguridad').selectOption('Basic256Sha256');
+  await field(page, 'Modo').selectOption('Solo firmado');
+  await field(page, 'Quién entra').selectOption('Un certificado');
+  await field(page, 'Fichero de la clave').fill('/no/existe.pem');
+  await field(page, 'Quién entra').selectOption('Usuario y contraseña');
+  await field(page, 'Usuario').fill('ana');
+  await field(page, 'Contraseña').fill('secreta');
+  await shot('opcua-endpoint');
+  await wire(page, 'ns=2;s=Temperatura', 'OPC UA: monitor');
+  await deploy(page);
+  const find = (type) => saved().find((node) => node.type === type);
+  const { endpoint, secpol, secmode, none, login, usercert, userprivatekey, credentials } = find('OpcUa-Endpoint');
+  assert.deepEqual([endpoint, secpol, secmode, none, login, usercert, userprivatekey], ['opc.tcp://127.0.0.1:9', 'Basic256Sha256', 'Sign', false, true, false, '']);
+  assert.deepEqual(credentials, { user: 'ana', password: 'secreta' });
+  const client = find('OpcUa-Client');
+  assert.deepEqual([client.action, client.time, client.timeUnit, client.deadbandvalue, client.wires], ['monitor', 500, 'ms', 0.5, [[], [], []]]);
+  // Sin cifrar, el modo vuelve solo a ninguno.
+  await page.locator('.nodo', { hasText: 'OPC UA: monitor' }).click();
+  await page.getByRole('button', { name: 'Editar', exact: true }).click();
+  assert.equal(await field(page, 'Quién entra').locator('option:checked').textContent(), 'Usuario y contraseña');
+  await field(page, 'Política de seguridad').selectOption('None');
+  await field(page, 'Quién entra').selectOption('Anónimo');
+  await deploy(page);
+  assert.deepEqual([find('OpcUa-Endpoint').secmode, find('OpcUa-Endpoint').none, find('OpcUa-Endpoint').login], ['None', true, false]);
+  assert.deepEqual(problems, []);
+});
+
+test('SQL Server: la conexión, la consulta y sus parámetros', async () => {
+  const { page, saved, problems, shot } = await open([TAB]);
+  await fromPalette(page, 'MSSQL', 400, 100);
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  await field(page, 'Servidor').fill('127.0.0.1');
+  await field(page, 'Base de datos').fill('planta');
+  await field(page, 'Usuario').fill('lector');
+  await field(page, 'Contraseña').fill('secreta');
+  await shot('mssql-cn');
+  await page.getByRole('button', { name: '‹ MSSQL' }).click();
+  assert.equal(await field(page, 'Conexión').locator('option:checked').textContent(), '127.0.0.1.planta');
+  await field(page, 'SQL').fill('SELECT * FROM piezas WHERE linea = @linea');
+  await field(page, 'Parámetros: tipo').selectOption('escritos aquí');
+  await page.getByRole('button', { name: '+ Añadir' }).click();
+  await field(page, 'Nombre, sin la @').fill('linea');
+  await field(page, 'Tipo de SQL').fill('NVarChar(50)');
+  await field(page, 'Valor').fill('payload.linea');
+  await shot('mssql');
+  await field(page, 'Es de salida').check();
+  assert.equal(await field(page, 'Valor').count(), 0);
+  await field(page, 'Es de salida').uncheck();
+  await deploy(page);
+  const find = (type) => saved().find((node) => node.type === type);
+  assert.deepEqual(find('MSSQL-CN').credentials, { username: 'lector', password: 'secreta' });
+  const { query, params, paramsOptType } = find('MSSQL');
+  assert.deepEqual([query, paramsOptType], ['SELECT * FROM piezas WHERE linea = @linea', 'editor']);
+  const options = { nullable: true, primary: false, identity: false, readOnly: false };
+  assert.deepEqual(params, [{ output: false, name: 'linea', type: 'NVarChar(50)', valueType: 'msg', value: 'payload.linea', options }]);
+  // Con la consulta en el mensaje, su cuadro no hace falta.
+  await page.locator('.nodo', { hasText: 'MSSQL' }).click();
+  await field(page, 'Consulta o nombre del procedimiento: tipo').selectOption('msg.');
+  assert.equal(await field(page, 'SQL').count(), 0);
   assert.deepEqual(problems, []);
 });

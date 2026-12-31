@@ -27,14 +27,6 @@ const WAIT: Duration = Duration::from_secs(10);
 
 type Client = WebSocketStream<TcpStream>;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Despliega con el servidor HTTP (el de los `websocket-listener`) en `port`.
 fn try_deploy_on(port: u16, flow: Value) -> anyhow::Result<(Runtime, Arrivals)> {
     let (mut registry, rx) = common::registry();
@@ -157,7 +149,7 @@ fn echo_flow(wholemsg: &str) -> Value {
 
 #[tokio::test]
 async fn listener_text_and_binary_round_trip_by_session() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_on(port, echo_flow("false"));
 
     let mut uno = connect(port, "/ws/eco").await;
@@ -208,7 +200,7 @@ async fn listener_text_and_binary_round_trip_by_session() {
 
 #[tokio::test]
 async fn listener_wholemsg_sends_and_receives_json_messages() {
-    let port = free_port();
+    let port = common::free_port();
     // `wholemsg` como booleano: el editor lo guarda como cadena, pero se acepta.
     let mut flow = echo_flow("true");
     flow[7]["wholemsg"] = json!(true);
@@ -278,7 +270,7 @@ async fn listener_wholemsg_sends_and_receives_json_messages() {
 
 #[tokio::test]
 async fn listener_shares_the_http_in_server() {
-    let port = free_port();
+    let port = common::free_port();
     let mut flow = echo_flow("false");
     let extra = json!([
         {"id": "hin", "type": "http in", "z": "t", "name": "", "url": "/hola", "method": "get",
@@ -534,7 +526,7 @@ async fn client_sends_headers_and_subprotocol_and_reconnects() {
 
 #[tokio::test]
 async fn client_retries_until_the_server_appears_and_send_failures_only_warn() {
-    let port = free_port();
+    let port = common::free_port();
     let (rt, mut rx) = common::deploy(client_flow(
         &format!("ws://127.0.0.1:{port}/"),
         json!({"wholemsg": "true"}),
@@ -660,7 +652,7 @@ async fn client_wss_with_tls_config() {
 
 #[tokio::test]
 async fn invalid_or_unsupported_config_fails_to_deploy() {
-    let port = free_port();
+    let port = common::free_port();
     let with_config = |config: Value| {
         json!([
             {"id": "in", "type": "websocket in", "server": "l", "client": "", "wires": []},
@@ -707,7 +699,7 @@ async fn invalid_or_unsupported_config_fails_to_deploy() {
 
 #[tokio::test]
 async fn duplicate_listener_path_keeps_the_first() {
-    let port = free_port();
+    let port = common::free_port();
     let (_rt, mut rx) = deploy_on(
         port,
         json!([

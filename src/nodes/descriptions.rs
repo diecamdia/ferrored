@@ -33,7 +33,8 @@
 //! propios `fields`), `color`, `colors` (un array de colores), `icon` (uno de
 //! los de los paneles), `either` (varias formas de decir lo mismo: `options`,
 //! cada una con su `label` y sus `fields`; al pasar a otra se vacían los de la
-//! que se deja), `section` (varios `fields` del nodo, plegados bajo un título)
+//! que se deja, y con `set` se ponen además esos valores: los que sean `true`
+//! dicen qué opción es), `section` (varios `fields` del nodo, plegados bajo un título)
 //! `map` (un objeto con las claves que se quieran: `keyLabel` y `valueLabel`)
 //! y las propias de `inject`, `props` y `schedule`. En un `select`,
 //! una opción puede llevar detrás lo que cambia en otros campos al elegirla, y
@@ -45,7 +46,8 @@
 //! de varias líneas); un nombre de usuario, `text` con `credential`, y ese sí se ve.
 //!
 //! Un campo `node` de un tipo que este binario no tiene no sale en el formulario,
-//! ni uno que en `needs` tenga un tipo o una feature (`https`) que falta. Un `text` con `json` avisa si no es JSON.
+//! ni uno que en `needs` tenga un tipo o una feature (`https`) que falta. Un `text` con `json` avisa si no es JSON, y
+//! con `suggest` sugiere valores.
 //!
 //! Una opción que el nodo no soporta no se ofrece: `tests/disenador.rs`
 //! comprueba que el nodo acepta todo lo que hay en su descripción.
@@ -82,6 +84,16 @@ const DESCRIPTIONS: &[&str] = &[
     include_str!("websocket-listener.json"),
     #[cfg(feature = "websocket")]
     include_str!("websocket-client.json"),
+    #[cfg(feature = "opcua")]
+    include_str!("opcua/opcua-item.json"),
+    #[cfg(feature = "opcua")]
+    include_str!("opcua/opcua-client.json"),
+    #[cfg(feature = "opcua")]
+    include_str!("opcua/opcua-endpoint.json"),
+    #[cfg(feature = "mssql")]
+    include_str!("mssql/mssql.json"),
+    #[cfg(feature = "mssql")]
+    include_str!("mssql/mssql-cn.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/base.json"),
     #[cfg(feature = "panel")]
