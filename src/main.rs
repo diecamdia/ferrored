@@ -11,6 +11,8 @@ use ferrored::nodes::tcp::{self, TcpSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
 
+mod threads;
+
 const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <dirección:puerto>]
                 [--admin <dirección:puerto>] [--admin-host <nombre>]...
                 [--admin-usuarios <usuarios.json>]
@@ -45,8 +47,8 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         (sin --admin, en 127.0.0.1:1880); necesita la feature
                         «disenador»
   --hilos <n>           hilos de trabajo de tokio; con 1 todo corre en un solo
-                        hilo (planificador current_thread); por defecto, uno
-                        por núcleo
+                        hilo (planificador current_thread); por defecto,
+                        cuatro por núcleo y ocho como mínimo
   --tcp-limite <MiB>    lo que un «tcp in» acumula como mucho por conexión a la
                         espera del separador o del cierre, y un «tcp request»,
                         de cada respuesta; si un mensaje o una respuesta lo
@@ -74,7 +76,7 @@ struct Args {
     panel_users: Option<String>,
     editor: Option<String>,
     designer: bool,
-    /// `None`: lo que elija tokio (un hilo por núcleo).
+    /// `None`: los que decida [`threads::build`].
     threads: Option<usize>,
     function: FunctionSettings,
     tcp: TcpSettings,
@@ -201,22 +203,6 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
     })
 }
 
-/// El runtime de tokio: con un hilo, el planificador `current_thread`, que se
-/// ahorra el reparto de tareas entre hilos (ver `examples/carga.rs`); con más,
-/// `multi_thread`.
-fn build_tokio(threads: Option<usize>) -> std::io::Result<tokio::runtime::Runtime> {
-    let mut builder = match threads {
-        Some(1) => tokio::runtime::Builder::new_current_thread(),
-        Some(n) => {
-            let mut builder = tokio::runtime::Builder::new_multi_thread();
-            builder.worker_threads(n);
-            builder
-        }
-        None => tokio::runtime::Builder::new_multi_thread(),
-    };
-    builder.enable_all().build()
-}
-
 fn main() -> Result<()> {
     // Los logs del runtime van a stderr; stdout queda para la salida de los nodos debug.
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
@@ -228,7 +214,7 @@ fn main() -> Result<()> {
             std::process::exit(2);
         }
     };
-    let tokio = build_tokio(args.threads).context("no se pudo arrancar tokio")?;
+    let tokio = threads::build(args.threads).context("no se pudo arrancar tokio")?;
     tokio.block_on(run(args))
 }
 
@@ -402,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn sin_hilos_usa_el_valor_de_tokio() {
+    fn sin_hilos_usa_el_valor_por_defecto() {
         let args = parse(&["flujos.json"]).unwrap();
         assert_eq!(args.threads, None);
         assert_eq!(args.flows, "flujos.json");
@@ -474,26 +460,5 @@ mod tests {
             assert!(format!("{err:#}").contains("--memoria-function"), "{bad}: {err:#}");
         }
         assert!(parse(&["f.json", "--memoria-function"]).is_err());
-    }
-
-    #[test]
-    fn un_hilo_es_current_thread() {
-        use tokio::runtime::RuntimeFlavor;
-        let tokio = build_tokio(Some(1)).unwrap();
-        assert_eq!(tokio.handle().runtime_flavor(), RuntimeFlavor::CurrentThread);
-        // Todo en el mismo hilo que hace block_on.
-        let here = std::thread::current().id();
-        let there = tokio.block_on(async { tokio::spawn(async { std::thread::current().id() }).await.unwrap() });
-        assert_eq!(here, there);
-    }
-
-    #[test]
-    fn varios_hilos_es_multi_thread() {
-        use tokio::runtime::RuntimeFlavor;
-        let tokio = build_tokio(Some(2)).unwrap();
-        assert_eq!(tokio.handle().runtime_flavor(), RuntimeFlavor::MultiThread);
-        assert_eq!(tokio.metrics().num_workers(), 2);
-        let tokio = build_tokio(None).unwrap();
-        assert_eq!(tokio.handle().runtime_flavor(), RuntimeFlavor::MultiThread);
     }
 }

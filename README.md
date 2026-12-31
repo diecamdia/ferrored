@@ -67,13 +67,16 @@ cargo run --release --example carga -- 50000 function
 CARGA_UN_HILO=1 cargo run --release --example carga   # tokio de un solo hilo
 ```
 
-Con `--hilos <n>` se elige cuántos hilos usa tokio (por defecto, uno por
-núcleo). Con `--hilos 1` todo corre en un solo hilo (el planificador
-`current_thread`): se pierde paralelismo entre nodos, pero se ahorra el reparto
-de mensajes entre hilos (`CARGA_UN_HILO=1` hace lo mismo en
-`examples/carga.rs`). En la prueba de carga los dos modos tardan parecido: con
-un solo nodo `function` gana por poco un hilo y con varios nodos que trabajan a
-la vez, varios hilos.
+Con `--hilos <n>` se elige cuántos hilos usa tokio (por defecto, cuatro por
+núcleo y ocho como mínimo). Una `function` ocupa su hilo mientras ejecuta, así
+que con más hilos que núcleos varias funciones pesadas a la vez no paran a los
+demás flujos. Además, un hilo aparte cuida de que siempre haya otro atendiendo la
+red y los temporizadores (ver `src/threads.rs`).
+
+Con `--hilos 1` todo corre en un solo hilo (el planificador `current_thread`):
+gasta menos CPU con poca carga, pero no aprovecha los demás núcleos y una
+`function` pesada para a todos los flujos mientras ejecuta (`CARGA_UN_HILO=1`
+hace lo mismo en `examples/carga.rs`).
 
 ## Nodos soportados
 
