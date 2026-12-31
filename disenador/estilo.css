@@ -137,6 +137,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .borrar { color: var(--peligro); }
 details { margin: 12px 0; }
 summary { cursor: pointer; color: var(--acento); }
+.seccion > summary { font-weight: 600; }
 .objeto { margin: 14px 0; }
 .objeto > .titulo { color: var(--texto); font-weight: 600; }
 .objeto .campo { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 6px; margin: 6px 0; }

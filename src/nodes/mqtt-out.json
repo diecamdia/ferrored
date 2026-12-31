@@ -1,0 +1,31 @@
+{
+  "type": "mqtt out",
+  "category": "mqtt",
+  "inputs": 1,
+  "outputs": 0,
+  "caption": "topic",
+  "help": "Publica msg.payload en un tema de un broker MQTT.",
+  "defaults": {
+    "name": "",
+    "topic": "",
+    "qos": "",
+    "retain": "",
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": ""
+  },
+  "fields": [
+    {"name": "broker", "label": "Broker", "kind": "node", "type": "mqtt-broker"},
+    {"name": "topic", "label": "Tema", "kind": "text", "placeholder": "el de msg.topic", "help": "Sin + ni #. Vacío, el de msg.topic."},
+    {"name": "qos", "label": "QoS", "kind": "select", "options": [["", "El de msg.qos o, si no lo trae, 0"], ["0", "0: como mucho una vez"], ["1", "1: al menos una vez"], ["2", "2: exactamente una vez"]]},
+    {"name": "retain", "label": "Lo retiene el broker", "kind": "select", "options": [["", "Lo que diga msg.retain"], ["false", "No"], ["true", "Sí"]]},
+    {"name": "contentType", "label": "Tipo de contenido", "kind": "text", "placeholder": "application/json", "when": {"broker.protocolVersion": ["5"]}, "more": true},
+    {"name": "respTopic", "label": "Tema de respuesta", "kind": "text", "when": {"broker.protocolVersion": ["5"]}, "more": true},
+    {"name": "correl", "label": "Datos de correlación", "kind": "text", "when": {"broker.protocolVersion": ["5"]}, "more": true},
+    {"name": "expiry", "label": "Caduca a los (s)", "kind": "number", "text": true, "min": 0, "step": 1, "when": {"broker.protocolVersion": ["5"]}, "more": true},
+    {"name": "userProps", "label": "Propiedades de usuario", "kind": "text", "json": true, "placeholder": "{\"clave\": \"valor\"}", "when": {"broker.protocolVersion": ["5"]}, "more": true}
+  ]
+}

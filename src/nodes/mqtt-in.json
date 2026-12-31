@@ -1,0 +1,28 @@
+{
+  "type": "mqtt in",
+  "category": "mqtt",
+  "inputs": 0,
+  "outputs": 1,
+  "caption": "topic",
+  "help": "Se suscribe a un tema de un broker MQTT y envía un mensaje por cada uno que llega.",
+  "defaults": {
+    "name": "",
+    "topic": "",
+    "qos": "2",
+    "datatype": "auto-detect",
+    "broker": "",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0
+  },
+  "fields": [
+    {"name": "broker", "label": "Broker", "kind": "node", "type": "mqtt-broker"},
+    {"name": "topic", "label": "Tema", "kind": "text", "required": true, "placeholder": "planta/+/temperatura", "help": "+ vale por un nivel cualquiera y # por todos los que quedan."},
+    {"name": "qos", "label": "QoS", "kind": "select", "options": [["0", "0: como mucho una vez"], ["1", "1: al menos una vez"], ["2", "2: exactamente una vez"]]},
+    {"name": "datatype", "label": "msg.payload es", "kind": "select", "options": [["auto-detect", "Lo que parezca: JSON, texto o bytes"], ["auto", "Texto o, si no lo es, bytes"], ["buffer", "Bytes"], ["utf8", "Texto"], ["json", "El valor de un texto JSON"], ["base64", "Texto en base64"]]},
+    {"name": "nl", "label": "No recibir lo que publica ferrored por esta conexión", "kind": "bool", "when": {"broker.protocolVersion": ["5"]}, "more": true},
+    {"name": "rap", "label": "Conservar si el mensaje era retenido", "kind": "bool", "when": {"broker.protocolVersion": ["5"]}, "more": true},
+    {"name": "rh", "label": "Mensajes retenidos", "kind": "select", "options": [["0", "Recibirlos siempre al suscribirse"], ["1", "Solo si la suscripción es nueva"], ["2", "No recibirlos"]], "when": {"broker.protocolVersion": ["5"]}, "more": true}
+  ]
+}

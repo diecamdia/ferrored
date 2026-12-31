@@ -518,7 +518,7 @@ test('TCP cifrado: el certificado se pega, no se enseña y se puede cambiar', as
   await field(page, 'Nombre').fill('cliente');
   await field(page, 'Autoridad (CA)').fill(cert);
   await wire(page, 'i', `tcp:${port}`);
-  await wire(page, `tcp:${port}`, 'd').catch(() => {});
+  await wire(page, `tcp:${port}`, 'd');
   // Ni el borrador ni lo que se copia llevan el certificado.
   await page.waitForFunction(() => localStorage.getItem('ferrored-borrador')?.includes('cliente'));
   assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('BEGIN'));
@@ -699,4 +699,86 @@ test('con 500 nodos, mover todos sigue siendo fluido', async () => {
   // Holgado: en local ronda los 17 ms y las máquinas de la CI son lentas.
   assert.ok(time < 100, `${time.toFixed(1)} ms por fotograma`);
   console.log(`# ${time.toFixed(1)} ms por fotograma`);
+});
+
+async function until(check) {
+  for (let i = 0; i < 200 && !check(); i += 1) await new Promise((resolve) => { setTimeout(resolve, 50); });
+  assert.ok(check(), 'no ha llegado a tiempo');
+}
+
+/** Un broker MQTT 3.1.1 mínimo: acepta a cualquiera y devuelve lo que se publica. */
+async function broker() {
+  const received = [];
+  const server = createServer((socket) => {
+    let buffer = Buffer.alloc(0);
+    socket.on('error', () => {});
+    socket.on('data', (data) => {
+      buffer = Buffer.concat([buffer, data]);
+      while (buffer.length >= 2 && buffer.length >= 2 + buffer[1]) {
+        const packet = buffer.subarray(0, 2 + buffer[1]);
+        buffer = buffer.subarray(packet.length);
+        const kind = packet[0] >> 4;
+        received.push(packet.toString('latin1'));
+        if (kind === 1) socket.write(Buffer.from([0x20, 2, 0, 0]));
+        if (kind === 3) socket.write(packet);
+        if (kind === 8) socket.write(Buffer.from([0x90, 3, packet[2], packet[3], 0]));
+        if (kind === 12) socket.write(Buffer.from([0xd0, 0]));
+      }
+    });
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  cleanup.push(() => server.close());
+  return { port: String(server.address().port), received };
+}
+
+test('MQTT: el broker se crea desde el nodo y lo de MQTT 5 sale solo con esa versión', async () => {
+  const { port, received } = await broker();
+  const { page, saved, problems, shot } = await open([TAB, at('i', 'inject', 160, 100, { props: [{ p: 'payload' }], payload: 'hola', payloadType: 'str' }), at('d', 'debug', 640, 240, { wires: [] })]);
+  await fromPalette(page, 'mqtt out', 440, 100);
+  await field(page, 'Tema').fill('planta/luz');
+  await page.getByRole('button', { name: '+ Nuevo' }).click();
+  await field(page, 'Servidor').fill('127.0.0.1');
+  await field(page, 'Puerto').fill(port);
+  await field(page, 'Usuario').fill('ana');
+  await field(page, 'Contraseña').fill('secreta');
+  await page.getByText('Más opciones').click();
+  await page.getByText('Mensaje al conectar').click();
+  await field(page, 'Tema').first().fill('planta/estado');
+  await field(page, 'Contenido').first().fill('en marcha');
+  await field(page, 'Lo retiene el broker').first().selectOption('Sí');
+  await shot('mqtt-broker');
+  await page.getByRole('button', { name: '‹ planta/luz' }).click();
+  await fromPalette(page, 'mqtt in', 440, 240);
+  await field(page, 'Tema').fill('planta/#');
+  await field(page, 'Broker').selectOption(`127.0.0.1:${port}`);
+  assert.equal(await page.getByText('Más opciones').count(), 0);
+  await shot('mqtt-in');
+  await wire(page, 'i', 'planta/luz');
+  await wire(page, 'planta/#', 'd');
+  assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('secreta'));
+  await deploy(page);
+  const config = () => saved().find(({ type }) => type === 'mqtt-broker');
+  assert.deepEqual(config().credentials, { user: 'ana', password: 'secreta' });
+  assert.deepEqual([config().birthTopic, config().birthRetain, config().port], ['planta/estado', 'true', port]);
+  await until(() => received.some((packet) => packet.includes('ana') && packet.includes('secreta')));
+  await until(() => received.some((packet) => packet.includes('planta/#')));
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes > li').getByText('hola').waitFor();
+
+  await page.locator('.nodo', { hasText: 'planta/#' }).click();
+  await page.getByRole('button', { name: 'Editar', exact: true }).click();
+  await field(page, 'Versión de MQTT').selectOption('5');
+  assert.equal(await field(page, 'La sesión caduca a los (s)').isVisible(), true);
+  await field(page, 'Propiedades de usuario').first().fill('{mal');
+  assert.equal(await field(page, 'Propiedades de usuario').first().evaluate((input) => input.validity.valid), false);
+  await field(page, 'Propiedades de usuario').first().fill('{"linea":"2"}');
+  await page.locator('details', { hasText: 'Última voluntad' }).last().locator('summary').click();
+  await field(page, 'Esperar antes (s)').fill('5');
+  await shot('mqtt-5');
+  await page.getByRole('button', { name: '‹ planta/#' }).click();
+  await field(page, 'Mensajes retenidos').selectOption('2');
+  await deploy(page);
+  assert.deepEqual([config().protocolVersion, config().willMsg, config().userProps], ['5', { delay: '5' }, '{"linea":"2"}']);
+  assert.equal(saved().find(({ type }) => type === 'mqtt in').rh, '2');
+  assert.deepEqual(problems, []);
 });

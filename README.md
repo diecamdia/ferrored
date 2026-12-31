@@ -1660,6 +1660,7 @@ las [features](#uso) con que se compile:
 | Comunes | `inject`, `debug`, `catch`, `status` | |
 | Proceso | `function`, `change`, `switch`, `delay`, `template`, `json` | |
 | TCP | `tcp in`, `tcp out`, `tcp request` y, con `tls`, `tls-config` | `tls` (de serie) |
+| MQTT | `mqtt in`, `mqtt out`, `mqtt-broker` | |
 | Paneles | los `ui-*` | `panel` |
 
 Los formularios ofrecen lo que ferrored soporta. Si un flujo importado trae otra
