@@ -5,6 +5,8 @@
 (function (host, info, onMessage, onStart, onStop) {
   "use strict";
 
+  // Si se está escribiendo en el log: entonces un `Buffer` no se convierte entero.
+  const logging = { on: false };
   const hex = (bytes) => {
     const shown = Array.from(bytes.subarray(0, 50), (byte) => byte.toString(16).padStart(2, "0"));
     const more = bytes.length > 50 ? ` … ${bytes.length - 50} bytes más` : "";
@@ -14,13 +16,32 @@
     if (typeof value === "string") return value;
     if (value instanceof Error) return String(value);
     if (value instanceof Uint8Array) return hex(value);
+    logging.on = true;
     try {
       const json = JSON.stringify(value, (_key, item) => (item instanceof Uint8Array ? hex(item) : item));
       return json === undefined ? String(value) : json;
     } catch {
       return String(value);
+    } finally {
+      logging.on = false;
     }
   };
+
+  // `Buffer` se crea la primera vez que hace falta: la mayoría de las funciones
+  // no tocan bytes y no tienen por qué pagarlo.
+  let bufferClass;
+  const loadBuffer = () => (bufferClass ??= host.loadBuffer(logging));
+  const setBuffer = (value) =>
+    Object.defineProperty(globalThis, "Buffer", { value, writable: true, configurable: true, enumerable: false });
+  Object.defineProperty(globalThis, "Buffer", {
+    configurable: true,
+    enumerable: false,
+    get() {
+      setBuffer(loadBuffer());
+      return bufferClass;
+    },
+    set: setBuffer,
+  });
 
   const say = (level) => (...args) => host.log(level, args.map(show).join(" "));
   globalThis.console = {
@@ -260,6 +281,8 @@
   };
 
   return {
+    // Los bytes que llegan de Rust, como `Buffer`.
+    buffer: (bytes) => Object.setPrototypeOf(bytes, loadBuffer().prototype),
     rejected(promise, reason, handled) {
       if (handled) {
         uncaught.delete(promise);
