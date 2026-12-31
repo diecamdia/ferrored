@@ -1,6 +1,7 @@
 {
   "type": "file in",
   "category": "ficheros",
+  "icon": "M11 17.5H4v-15h5.5L13 6v2M9.5 2.5V6H13M8 13h9.5M15 10.5l2.5 2.5-2.5 2.5",
   "inputs": 1,
   "outputs": 1,
   "caption": "filename",

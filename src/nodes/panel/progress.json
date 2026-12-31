@@ -1,6 +1,7 @@
 {
   "type": "ui-progress",
   "category": "paneles",
+  "icon": "M2 7h16v6H2zM4.5 10H11",
   "caption": "label",
   "inputs": 1,
   "outputs": 0,

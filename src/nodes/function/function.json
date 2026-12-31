@@ -1,6 +1,7 @@
 {
   "type": "function",
   "category": "proceso",
+  "icon": "M14.5 4.2C12 2.6 10.6 4 10.2 6.5L8.8 14c-.5 2.6-2 3.3-4 2M6.5 8.8h7",
   "inputs": 1,
   "outputs": {"field": "outputs"},
   "help": "Ejecuta JavaScript con cada mensaje. Lo que devuelve es lo que se envía; con varias salidas, un array con una posición por salida.",

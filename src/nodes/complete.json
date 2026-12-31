@@ -1,6 +1,7 @@
 {
   "type": "complete",
   "category": "comunes",
+  "icon": "M10 2.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15zM6.5 10.3l2.4 2.4 4.6-5",
   "inputs": 0,
   "outputs": 1,
   "help": "Envía el mensaje con el que otro nodo ha terminado: sirve para seguir después de uno sin salida.",

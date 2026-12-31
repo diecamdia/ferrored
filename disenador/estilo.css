@@ -10,21 +10,30 @@
   --acento: light-dark(#1f64c8, #7fb0ff);
   --peligro: light-dark(#b3261e, #ff8a80);
   --cable: light-dark(#8b8d91, #7c7e83);
-  --comunes: light-dark(#fbe3d6, #4d3226);
-  --comunes-borde: light-dark(#d9804f, #c8754a);
-  --proceso: light-dark(#d9efe3, #21402f);
-  --proceso-borde: light-dark(#4b9d72, #4b9d72);
-  --paneles: light-dark(#dbe8fb, #22344f);
-  --paneles-borde: light-dark(#5b8bd0, #5b8bd0);
-  --otros: light-dark(#e4e4f3, #33344a);
-  --otros-borde: light-dark(#8182b8, #8182b8);
+  --familia: #6f7278;
 }
+/* Un color por familia de nodos (la `category` de su descripción). Todos tienen
+   la misma luminosidad: el icono blanco y el fondo contrastan con ellos en los
+   dos temas. Quien no distinga dos tonos tiene además el icono y el nombre. */
+.f-comunes { --familia: #b05519; }
+.f-enlaces { --familia: #65707b; }
+.f-proceso { --familia: #207e47; }
+.f-secuencias { --familia: #687515; }
+.f-cola { --familia: #167c75; }
+.f-ficheros { --familia: #856a4b; }
+.f-tcp { --familia: #246dcd; }
+.f-mqtt { --familia: #934fc4; }
+.f-web { --familia: #11789a; }
+.f-opcua { --familia: #be3795; }
+.f-mssql { --familia: #cb3359; }
+.f-paneles { --familia: #655fd7; }
+.f-subflujo { --familia: #766a86; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
   margin: 0; height: 100dvh; overflow: hidden; background: var(--fondo); color: var(--texto);
   font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  display: grid; grid-template: auto minmax(0, 1fr) auto / 148px minmax(0, 1fr) auto;
+  display: grid; grid-template: auto minmax(0, 1fr) auto / 182px minmax(0, 1fr) auto;
   grid-template-areas: "barra barra barra" "paleta lienzo formulario" "depuracion depuracion depuracion";
 }
 h1, h2, p { margin: 0; }
@@ -52,10 +61,9 @@ input[type="text"], input[type="search"], input[type="number"], input[type="pass
 
 #paleta { grid-area: paleta; overflow-y: auto; padding: 10px; border-right: 1px solid var(--linea); background: var(--panel); }
 #paleta h2 { margin: 12px 0 6px; font-size: 12px; color: var(--suave); }
-.ficha { display: block; width: 100%; margin: 0 0 5px; padding: 4px 9px; text-align: left; border: 1px solid var(--otros-borde); border-radius: 5px; background: var(--otros); touch-action: none; user-select: none; }
-.ficha.comunes { background: var(--comunes); border-color: var(--comunes-borde); }
-.ficha.proceso { background: var(--proceso); border-color: var(--proceso-borde); }
-.ficha.paneles { background: var(--paneles); border-color: var(--paneles-borde); }
+.ficha { display: flex; align-items: center; gap: 7px; width: 100%; margin: 0 0 5px; padding: 0 6px 0 0; text-align: left; border: 1px solid var(--familia); border-radius: 5px; background: color-mix(in srgb, var(--familia) 13%, var(--fondo)); touch-action: none; user-select: none; }
+.ficha .dibujo { flex: none; align-self: stretch; width: 26px; min-height: 26px; padding: 4px; border-radius: 3px 0 0 3px; background: var(--familia); }
+.dibujo { fill: none; stroke: #fff; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .fantasma { position: fixed; width: 100px; z-index: 10; pointer-events: none; translate: -50% -50%; opacity: .85; }
 .nada { color: var(--suave); }
 
@@ -65,15 +73,21 @@ main { grid-area: lienzo; position: relative; min-width: 0; }
 #zoom { position: absolute; right: 10px; bottom: 10px; display: flex; border: 1px solid var(--linea); border-radius: 5px; background: var(--fondo); }
 .linea { fill: none; stroke: var(--cuadricula); }
 .nodo { cursor: pointer; }
-.nodo .cuerpo { fill: var(--otros); stroke: var(--otros-borde); }
-.nodo.comunes .cuerpo { fill: var(--comunes); stroke: var(--comunes-borde); }
-.nodo.proceso .cuerpo { fill: var(--proceso); stroke: var(--proceso-borde); }
-.nodo.paneles .cuerpo { fill: var(--paneles); stroke: var(--paneles-borde); }
-.nodo.comentario .cuerpo { fill: var(--panel); stroke: var(--linea); }
+.nodo .cuerpo { fill: color-mix(in srgb, var(--familia) 13%, var(--lienzo)); stroke: var(--familia); }
+.franja { fill: var(--familia); }
+.nodo.f-comentario .cuerpo { fill: var(--panel); stroke: var(--linea); }
+.f-comentario .franja { fill: none; }
+.f-comentario .dibujo { stroke: var(--suave); }
 .nodo.desconocido .cuerpo { stroke-dasharray: 5 4; }
 .nodo.apagado { opacity: .5; }
-.nodo.elegido .cuerpo { stroke: var(--acento); stroke-width: 2.5; }
-.nodo.fallo .cuerpo { stroke: var(--peligro); stroke-width: 3; }
+.marco, .alerta { display: none; }
+.marco { fill: none; stroke: var(--acento); stroke-width: 2.5; }
+.elegido .marco, .fallo .marco { display: inline; }
+.fallo .marco { stroke: var(--peligro); stroke-width: 3; }
+.union.elegido .cuerpo { stroke: var(--acento); stroke-width: 2.5; }
+.fallo .alerta { display: inline; pointer-events: none; }
+.alerta circle { fill: var(--peligro); }
+.alerta path { stroke: var(--fondo); stroke-width: 2; stroke-linecap: round; }
 .nodo text, .grupo text { fill: var(--texto); font-size: 13px; }
 .nodo .etiqueta { text-anchor: middle; }
 .puerto { fill: var(--fondo); stroke: var(--cable); cursor: crosshair; }

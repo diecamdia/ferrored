@@ -1,6 +1,7 @@
 {
   "type": "ui-table",
   "category": "paneles",
+  "icon": "M2.5 3.5h15v13h-15zM2.5 7.8h15M2.5 12.2h15M8 3.5v13",
   "caption": "label",
   "inputs": 1,
   "outputs": 1,

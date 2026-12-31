@@ -1,6 +1,7 @@
 {
   "type": "http request",
   "category": "web",
+  "icon": "M10 2.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15zM2.5 10h15M10 2.5c-4 4.5-4 10.5 0 15M10 2.5c4 4.5 4 10.5 0 15",
   "inputs": 1,
   "outputs": 1,
   "help": "Hace una petición HTTP y envía la respuesta: el cuerpo en msg.payload y el estado en msg.statusCode.",

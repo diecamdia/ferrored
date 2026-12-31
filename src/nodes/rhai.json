@@ -1,6 +1,7 @@
 {
   "type": "rhai",
   "category": "proceso",
+  "icon": "M6 17V3h4.5a3.8 3.8 0 0 1 0 7.6H6M10.5 10.6 14.5 17",
   "inputs": 1,
   "outputs": {"field": "outputs"},
   "help": "Como function, pero en Rhai, un lenguaje para Rust. Node-RED no lo tiene.",

@@ -1,6 +1,7 @@
 {
   "type": "exec",
   "category": "ficheros",
+  "icon": "M2 3.5h16v13H2zM5 7.5 7.8 10 5 12.5M10 13h4.5",
   "inputs": 1,
   "outputs": 3,
   "caption": "command",

@@ -1,6 +1,7 @@
 {
   "type": "link out",
   "category": "enlaces",
+  "icon": "M8 10h10M14.5 6.5 18 10l-3.5 3.5M9 4H6a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h3",
   "inputs": 1,
   "outputs": 0,
   "numbered": true,

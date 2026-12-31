@@ -1,6 +1,6 @@
 // La paleta y el buscador para añadir nodos desde el propio lienzo.
 
-import { h } from './dom.js';
+import { h, icon } from './dom.js';
 import { CATEGORIES } from './catalog.js';
 
 const plain = (text) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
@@ -37,7 +37,7 @@ export class Palette {
   }
 
   #item(node) {
-    const button = h('button', { type: 'button', className: `ficha ${node.category}`, title: node.help }, node.type);
+    const button = h('button', { type: 'button', className: `ficha f-${node.category}`, title: node.help }, icon(node.icon), node.type);
     // Con teclado (detail 0) no hay arrastre: el clic lo pone en el centro.
     button.addEventListener('click', (event) => { if (event.detail === 0) this.actions.add(node.type); });
     button.addEventListener('pointerdown', (event) => this.#drag(event, node, button));
@@ -53,7 +53,7 @@ export class Palette {
     const options = { signal: stop.signal };
     button.addEventListener('pointermove', (next) => {
       if (!ghost && Math.hypot(next.clientX - event.clientX, next.clientY - event.clientY) < 4) return;
-      ghost ??= document.body.appendChild(h('div', { className: `ficha fantasma ${node.category}` }, node.type));
+      ghost ??= document.body.appendChild(h('div', { className: `ficha fantasma f-${node.category}` }, icon(node.icon), node.type));
       ghost.style.left = `${next.clientX}px`;
       ghost.style.top = `${next.clientY}px`;
       this.canvas.highlightAt(this.canvas.contains(next) ? next : null, sample);
@@ -81,8 +81,8 @@ export function quickAdd(event, catalog, filter, pick) {
   const choose = (node) => { dialog.close(); if (node) pick(node.type); };
   const render = () => {
     list.replaceChildren(...found.map((node, i) => h('li', {
-      role: 'option', ariaSelected: String(i === current), className: `ficha ${node.category}`, onclick: () => choose(node),
-    }, node.type)));
+      role: 'option', ariaSelected: String(i === current), className: `ficha f-${node.category}`, onclick: () => choose(node),
+    }, icon(node.icon), node.type)));
     list.children[current]?.scrollIntoView({ block: 'nearest' });
   };
   const update = () => { found = search(catalog, input.value).filter(filter); current = 0; render(); };

@@ -1,6 +1,7 @@
 {
   "type": "ui-text-input",
   "category": "paneles",
+  "icon": "M10 5.5H2v9h8M14 5.5h4v9h-4M10.5 3h3M10.5 17h3M12 3v14",
   "caption": "label",
   "inputs": 1,
   "outputs": 1,

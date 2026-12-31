@@ -8,6 +8,8 @@ const SMALLEST = 0.25;
 const LARGEST = 3;
 /** Lo que hay que mover el puntero para que un clic pase a ser un arrastre. */
 const SLACK = 4;
+/** Lo que ocupa el icono, a la izquierda del nodo. */
+const STRIP = 30;
 
 const measure = document.createElement('canvas').getContext('2d');
 const snap = (value) => Math.round(value / GRID) * GRID;
@@ -140,7 +142,7 @@ export class Canvas {
     const outputs = this.catalog.outputs(node, this.model);
     const text = measure.measureText(this.catalog.label(node, this.model)).width;
     return {
-      w: Math.max(100, Math.ceil((text + 32) / GRID) * GRID),
+      w: Math.max(100, Math.ceil((text + STRIP + 22) / GRID) * GRID),
       h: Math.max(30, outputs * 15),
       outputs,
       inputs: this.catalog.inputs(node, this.model),
@@ -171,12 +173,21 @@ export class Canvas {
     const { w, h } = size;
     const known = this.catalog.runs(node) || node.type.startsWith('subflow:');
     const label = this.catalog.label(node, this.model);
-    const element = s('g', { class: `nodo ${this.catalog.category(node)}${node.d ? ' apagado' : ''}${known ? '' : ' desconocido'}${node.type === 'junction' ? ' union' : ''}` });
+    const element = s('g', { class: `nodo f-${this.catalog.category(node)}${node.d ? ' apagado' : ''}${known ? '' : ' desconocido'}${node.type === 'junction' ? ' union' : ''}` });
     element.append(
       s('title', {}, known ? node.type : `${node.type}: ferrored no tiene este nodo y lo ignora`),
       s('rect', { class: 'cuerpo', x: -w / 2, y: -h / 2, width: w, height: h, rx: 5 }),
     );
-    if (node.type !== 'junction') element.append(s('text', { class: 'etiqueta', y: 4 }, label));
+    if (node.type !== 'junction') {
+      element.prepend(s('rect', { class: 'marco', x: -w / 2 - 4, y: -h / 2 - 4, width: w + 8, height: h + 8, rx: 8 }));
+      element.append(
+        s('path', { class: 'franja', d: `M${STRIP - w / 2} ${-h / 2}V${h / 2}H${5 - w / 2}a5 5 0 0 1-5-5V${5 - h / 2}a5 5 0 0 1 5-5z` }),
+        s('path', { class: 'dibujo', d: this.catalog.icon(node), transform: `translate(${-w / 2 + 8} -8.5) scale(.85)` }),
+        s('text', { class: 'etiqueta', x: STRIP / 2, y: 4 }, label),
+        // El nodo que no deja desplegar, además del marco rojo.
+        s('g', { class: 'alerta', transform: `translate(${w / 2 - 4} ${-h / 2 - 2})` }, s('circle', { r: 8 }), s('path', { d: 'M0-4V1M0 4h.01' })),
+      );
+    }
     this.actions.decorate?.(element, node, size);
     if (size.inputs) element.append(s('rect', { class: 'puerto entrada', x: -w / 2 - 5, y: -5, width: 10, height: 10, rx: 3 }));
     for (let port = 0; port < size.outputs; port++) {

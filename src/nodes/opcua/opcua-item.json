@@ -1,6 +1,7 @@
 {
   "type": "OpcUa-Item",
   "category": "opcua",
+  "icon": "M3 3h7l7.5 7.5-7 7L3 10zM6.7 6.7h.01",
   "inputs": 1,
   "outputs": 1,
   "caption": "item",
