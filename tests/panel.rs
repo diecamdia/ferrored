@@ -2270,3 +2270,51 @@ async fn invalid_controls_are_rejected() {
         assert!(format!("{error:#}").contains(expected), "{error:#}");
     }
 }
+
+#[tokio::test]
+async fn widgets_inside_subflows_go_to_the_group_of_each_instance() {
+    let mut inner = text("sub-text", json!({"z": "sub", "group": "${GRUPO}", "label": "${ETIQUETA}"}));
+    inner["x"] = json!(1);
+    inner["y"] = json!(1);
+    let flow = panel(json!([
+        {"id": "g2", "type": "ui-group", "name": "Patio", "page": "page", "width": "6", "height": "1", "order": 2,
+         "showTitle": true, "className": "", "visible": "true", "disabled": "false", "groupType": "default"},
+        {"id": "sub", "type": "subflow", "name": "Medida", "in": [{"wires": [{"id": "sub-text"}]}], "out": [],
+         "env": [{"name": "GRUPO", "type": "ui-group", "value": "group", "ui": {"type": "conf-types"}},
+                 {"name": "ETIQUETA", "type": "str", "value": "Nivel"}]},
+        inner,
+        {"id": "a", "type": "subflow:sub", "z": "tab", "wires": []},
+        {"id": "b", "type": "subflow:sub", "z": "tab", "wires": [], "env": [
+            {"name": "GRUPO", "type": "ui-group", "value": "g2"}, {"name": "ETIQUETA", "type": "str", "value": "Caudal"}]},
+    ]));
+    let server = start(flow, PanelSettings::default()).await;
+    let mut browser = Browser::connect(server.addr).await;
+    let layout = browser.next("layout").await;
+    let groups = layout["layout"]["pages"][0]["groups"].as_array().unwrap();
+    let widgets = |i: usize| -> Vec<(String, String)> {
+        let list = groups[i]["widgets"].as_array().unwrap();
+        list.iter()
+            .map(|w| {
+                let label = w["props"]["label"].as_str().unwrap_or_default();
+                (w["id"].as_str().unwrap().to_string(), label.to_string())
+            })
+            .collect()
+    };
+    let named = |id: &str, label: &str| (id.to_string(), label.to_string());
+    assert_eq!(widgets(0), [named("text", "Presión"), named("a-sub-text", "Nivel")]);
+    assert_eq!(widgets(1), [named("b-sub-text", "Caudal")]);
+
+    server.send("b", variant!("12")).await;
+    browser.wait_value("b-sub-text", "12").await;
+
+    // Si el grupo no existe, el error señala la instancia.
+    let mut flow = panel(json!([inner_without_group(), {"id": "a", "type": "subflow:sub", "z": "tab", "wires": []}]));
+    flow.as_array_mut().unwrap().push(json!({"id": "sub", "type": "subflow", "name": "Medida", "in": [], "out": []}));
+    let error = try_start(&server.settings, &flow).err().unwrap();
+    assert!(format!("{error:#}").contains("subflujo «Medida»"), "{error:#}");
+}
+
+/// Un widget de un subflujo con una variable que nadie define.
+fn inner_without_group() -> Value {
+    text("sub-text", json!({"z": "sub", "group": "${NO_EXISTE_FERRORED}"}))
+}

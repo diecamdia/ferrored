@@ -15,6 +15,7 @@ mod listeners;
 pub mod msg;
 pub mod nodes;
 pub mod runtime;
+pub mod subflow;
 #[cfg(feature = "tls")]
 mod tls;
 pub mod value;

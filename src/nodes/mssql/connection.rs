@@ -15,6 +15,7 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::runtime::NodeContext;
+use crate::subflow::Env;
 
 /// Opciones de la conexión que usan los nodos `MSSQL`.
 #[derive(Clone)]
@@ -111,7 +112,7 @@ fn whole(value: Option<f64>, what: &str) -> Result<Option<u64>> {
 
 /// Sustituye `{{VARIABLE}}` por variables de entorno, como hace
 /// node-red-contrib-mssql-plus con la configuración y las credenciales.
-fn env_template(text: &str) -> String {
+fn env_template(text: &str, env: &Env) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -127,25 +128,25 @@ fn env_template(text: &str) -> String {
             return out;
         };
         let name = inner.trim().trim_start_matches('&').trim();
-        out.push_str(&std::env::var(name).unwrap_or_default());
+        out.push_str(&env.text(name));
         rest = &after[len..];
     }
     out.push_str(rest);
     out
 }
 
-fn expand_env(value: &mut Value) {
+fn expand_env(value: &mut Value, env: &Env) {
     match value {
-        Value::String(s) if s.contains("{{") => *s = env_template(s),
-        Value::Array(items) => items.iter_mut().for_each(expand_env),
-        Value::Object(map) => map.values_mut().for_each(expand_env),
+        Value::String(s) if s.contains("{{") => *s = env_template(s, env),
+        Value::Array(items) => items.iter_mut().for_each(|v| expand_env(v, env)),
+        Value::Object(map) => map.values_mut().for_each(|v| expand_env(v, env)),
         _ => {}
     }
 }
 
 pub fn settings(cfg: &NodeConfig) -> Result<Settings> {
     let mut props = Value::Object(cfg.props.clone());
-    expand_env(&mut props);
+    expand_env(&mut props, cfg.env());
     let c: ConnectionConfig = serde_json::from_value(props)?;
 
     // `servidor`, `servidor\instancia` o `servidor,puerto`, como en ADO.NET.
@@ -446,10 +447,10 @@ mod tests {
     fn expands_environment_variables() {
         let path = std::env::var("PATH").unwrap_or_default();
         assert_eq!(
-            env_template("a{{PATH}}b{{{ PATH }}}c"),
+            env_template("a{{PATH}}b{{{ PATH }}}c", &Env::default()),
             format!("a{path}b{path}c")
         );
-        assert_eq!(env_template("x{{NO_EXISTE_FERRORED}}y"), "xy");
-        assert_eq!(env_template("sin cerrar {{PATH"), "sin cerrar {{PATH");
+        assert_eq!(env_template("x{{NO_EXISTE_FERRORED}}y", &Env::default()), "xy");
+        assert_eq!(env_template("sin cerrar {{PATH", &Env::default()), "sin cerrar {{PATH");
     }
 }

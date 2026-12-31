@@ -35,6 +35,7 @@ use crate::flow::NodeConfig;
 use crate::lenient;
 use crate::msg::Msg;
 use crate::runtime::{Node, NodeContext, Registry};
+use crate::subflow::Env;
 use crate::variant::Variant;
 
 mod convert;
@@ -323,6 +324,7 @@ struct Setup {
     node: Context,
     flow: Context,
     global: Context,
+    env: Env,
 }
 
 /// Cómo acaba una llamada: resuelve la promesa con el mensaje o la rechaza.
@@ -478,9 +480,13 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     // Encola una función como microtarea.
     host.set("defer", JsFunction::new(ctx.clone(), |callback: JsFunction<'js>| callback.defer(()))?)?;
 
+    let env = setup.env;
     host.set(
         "env",
-        JsFunction::new(ctx.clone(), |name: String| std::env::var(name).ok())?,
+        JsFunction::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| match env.get(&name) {
+            Some(value) => to_js(&ctx, &value),
+            None => Ok(JsValue::new_undefined(ctx)),
+        })?,
     )?;
 
     host.set(
@@ -720,6 +726,7 @@ impl Function {
             node: ctx.node_context(),
             flow: ctx.flow_context(),
             global: ctx.global_context(),
+            env: ctx.scopes().env.clone(),
         };
         let engine = Engine::new(setup, self.timeout, self.memory_limit).await?;
 

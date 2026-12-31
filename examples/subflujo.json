@@ -1,0 +1,288 @@
+[
+    {
+        "id": "5b0f1a2000000002",
+        "type": "subflow",
+        "name": "Vigilar",
+        "info": "Avisa cuando el valor pasa del límite. Salida 1: valor normal; salida 2: aviso.",
+        "category": "",
+        "in": [
+            {
+                "x": 60,
+                "y": 80,
+                "wires": [
+                    {
+                        "id": "5b0f1a2000000101"
+                    }
+                ]
+            }
+        ],
+        "out": [
+            {
+                "x": 620,
+                "y": 60,
+                "wires": [
+                    {
+                        "id": "5b0f1a2000000101",
+                        "port": 0
+                    }
+                ]
+            },
+            {
+                "x": 620,
+                "y": 120,
+                "wires": [
+                    {
+                        "id": "5b0f1a2000000102",
+                        "port": 0
+                    }
+                ]
+            }
+        ],
+        "env": [
+            {
+                "name": "LIMITE",
+                "type": "num",
+                "value": "50"
+            },
+            {
+                "name": "UNIDAD",
+                "type": "str",
+                "value": "%"
+            }
+        ],
+        "meta": {},
+        "color": "#DDAA99",
+        "status": {
+            "x": 620,
+            "y": 180,
+            "wires": [
+                {
+                    "id": "5b0f1a2000000103",
+                    "port": 0
+                }
+            ]
+        }
+    },
+    {
+        "id": "5b0f1a2000000101",
+        "type": "switch",
+        "z": "5b0f1a2000000002",
+        "name": "¿normal?",
+        "property": "payload",
+        "propertyType": "msg",
+        "rules": [
+            {
+                "t": "lte",
+                "v": "LIMITE",
+                "vt": "env"
+            },
+            {
+                "t": "else"
+            }
+        ],
+        "checkall": "false",
+        "repair": false,
+        "outputs": 2,
+        "x": 200,
+        "y": 80,
+        "wires": [
+            [
+                "5b0f1a2000000103"
+            ],
+            [
+                "5b0f1a2000000102"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a2000000102",
+        "type": "function",
+        "z": "5b0f1a2000000002",
+        "name": "contar avisos",
+        "func": "if (typeof msg.payload !== \"number\") throw new Error(\"no es un número\");\n// `flow` es de esta instancia; `$parent.` es la pestaña.\nconst avisos = (flow.get(\"avisos\") || 0) + 1;\nflow.set(\"avisos\", avisos);\nflow.set(\"$parent.total\", (flow.get(\"$parent.total\") || 0) + 1);\nmsg.payload = `${env.get(\"NR_SUBFLOW_NAME\")}: ${msg.payload} ${env.get(\"UNIDAD\")} (aviso ${avisos}, ${flow.get(\"$parent.total\")} en total)`;\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 400,
+        "y": 120,
+        "wires": [
+            [
+                "5b0f1a2000000103"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a2000000103",
+        "type": "change",
+        "z": "5b0f1a2000000002",
+        "name": "estado",
+        "rules": [
+            {
+                "t": "set",
+                "p": "payload",
+                "pt": "msg",
+                "to": "{\"fill\":\"blue\",\"shape\":\"dot\",\"text\":\"vigilando\"}",
+                "tot": "json"
+            }
+        ],
+        "action": "",
+        "property": "",
+        "from": "",
+        "to": "",
+        "reg": false,
+        "x": 470,
+        "y": 180,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "5b0f1a2000000001",
+        "type": "tab",
+        "label": "Subflujos",
+        "disabled": false,
+        "info": "El mismo subflujo dos veces, cada una con su límite."
+    },
+    {
+        "id": "5b0f1a2000000110",
+        "type": "inject",
+        "z": "5b0f1a2000000001",
+        "name": "cada segundo",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.2",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 140,
+        "y": 120,
+        "wires": [
+            [
+                "5b0f1a2000000111"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a2000000111",
+        "type": "function",
+        "z": "5b0f1a2000000001",
+        "name": "medidas de mentira",
+        "func": "const n = (context.get(\"n\") || 0) + 1;\ncontext.set(\"n\", n);\nconst nivel = { payload: (n * 17) % 100 };\nconst temperatura = { payload: n % 5 ? 60 + (n * 7) % 40 : \"sin señal\" };\nreturn [nivel, temperatura];",
+        "outputs": 2,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 340,
+        "y": 120,
+        "wires": [
+            [
+                "5b0f1a2000000112"
+            ],
+            [
+                "5b0f1a2000000113"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a2000000112",
+        "type": "subflow:5b0f1a2000000002",
+        "z": "5b0f1a2000000001",
+        "name": "Depósito",
+        "x": 560,
+        "y": 80,
+        "wires": [
+            [],
+            [
+                "5b0f1a2000000114"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a2000000113",
+        "type": "subflow:5b0f1a2000000002",
+        "z": "5b0f1a2000000001",
+        "name": "Horno",
+        "env": [
+            {
+                "name": "LIMITE",
+                "type": "num",
+                "value": "80"
+            },
+            {
+                "name": "UNIDAD",
+                "type": "str",
+                "value": "°C"
+            }
+        ],
+        "x": 560,
+        "y": 160,
+        "wires": [
+            [],
+            [
+                "5b0f1a2000000114"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a2000000114",
+        "type": "debug",
+        "z": "5b0f1a2000000001",
+        "name": "avisos",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 750,
+        "y": 120,
+        "wires": []
+    },
+    {
+        "id": "5b0f1a2000000115",
+        "type": "catch",
+        "z": "5b0f1a2000000001",
+        "name": "error dentro del horno",
+        "scope": [
+            "5b0f1a2000000113"
+        ],
+        "uncaught": false,
+        "x": 180,
+        "y": 240,
+        "wires": [
+            [
+                "5b0f1a2000000116"
+            ]
+        ]
+    },
+    {
+        "id": "5b0f1a2000000116",
+        "type": "debug",
+        "z": "5b0f1a2000000001",
+        "name": "error",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "error",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 390,
+        "y": 240,
+        "wires": []
+    }
+]

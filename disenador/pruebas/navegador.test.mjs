@@ -330,6 +330,27 @@ test('el estado y los errores se ven en vivo', async () => {
   assert.deepEqual(problems, []);
 });
 
+test('lo que falla o manda un nodo de un subflujo señala la instancia', async () => {
+  const sub = { id: 's', type: 'subflow', name: 'Medir', in: [{ x: 1, y: 1, wires: [{ id: 'f' }] }], out: [], env: [{ name: 'QUIEN', type: 'str', value: 'nadie' }] };
+  const inner = { ...at('f', 'function', 200, 100, { func: 'throw new Error("ay " + env.get("QUIEN"));', outputs: 1 }), z: 's' };
+  const bad = { ...at('j', 'json', 200, 200, { property: 'a..b' }), z: 's' };
+  const flows = [TAB, sub, inner, bad,
+    at('i', 'inject', 140, 100, { props: [{ p: 'payload' }], payload: '1', payloadType: 'num', wires: [['uso']] }),
+    at('uso', 'subflow:s', 340, 100, { name: 'bomba', env: [{ name: 'QUIEN', type: 'str', value: 'ana' }] })];
+  const { page } = await open(flows);
+  await page.locator('#parado').getByText('subflujo «Medir»').waitFor();
+  await page.locator('#parado').getByRole('button', { name: 'Ver el nodo' }).waitFor();
+  await nodeOf(page, 'bomba').and(page.locator('.fallo')).waitFor();
+
+  const fine = await open(flows.filter((node) => node !== bad));
+  await nodeOf(fine.page, 'i').locator('.boton').click();
+  const row = fine.page.locator('.mensajes .error', { hasText: 'ay ana' });
+  await row.getByRole('button', { name: 'bomba › f' }).click();
+  await nodeOf(fine.page, 'bomba').and(fine.page.locator('.elegido')).waitFor();
+  await fine.shot('subflujo');
+  assert.deepEqual(fine.saved(), flows.filter((node) => node !== bad));
+});
+
 test('un panel desde cero: se dibuja, se despliega y se usa', async () => {
   const { page, context, saved, problems, shot } = await open();
   await fromPalette(page, 'inject', 300, 200);

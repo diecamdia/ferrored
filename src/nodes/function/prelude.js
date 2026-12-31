@@ -172,8 +172,7 @@
 
   const env = {
     get(name) {
-      const value = host.env(String(name));
-      return value === null ? undefined : value;
+      return host.env(String(name));
     },
   };
 

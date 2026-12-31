@@ -17,6 +17,8 @@ use crate::context::{Context, ContextStores, Scopes};
 use crate::flow::{Flow, NodeConfig};
 use crate::listeners::{self, Listeners};
 use crate::msg::Msg;
+use crate::nodes;
+use crate::subflow::{self, Role};
 use crate::value::to_js_string;
 use crate::variant::{Object, Variant};
 use crate::variant;
@@ -90,6 +92,8 @@ struct ContextInner {
     listeners: Listeners,
     shared: Arc<Shared>,
     events: Option<Events>,
+    /// En un subflujo: su id en la plantilla, la instancia y cómo se llega a ella.
+    place: Option<(String, String, String)>,
 }
 
 /// Quien observa el runtime desde fuera, como el editor de Node-RED: recibe
@@ -226,9 +230,21 @@ impl NodeContext {
     /// Publica un evento para quien observe el runtime (ver [`Events`]). Si
     /// nadie observa, no hace nada.
     pub fn publish(&self, topic: &str, data: impl FnOnce() -> Variant) {
-        if let Some(events) = &self.inner.events {
-            events(topic, data());
+        let Some(events) = &self.inner.events else {
+            return;
+        };
+        let mut data = data();
+        // Lo que se ve en la depuración dice de qué subflujo viene, con los
+        // campos de Node-RED: el editor no conoce los ids de las copias.
+        if topic == "debug"
+            && let Some((alias, z, path)) = &self.inner.place
+            && let Variant::Object(data) = &mut data
+        {
+            for (key, value) in [("_alias", alias), ("z", z), ("path", path)] {
+                data.insert(key.to_string(), Variant::from(value.as_str()));
+            }
         }
+        events(topic, data);
     }
 
     /// Hay alguien observando el runtime desde fuera.
@@ -370,13 +386,25 @@ impl Registry {
 /// [`Runtime::start`]: `error.downcast_ref::<NodeFailure>()`.
 #[derive(Debug, Clone)]
 pub struct NodeFailure {
+    /// El nodo como está en flows.json. Si está dentro de un subflujo, el de la
+    /// instancia que lo usa en una pestaña.
     pub id: String,
-    label: String,
+    text: String,
+}
+
+impl NodeFailure {
+    pub(crate) fn of(cfg: &NodeConfig) -> Self {
+        let own = cfg.alias.as_deref().unwrap_or(&cfg.id);
+        NodeFailure {
+            id: cfg.env.drawn_instance().unwrap_or(&cfg.id).to_string(),
+            text: format!("nodo «{}» (id {own}){}", cfg.label(), cfg.env.describe()),
+        }
+    }
 }
 
 impl std::fmt::Display for NodeFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "nodo «{}» (id {})", self.label, self.id)
+        f.write_str(&self.text)
     }
 }
 
@@ -418,13 +446,25 @@ impl Runtime {
         stores: ContextStores,
         events: Option<Events>,
     ) -> Result<Self> {
+        let flow = &subflow::expand(flow)?;
         let mut built = Vec::new();
         let mut unknown: BTreeMap<&str, usize> = BTreeMap::new();
         for cfg in flow.runnable() {
+            match cfg.role {
+                Role::Plain => {}
+                Role::Instance => {
+                    built.push((cfg, nodes::subflow::entry()));
+                    continue;
+                }
+                Role::InstanceStatus => {
+                    built.push((cfg, nodes::subflow::status()));
+                    continue;
+                }
+            }
             match registry.factories.get(&cfg.kind) {
                 Some(factory) => {
                     let node = factory(cfg)
-                        .with_context(|| NodeFailure { id: cfg.id.clone(), label: cfg.label() })?;
+                        .with_context(|| NodeFailure::of(cfg))?;
                     built.push((cfg, node));
                 }
                 None => *unknown.entry(&cfg.kind).or_default() += 1,
@@ -445,7 +485,7 @@ impl Runtime {
         let inputs = Arc::new(inputs);
 
         let running: Vec<&NodeConfig> = built.iter().map(|(cfg, _)| *cfg).collect();
-        let mut listeners = listeners::resolve(flow, &running, &inputs)?;
+        let listeners = listeners::resolve(flow, &running, &inputs)?;
 
         let stopping = CancellationToken::new();
         let cancel = CancellationToken::new();
@@ -460,19 +500,28 @@ impl Runtime {
                 .iter()
                 .map(|port| port.iter().filter_map(|id| inputs.get(id).cloned()).collect())
                 .collect();
+            // La salida de estado de un subflujo habla en nombre de la instancia.
+            let id = match cfg.role {
+                Role::InstanceStatus => cfg.id.trim_end_matches(":status"),
+                _ => &cfg.id,
+            };
+            let z = cfg.z.as_deref().unwrap_or_default();
             let ctx = NodeContext {
                 inner: Arc::new(ContextInner {
-                    id: cfg.id.clone(),
+                    id: id.to_string(),
                     kind: cfg.kind.clone(),
                     name: cfg.name.clone(),
                     label: cfg.label(),
                     outputs,
                     inputs: inputs.clone(),
                     cancel: cancel.clone(),
-                    scopes: Scopes::new(&stores, &cfg.id, cfg.z.as_deref().unwrap_or_default()),
-                    listeners: listeners.remove(&cfg.id).unwrap_or_default(),
+                    scopes: Scopes::new(&stores, id, z).with_env(&cfg.env),
+                    listeners: listeners.get(id).cloned().unwrap_or_default(),
                     shared: shared.clone(),
                     events: events.clone(),
+                    place: cfg.alias.as_ref().zip(cfg.env.path()).map(|(alias, path)| {
+                        (alias.clone(), z.to_string(), path.to_string())
+                    }),
                 }),
             };
             tasks.spawn(run_node(node, rx, ctx, stopping.clone()));

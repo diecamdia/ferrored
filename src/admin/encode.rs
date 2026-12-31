@@ -67,17 +67,19 @@ fn to_json(value: &Variant) -> Value {
 }
 
 /// Un evento `debug` de un nodo, listo para la barra de depuración: con su
-/// pestaña (`z`) y el mensaje codificado.
+/// pestaña o su subflujo (`z`), por dónde se llega a él (`path`) y el mensaje codificado.
 pub fn debug_event(event: &Variant, z: Option<&str>) -> Value {
     let mut out = Map::new();
-    for key in ["id", "name", "topic", "property", "level"] {
+    for key in ["id", "_alias", "name", "topic", "property", "level"] {
         if let Some(value) = event.get(key) {
             out.insert(key.to_string(), value.to_json());
         }
     }
-    if let Some(z) = z {
+    // Lo de dentro de un subflujo ya dice dónde está.
+    let path = event.get("path").and_then(Variant::as_str);
+    if let Some(z) = event.get("z").and_then(Variant::as_str).or(z) {
         out.insert("z".into(), json!(z));
-        out.insert("path".into(), json!(z));
+        out.insert("path".into(), json!(path.unwrap_or(z)));
     }
     let (msg, format) = encode(event.get("msg"));
     out.insert("msg".into(), json!(msg));

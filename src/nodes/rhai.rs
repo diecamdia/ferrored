@@ -361,7 +361,7 @@ impl Store {
 }
 
 #[derive(Clone)]
-struct Env;
+struct Env(crate::subflow::Env);
 
 fn engine(label: Arc<str>, deadline: Option<Deadline>) -> Engine {
     let mut engine = Engine::new();
@@ -404,8 +404,8 @@ fn engine(label: Arc<str>, deadline: Option<Deadline>) -> Engine {
 
     engine
         .register_type_with_name::<Env>("Env")
-        .register_fn("get", |_: &mut Env, name: &str| {
-            std::env::var(name).map_or(Dynamic::UNIT, Dynamic::from)
+        .register_fn("get", |env: &mut Env, name: &str| {
+            env.0.get(name).map_or(Dynamic::UNIT, to_dynamic)
         });
 
     engine
@@ -496,7 +496,7 @@ impl Node for RhaiNode {
             .push("flow", context.scope(1))
             .push("global", context.scope(2))
             .push("context", context)
-            .push("env", Env);
+            .push("env", Env(ctx.scopes().env.clone()));
 
         let mut running = Running {
             engine: engine(label, deadline.clone()),
