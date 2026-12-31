@@ -473,6 +473,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn function_fs_es_una_carpeta() {
+        assert!(parse(&["f.json"]).unwrap().function.fs.is_none());
+        assert!(parse(&["--function-fs", "src", "f.json"]).unwrap().function.fs.is_some());
+        for bad in ["no-existe", "Cargo.toml", ""] {
+            let err = parse(&["--function-fs", bad, "f.json"]).err().unwrap();
+            assert!(format!("{err:#}").contains("--function-fs"), "{bad}: {err:#}");
+        }
+        assert!(parse(&["f.json", "--function-fs"]).is_err());
+    }
+
+    #[test]
     fn memoria_function_en_mib() {
         let limit = |args: &[&str]| parse(args).unwrap().function.memory_limit;
         assert_eq!(limit(&["f.json"]), Some(function::DEFAULT_MEMORY_LIMIT));
@@ -483,18 +495,6 @@ mod tests {
             assert!(format!("{err:#}").contains("--memoria-function"), "{bad}: {err:#}");
         }
         assert!(parse(&["f.json", "--memoria-function"]).is_err());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn function_fs_es_una_carpeta() {
-        assert!(parse(&["f.json"]).unwrap().function.fs.is_none());
-        assert!(parse(&["--function-fs", "src", "f.json"]).unwrap().function.fs.is_some());
-        for bad in ["no-existe", "Cargo.toml", ""] {
-            let err = parse(&["--function-fs", bad, "f.json"]).err().unwrap();
-            assert!(format!("{err:#}").contains("--function-fs"), "{bad}: {err:#}");
-        }
-        assert!(parse(&["f.json", "--function-fs"]).is_err());
     }
 
     #[test]
