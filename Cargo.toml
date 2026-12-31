@@ -62,6 +62,8 @@ http-body-util = { version = "0.1", optional = true }
 hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 indexmap = "2"
+# Zonas horarias de las fechas de `function`. Las de chrono son solo la local.
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 # Expresiones JSONata (modo «reduce» del nodo join).
 jsonata-rs = "0.3.14"
 percent-encoding = { version = "2", optional = true }

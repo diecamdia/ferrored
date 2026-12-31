@@ -182,6 +182,7 @@ Disponible dentro de la función:
 | `RED.util.cloneMessage` | |
 | `Buffer` | los bytes de los mensajes ya lo son: ver más abajo |
 | `fs` | con `--function-fs <carpeta>`, y solo dentro de ella: ver [más abajo](#leer-y-escribir-ficheros) |
+| `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString` de las fechas | con idioma y zona horaria: ver [más abajo](#fechas-con-idioma-y-zona-horaria) |
 | `TextEncoder`, `TextDecoder` | solo UTF-8: para pasar de texto a bytes y al revés |
 | Pestaña «Al iniciar» | se ejecuta antes del primer mensaje |
 | Pestaña «Al parar» | se ejecuta en la parada ordenada (Ctrl-C), con 10 s de margen |
@@ -307,6 +308,37 @@ lo dice.
   `ERR_FS_FILE_TOO_LARGE` sin llegar a leerse.
 - Solo hay ficheros corrientes: una tubería o un dispositivo dan `EINVAL`.
 - No está en Windows: la opción da un error al arrancar.
+
+### Fechas con idioma y zona horaria
+
+`toLocaleString`, `toLocaleDateString` y `toLocaleTimeString` de `Date` escriben
+lo mismo que en Node.js:
+
+```js
+const ahora = new Date();
+ahora.toLocaleString("es-ES", { hour12: false, timeZone: "Europe/Madrid" });   // 31/12/2025, 13:00:00
+ahora.toLocaleDateString("ca", { dateStyle: "full" });                         // dimecres, 31 de desembre del 2025
+```
+
+- **Idiomas**: español, catalán, francés, alemán, italiano, inglés (`en-US` y
+  `en-GB`) y portugués (`pt-BR` y `pt-PT`). Los demás países de cada lengua se
+  escriben como el principal (`es-MX` como `es`; `en-*` como `en-GB`). Un idioma
+  sin soporte, o no decir ninguno, es `en-US`; en Node.js, sin idioma vale el del
+  sistema.
+- **Opciones**: `timeZone`, `hour12`, `hourCycle`, `dateStyle`, `timeStyle`,
+  `weekday`, `year`, `month`, `day`, `hour`, `minute`, `second`,
+  `fractionalSecondDigits` y `timeZoneName`. Un valor que no vale es un
+  `RangeError`. `era`, `dayPeriod`, `calendar` y `numberingSystem` no hacen nada.
+- **Zonas horarias**: los nombres de IANA (`Europe/Madrid`), con su cambio de
+  hora, y desfases (`+02:00`). Una que no existe es un `RangeError`. Salen de
+  las del sistema (`/usr/share/zoneinfo`) y, donde no están, de las que lleva
+  ferrored dentro.
+- **`timeZoneName`** pone el nombre de UTC y de las zonas de Europa occidental,
+  central y oriental, y en inglés también el de las de Estados Unidos; las demás
+  salen como desfase (`GMT-3`).
+- Alguna mezcla rara no sale igual, como pedir el día con dos cifras y el mes
+  sin rellenar.
+- **No hay `Intl`**, ni `toLocaleString` con idioma en los números.
 
 ### Promesas rechazadas sin capturar
 
