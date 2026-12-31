@@ -1,0 +1,116 @@
+[
+    {
+        "id": "f1a0c0de00000045",
+        "type": "tab",
+        "label": "Cola en disco",
+        "disabled": false,
+        "info": "Guarda lecturas en ficheros y las atiende de una en una; lo pendiente sobrevive a un reinicio. Necesita --function-fs <carpeta>."
+    },
+    {
+        "id": "e4b2c3d400000001",
+        "type": "inject",
+        "z": "f1a0c0de00000045",
+        "name": "lectura",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "3",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0.5",
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 120,
+        "y": 100,
+        "wires": [
+            [
+                "e4b2c3d400000002"
+            ]
+        ]
+    },
+    {
+        "id": "e4b2c3d400000002",
+        "type": "function",
+        "z": "f1a0c0de00000045",
+        "name": "guardar en la cola",
+        "func": "// Con otro nombre hasta que está entero: quien lee la cola\n// nunca ve un fichero a medias.\nconst nombre = `cola/${msg.payload}`;\nconst datos = JSON.stringify({ hora: msg.payload, valor: Math.round(Math.random() * 100) });\nfs.writeFileSync(`${nombre}.tmp`, datos, { flush: true });\nfs.renameSync(`${nombre}.tmp`, `${nombre}.json`);\nreturn null;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "// Las rutas relativas parten de la carpeta de --function-fs.\nfs.mkdirSync(\"cola\", { recursive: true });",
+        "finalize": "",
+        "libs": [
+            {
+                "var": "fs",
+                "module": "fs"
+            }
+        ],
+        "x": 330,
+        "y": 100,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "e4b2c3d400000003",
+        "type": "inject",
+        "z": "f1a0c0de00000045",
+        "name": "cada 2 s",
+        "props": [],
+        "repeat": "2",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "x": 120,
+        "y": 180,
+        "wires": [
+            [
+                "e4b2c3d400000004"
+            ]
+        ]
+    },
+    {
+        "id": "e4b2c3d400000004",
+        "type": "function",
+        "z": "f1a0c0de00000045",
+        "name": "atender la más antigua",
+        "func": "if (!fs.existsSync(\"cola\")) return null;\nconst pendientes = fs.readdirSync(\"cola\").filter((nombre) => nombre.endsWith(\".json\"));\nif (pendientes.length === 0) return null;\nconst fichero = `cola/${pendientes[0]}`;\nmsg.payload = JSON.parse(fs.readFileSync(fichero, \"utf8\"));\nmsg.payload.quedan = pendientes.length - 1;\nfs.unlinkSync(fichero);\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [
+            {
+                "var": "fs",
+                "module": "fs"
+            }
+        ],
+        "x": 340,
+        "y": 180,
+        "wires": [
+            [
+                "e4b2c3d400000005"
+            ]
+        ]
+    },
+    {
+        "id": "e4b2c3d400000005",
+        "type": "debug",
+        "z": "f1a0c0de00000045",
+        "name": "atendida",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "x": 560,
+        "y": 180,
+        "wires": []
+    }
+]

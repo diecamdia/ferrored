@@ -11,7 +11,8 @@
 //! del mensaje en curso, como cualquier otro; si después el motor se queda casi
 //! lleno, se tira y se hace uno nuevo (ver `Function::recover`).
 //!
-//! Las llamadas a otros flujos (`node.linkcall`) están en `linkcall`.
+//! Las llamadas a otros flujos (`node.linkcall`) están en `linkcall`, y el
+//! módulo `fs`, en `fs`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use rquickjs::context::EvalOptions;
-use rquickjs::function::Async;
+use rquickjs::function::{Async, Rest};
 use rquickjs::{
     AsyncContext, AsyncRuntime, qjs, CatchResultExt, CaughtError, Ctx, Exception, IntoJs,
     Function as JsFunction, Object as JsObject, TypedArray, Value as JsValue,
@@ -41,9 +42,15 @@ use crate::variant::Variant;
 
 mod buffer;
 mod convert;
+#[cfg(unix)]
+mod fs;
+#[cfg(not(unix))]
+#[path = "no_fs.rs"]
+mod fs;
 mod linkcall;
 mod memory;
 use convert::{from_js, object_from_js, object_to_js, to_js};
+pub use fs::FsRoot;
 use linkcall::Linker;
 use memory::{Memory, Metered};
 
@@ -64,11 +71,14 @@ pub struct FunctionSettings {
     /// Bytes que puede ocupar el motor de JavaScript de cada nodo; `None`, sin
     /// límite.
     pub memory_limit: Option<usize>,
+    /// La carpeta en la que pueden leer y escribir las funciones que piden el
+    /// módulo `fs`; `None`, ninguna: no se despliegan.
+    pub fs: Option<FsRoot>,
 }
 
 impl Default for FunctionSettings {
     fn default() -> Self {
-        FunctionSettings { memory_limit: Some(DEFAULT_MEMORY_LIMIT) }
+        FunctionSettings { memory_limit: Some(DEFAULT_MEMORY_LIMIT), fs: None }
     }
 }
 
@@ -87,14 +97,23 @@ struct Config {
     /// Código que se ejecuta una vez al parar.
     #[serde(default)]
     finalize: String,
-    /// Módulos de npm que el nodo quiere importar.
+    /// Módulos que el nodo quiere importar.
     #[serde(default)]
-    libs: Vec<serde_json::Value>,
+    libs: Vec<Lib>,
     #[serde(default, deserialize_with = "lenient::opt_f64")]
     outputs: Option<f64>,
     /// Segundos máximos por mensaje; 0 o ausente, sin límite.
     #[serde(default, deserialize_with = "lenient::opt_f64")]
     timeout: Option<f64>,
+}
+
+/// Un módulo y la variable en la que lo espera el código.
+#[derive(Deserialize)]
+struct Lib {
+    #[serde(default)]
+    var: String,
+    #[serde(default)]
+    module: String,
 }
 
 struct Function {
@@ -105,6 +124,8 @@ struct Function {
     outputs: usize,
     timeout: Option<Duration>,
     memory_limit: Option<usize>,
+    /// La carpeta del módulo `fs` y en cuántas variables lo pide el nodo.
+    fs: Option<(FsRoot, usize)>,
     /// Lo que va saliendo del motor; sigue siendo el mismo si se rehace.
     outbox: Arc<Outbox>,
     /// Las llamadas de `node.linkcall`; tampoco cambia si el motor se rehace.
@@ -181,9 +202,17 @@ impl Outbox {
 
 fn build(cfg: &NodeConfig, settings: &FunctionSettings) -> Result<Box<dyn Node>> {
     let c: Config = cfg.parse()?;
-    if !c.libs.is_empty() {
-        bail!("los módulos externos (npm) de function no están soportados");
-    }
+    let names = lib_names(&c.libs)?;
+    let fs = match (names.is_empty(), &settings.fs) {
+        (true, _) => None,
+        (false, Some(root)) => Some(root.clone()),
+        (false, None) => bail!(
+            "la función pide el módulo «fs»: para permitirlo, arranca ferrored con --function-fs <carpeta>"
+        ),
+    };
+    let wrap = |params: &str, code: &str, sync_if_possible: bool| {
+        with_libs(&names, wrap(params, code, sync_if_possible))
+    };
 
     let on_message = wrap("msg, node, context, flow, global, env, RED", &c.func, true);
     check_syntax(&on_message).context("error de sintaxis en la función")?;
@@ -213,10 +242,36 @@ fn build(cfg: &NodeConfig, settings: &FunctionSettings) -> Result<Box<dyn Node>>
         outputs: c.outputs.map_or(1, |n| n as usize),
         timeout,
         memory_limit: settings.memory_limit,
+        fs: fs.map(|root| (root, names.len())),
         outbox: Arc::default(),
         linker: Arc::new(Linker::new(cfg)),
         running: None,
     }))
+}
+
+/// Las variables en las que la función espera el módulo `fs`, el único que hay.
+fn lib_names(libs: &[Lib]) -> Result<Vec<&str>> {
+    let mut names: Vec<&str> = Vec::new();
+    for lib in libs {
+        let (name, module) = (lib.var.trim(), lib.module.trim());
+        if !matches!(module, "fs" | "node:fs") {
+            bail!(
+                "el módulo «{module}» no está soportado: de Node.js solo hay «fs», y de npm, ninguno"
+            );
+        }
+        let valid = name.chars().enumerate().all(|(i, c)| {
+            c == '_' || c == '$' || c.is_alphabetic() || (i > 0 && c.is_alphanumeric())
+        });
+        if name.is_empty() || !valid {
+            bail!("«{name}» no vale como variable para el módulo «{module}»");
+        }
+        let taken = ["msg", "node", "context", "flow", "global", "env", "RED"];
+        if taken.contains(&name) || names.contains(&name) {
+            bail!("la variable «{name}» del módulo «{module}» ya está en uso");
+        }
+        names.push(name);
+    }
+    Ok(names)
 }
 
 /// El código del usuario es el cuerpo de una función asíncrona, así que puede
@@ -230,6 +285,15 @@ fn build(cfg: &NodeConfig, settings: &FunctionSettings) -> Result<Box<dyn Node>>
 fn wrap(params: &str, code: &str, sync_if_possible: bool) -> String {
     let kind = if sync_if_possible && !code.contains("await") { "function" } else { "async function" };
     format!("({kind} ({params}) {{{code}\n}})")
+}
+
+/// Con módulos, la función va dentro de otra que recibe cada uno en su variable
+/// y la devuelve: así solo se pasan una vez, y no con cada mensaje.
+fn with_libs(names: &[&str], function: String) -> String {
+    if names.is_empty() {
+        return function;
+    }
+    format!("(function ({}) {{ return {function} }})", names.join(", "))
 }
 
 /// Evalúa la expresión de función sin llamarla. En modo no estricto, como
@@ -318,6 +382,8 @@ struct Setup {
     on_message: String,
     on_start: Option<String>,
     on_stop: Option<String>,
+    fs: Option<(FsRoot, usize)>,
+    memory_limit: Option<usize>,
     out: Arc<Outbox>,
     memory: Arc<Memory>,
     linker: Arc<Linker>,
@@ -586,9 +652,18 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     info.set("outputs", setup.outputs)?;
 
     let prelude: JsFunction = ctx.eval(PRELUDE)?;
-    let on_message = compile(ctx, &setup.on_message)?;
+    let libs = match &setup.fs {
+        Some((root, count)) => vec![fs::module(ctx, root, setup.memory_limit)?; *count],
+        None => Vec::new(),
+    };
+    let load = |source: &str| {
+        let function = compile(ctx, source)?;
+        // Ver `with_libs`.
+        if libs.is_empty() { Ok(function) } else { function.call((Rest(libs.clone()),)) }
+    };
+    let on_message = load(&setup.on_message)?;
     let optional = |source: &Option<String>| match source {
-        Some(source) => compile(ctx, source).map(Some),
+        Some(source) => load(source).map(Some),
         None => Ok(None),
     };
     let on_start = optional(&setup.on_start)?;
@@ -723,6 +798,8 @@ impl Function {
             on_message: self.on_message.clone(),
             on_start: self.on_start.clone(),
             on_stop: self.on_stop.clone(),
+            fs: self.fs.clone(),
+            memory_limit: self.memory_limit,
             out: self.outbox.clone(),
             memory: Memory::new(),
             linker: self.linker.clone(),

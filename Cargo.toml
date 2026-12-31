@@ -38,7 +38,7 @@ tls = ["dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "rumqttc/use
 # Nodo exec, que ejecuta comandos del sistema. No va por defecto porque da
 # acceso a la máquina a quien pueda desplegar flujos. Solo en Unix:
 # `cargo build --features exec`.
-exec = ["dep:rustix", "tokio/process"]
+exec = ["rustix/process", "tokio/process"]
 
 [dependencies]
 anyhow = "1"
@@ -85,8 +85,9 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 
 [target.'cfg(unix)'.dependencies]
-# Señales a grupos de procesos (nodo exec). La 0.38, que ya usa async-opcua.
-rustix = { version = "0.38", default-features = false, features = ["std", "process"], optional = true }
+# Rutas sin seguir enlaces (módulo fs de function) y señales a grupos de
+# procesos (nodo exec). La 0.38, que ya usa async-opcua.
+rustix = { version = "0.38", default-features = false, features = ["std", "fs"] }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }

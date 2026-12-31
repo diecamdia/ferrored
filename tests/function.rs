@@ -313,7 +313,7 @@ fn deploy_with_memory(func: &str, extra: Value, mib: usize) -> (Runtime, Arrival
         json!({"id": "errores", "type": "sink", "z": "tab", "wires": []}),
     ]);
     let (mut registry, rx) = registry();
-    function::register(&mut registry, FunctionSettings { memory_limit: Some(mib * 1024 * 1024) });
+    function::register(&mut registry, FunctionSettings { memory_limit: Some(mib * 1024 * 1024), ..Default::default() });
     let flow = Flow::from_json(&flow.to_string()).unwrap();
     (Runtime::start(&flow, &registry).unwrap(), rx)
 }

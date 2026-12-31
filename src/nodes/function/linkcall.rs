@@ -190,7 +190,7 @@ mod tests {
         let mut registry = Registry::with_builtins();
         registry.register("probe", move |_| Ok(Box::new(Probe(tx.clone()))));
         let memory_limit = Some(16 * 1024 * 1024);
-        register(&mut registry, FunctionSettings { memory_limit });
+        register(&mut registry, FunctionSettings { memory_limit, ..Default::default() });
         let flow = Flow::from_json(&flow.to_string()).unwrap();
         (Runtime::start(&flow, &registry).unwrap(), rx)
     }

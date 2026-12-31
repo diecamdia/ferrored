@@ -555,7 +555,7 @@ async fn the_timeout_of_the_node_cuts_the_wait() {
 async fn answers_for_an_engine_that_was_replaced_are_dropped() {
     let (mut registry, mut rx) = registry();
     let memory_limit = Some(16 * 1024 * 1024);
-    function::register(&mut registry, FunctionSettings { memory_limit });
+    function::register(&mut registry, FunctionSettings { memory_limit, ..Default::default() });
     let flow = quiet_library(
         "if (msg.payload === 'llama') {
              node.linkcall('lento', msg).then(() => node.send({payload: 'del motor viejo'}));
@@ -586,7 +586,7 @@ async fn answers_for_an_engine_that_was_replaced_are_dropped() {
 async fn a_huge_answer_is_a_memory_error() {
     let (mut registry, mut rx) = registry();
     let memory_limit = Some(16 * 1024 * 1024);
-    function::register(&mut registry, FunctionSettings { memory_limit });
+    function::register(&mut registry, FunctionSettings { memory_limit, ..Default::default() });
     let flow = quiet_library(
         "return {payload: (await node.linkcall(msg.destino, msg)).payload.length};",
         json!({}),

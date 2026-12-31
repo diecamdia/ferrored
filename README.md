@@ -31,6 +31,7 @@ cargo run -- examples/subflujo.json   # un subflujo usado dos veces, con variabl
 cargo run -- examples/cola.json      # memqueue: una cola en memoria que se atiende de uno en uno
 cargo run -- examples/cronplus.json  # cronplus: programaciones que se añaden y paran con mensajes
 cargo run -- examples/linkcall.json   # node.linkcall: llamar a otros flujos desde un function
+cargo run -- --function-fs /tmp examples/cola_disco.json   # el módulo fs en function: una cola de ficheros que sobrevive a un reinicio
 cargo run -- examples/fichero.json   # file y file in: añade líneas a un fichero y lo relee
 cargo run -- examples/tcp.json       # servidor de eco TCP en el puerto 7777 y un cliente
 cargo run --features http -- examples/http.json   # un API en http://localhost:1880 y un http request que lo llama
@@ -92,7 +93,7 @@ la vez, varios hilos.
 | `trigger`  | primer y segundo valor de cualquier tipo (también «nada», el payload original o el último mensaje, y plantillas `{{…}}`), espera en ms/s/min/h, alargar con cada mensaje, `msg.delay`, esperar al reset, repetir el primer valor, `msg.reset` y valor de reset, por topic, segunda salida, estado | formatos de fecha (`iso`, `object`), secciones mustache |
 | `rbe`      | el nodo «filter»: si cambia (`rbe`, `rbei`), banda muerta (`deadband`, `deadbandEq`) y banda estrecha (`narrowband`, `narrowbandEq`), banda fija o en %, valor inicial, comparar con la última entrada o salida, por topic, cualquier propiedad, `msg.reset` | |
 | `xml`      | de texto XML a objeto y al revés, con la misma forma que en Node-RED (`xml2js`): atributos en `$` y texto en `_` (o las claves de `attr` y `chr`), elementos repetidos en arrays; cualquier propiedad; `msg.options` con las opciones de `xml2js`: ver [más abajo](#el-nodo-xml) | espacios de nombres (`xmlns`), `doctype`, `strict: false`, funciones en `msg.options` |
-| `function` | JavaScript con QuickJS, `node.linkcall`: ver [más abajo](#el-nodo-function)                 | módulos npm                                 |
+| `function` | JavaScript con QuickJS, `node.linkcall`, `Buffer` y el módulo `fs` dentro de una carpeta: ver [más abajo](#el-nodo-function) | módulos npm y los demás de Node.js |
 | `json`     | texto JSON a objeto y al revés (conmutar, siempre texto, siempre objeto), cualquier propiedad, con sangría; bytes leídos como texto UTF-8: ver [más abajo](#los-nodos-json-y-template) | validación con `msg.schema` (JSON Schema) |
 | `csv`      | de texto CSV a objetos (uno por mensaje o todos en un array) y de objetos o arrays a CSV; columnas de la plantilla, de la cabecera o de `msg.columns`; separador, final de línea, `skip`, números, textos vacíos y nulos, cabecera de salida (nunca, siempre o una vez hasta `msg.reset`), secuencias con `msg.parts`; los dos intérpretes de Node-RED, `rfc` y el antiguo: ver [más abajo](#el-nodo-csv) | |
 | `template` | Mustache (variables, secciones, invertidas, comentarios, delimitadores, `flow.`/`global.`/`env.`) o texto tal cual; salida texto o JSON; resultado en `msg`, `flow` o `global`; plantilla de `msg.template`: ver [más abajo](#los-nodos-json-y-template) | salida YAML, parciales |
@@ -180,6 +181,7 @@ Disponible dentro de la función:
 | `setTimeout`, `setInterval` y sus `clear…` | siguen vivos entre mensaje y mensaje |
 | `RED.util.cloneMessage` | |
 | `Buffer` | los bytes de los mensajes ya lo son: ver más abajo |
+| `fs` | con `--function-fs <carpeta>`, y solo dentro de ella: ver [más abajo](#leer-y-escribir-ficheros) |
 | `TextEncoder`, `TextDecoder` | solo UTF-8: para pasar de texto a bytes y al revés |
 | Pestaña «Al iniciar» | se ejecuta antes del primer mensaje |
 | Pestaña «Al parar» | se ejecuta en la parada ordenada (Ctrl-C), con 10 s de margen |
@@ -205,7 +207,9 @@ Diferencias con Node-RED que conviene conocer:
 - **El contexto devuelve copias.** Modificar un objeto leído con `get` no
   cambia lo guardado hasta hacer `set`. Ver [Contexto](#contexto).
 - **No hay `require`, `fetch` ni módulos de npm.** Usarlos lanza un
-  `ReferenceError` normal.
+  `ReferenceError` normal. De los módulos que se piden en la pestaña
+  «Configuración» (`libs`) solo existe [`fs`](#leer-y-escribir-ficheros); con
+  cualquier otro, el flujo no se despliega.
 - **`node.done()` no hace nada**: el mensaje se da por completado cuando la
   función termina, no cuando se llama a `done`.
 - **Un error descarta el mensaje** y llega a los nodos `catch` con su número
@@ -258,6 +262,51 @@ Diferencias con Node-RED:
 - Al parar, las llamadas pendientes se rechazan, para que «Al parar» no se
   quede esperándolas. Si el motor se rehace por
   [falta de memoria](#límite-de-memoria), se olvidan.
+
+### Leer y escribir ficheros
+
+Un `function` que pide el módulo `fs` (en `flows.json`,
+`"libs": [{"var": "fs", "module": "fs"}]`; vale también `node:fs` y otro nombre
+de variable) lo tiene si se arranca con `--function-fs <carpeta>`, y solo dentro
+de esa carpeta, que ya tiene que existir. Sin la opción, el flujo no se despliega
+y el error dice cuál falta.
+
+```sh
+ferrored --function-fs /var/lib/ferrored mis-flujos.json
+```
+
+```js
+const cola = "/var/lib/ferrored/cola";
+fs.mkdirSync(cola, { recursive: true });
+fs.writeFileSync(`${cola}/${msg._msgid}.tmp`, msg.payload);
+fs.renameSync(`${cola}/${msg._msgid}.tmp`, `${cola}/${msg._msgid}.jpg`);
+```
+
+Hay `readFileSync` (sin codificación, un `Buffer`), `writeFileSync` y
+`appendFileSync` (`encoding`, `mode`, `flush` y `flag` con `w`, `wx`, `a` o
+`ax`), `mkdirSync` (`recursive`, `mode`), `readdirSync` (solo nombres),
+`renameSync`, `unlinkSync`, `existsSync` y `statSync`. Se comportan como en
+Node.js, y sus errores llevan `code` (`ENOENT`, `EEXIST`…), `errno`, `syscall` y
+`path`, con el texto en español. Usar cualquier otra cosa de `fs` es un error que
+lo dice.
+
+- **Ninguna ruta sale de la carpeta**: ni con `..`, ni con una ruta absoluta, ni
+  a través de un enlace simbólico, esté en el tramo que esté. Es un error
+  `EACCES`; para `existsSync`, no existe. Un enlace que lleva a otro sitio de la
+  misma carpeta sí funciona.
+- **Las rutas relativas parten de esa carpeta**, no de donde se arrancó
+  ferrored, que es lo que hace Node.js. Las absolutas son las normales del
+  sistema.
+- Lo que no puede evitar: un enlace duro a un fichero de fuera (no se distingue
+  del original), ni que otro proceso con permiso sobre la carpeta monte o mueva
+  cosas. La carpeta no debería compartirse con nadie en quien no se confíe.
+- **Son operaciones síncronas**: el nodo espera al disco, pero los demás siguen.
+  Con `--hilos 1` no hay otro hilo y se para todo mientras dura la operación;
+  también los temporizadores y la red.
+- Un fichero mayor que el [límite de memoria](#límite-de-memoria) del nodo da
+  `ERR_FS_FILE_TOO_LARGE` sin llegar a leerse.
+- Solo hay ficheros corrientes: una tubería o un dispositivo dan `EINVAL`.
+- No está en Windows: la opción da un error al arrancar.
 
 ### Promesas rechazadas sin capturar
 
