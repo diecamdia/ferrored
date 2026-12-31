@@ -7,6 +7,9 @@
 //! Una respuesta con un estado que no es 2xx no es un fallo: sale siempre por
 //! la salida, con su `msg.statusCode`.
 //!
+//! Con la cabecera `content-type: multipart/form-data`, un objeto se envía como
+//! un formulario con ficheros (ver el módulo `multipart`).
+//!
 //! El campo `tls` apunta a un nodo `tls-config` (CA, certificado y clave del
 //! cliente, `servername`, `verifyservercert` y ALPN) para las URL https; hace
 //! falta compilar con las features `https` y `tls`.
@@ -494,6 +497,19 @@ impl HttpRequest {
             && let Some(Variant::Object(object)) = payload
         {
             url.query_pairs_mut().extend_pairs(form_pairs(object));
+        } else if method != Method::GET
+            && method != Method::HEAD
+            && content_type(&headers).as_deref().map(str::trim) == Some("multipart/form-data")
+            && let Some(form @ (Variant::Object(_) | Variant::Array(_) | Variant::Null)) = payload
+        {
+            // La cabecera del mensaje o del nodo no lleva el separador, y si
+            // trae el tamaño es el de otro cuerpo.
+            let form = super::multipart::encode(form)?;
+            headers.retain(|(k, _)| {
+                !k.eq_ignore_ascii_case("content-type") && !k.eq_ignore_ascii_case("content-length")
+            });
+            headers.push(("content-type".into(), form.content_type));
+            body = Some(Bytes::from(form.body));
         } else if with_body && let Some(payload) = payload {
             body = Some(match payload {
                 Variant::String(s) => Bytes::from(s.clone()),

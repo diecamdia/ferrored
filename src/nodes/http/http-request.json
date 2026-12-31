@@ -4,7 +4,7 @@
   "icon": "M10 2.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15zM2.5 10h15M10 2.5c-4 4.5-4 10.5 0 15M10 2.5c4 4.5 4 10.5 0 15",
   "inputs": 1,
   "outputs": 1,
-  "help": "Hace una petición HTTP y envía la respuesta: el cuerpo en msg.payload y el estado en msg.statusCode.",
+  "help": "Hace una petición HTTP y envía la respuesta: el cuerpo en msg.payload y el estado en msg.statusCode. Para subir ficheros: cabecera Content-Type multipart/form-data y un objeto en msg.payload.",
   "defaults": {
     "name": "",
     "method": "GET",
@@ -27,7 +27,7 @@
     {"name": "tls", "label": "Certificados", "kind": "node", "type": "tls-config", "needs": "https", "optional": "Los del sistema"},
     {"name": "headers", "label": "Cabeceras", "kind": "list", "item": {"keyType": "other", "keyValue": "", "valueType": "other", "valueValue": ""}, "fields": [
       {"name": "keyValue", "typeName": "keyType", "label": "Cabecera", "kind": "typed", "open": true, "types": [{"type": "other", "label": "otra"}, {"type": "Accept", "label": "Accept", "value": ""}, {"type": "Authorization", "label": "Authorization", "value": ""}, {"type": "Content-Type", "label": "Content-Type", "value": ""}, {"type": "User-Agent", "label": "User-Agent", "value": ""}]},
-      {"name": "valueValue", "typeName": "valueType", "label": "Valor", "kind": "typed", "open": true, "types": [{"type": "other", "label": "texto"}, "msg", {"type": "application/json", "label": "application/json", "value": ""}, {"type": "text/plain", "label": "text/plain", "value": ""}]}
+      {"name": "valueValue", "typeName": "valueType", "label": "Valor", "kind": "typed", "open": true, "types": [{"type": "other", "label": "texto"}, "msg", {"type": "application/json", "label": "application/json", "value": ""}, {"type": "text/plain", "label": "text/plain", "value": ""}, {"type": "multipart/form-data", "label": "multipart/form-data", "value": ""}]}
     ]},
     {"name": "senderr", "label": "Si no hay respuesta, avisar solo a los catch", "kind": "bool", "more": true, "help": "Cuenta cuando la petición falla (sin conexión, tiempo agotado). Sin esto, el error sale también como un mensaje, con el texto en msg.payload. Una respuesta 4xx o 5xx sale siempre: mira msg.statusCode."}
   ]

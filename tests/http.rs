@@ -880,3 +880,119 @@ mod tls {
         }
     }
 }
+
+/// Un servidor que contesta 201 a todo y entrega cada petición entera:
+/// cabeceras (en minúsculas) y cuerpo. El `http in` no admite `multipart`.
+async fn raw_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            let head = loop {
+                assert_ne!(tcp.read_buf(&mut data).await.unwrap(), 0);
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break end + 4;
+                }
+            };
+            let headers = String::from_utf8(data[..head].to_vec()).unwrap();
+            let length: usize = headers
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok())
+                .expect("falta content-length");
+            while data.len() < head + length {
+                assert_ne!(tcp.read_buf(&mut data).await.unwrap(), 0);
+            }
+            tcp.write_all(b"HTTP/1.1 201 Created\r\nconnection: close\r\ncontent-length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+            let _ = tx.send((headers, data.split_off(head)));
+        }
+    });
+    (port, rx)
+}
+
+#[tokio::test]
+async fn http_request_sends_multipart_forms() {
+    let (port, mut seen) = raw_server().await;
+    let (rt, mut rx) = deploy_on(
+        common::free_port(),
+        json!([
+            {"id": "req", "type": "http request", "method": "POST", "ret": "txt",
+             "url": format!("http://127.0.0.1:{port}/fotos"), "wires": [["out"]],
+             "headers": [{"keyType": "Content-Type", "keyValue": "", "valueType": "other", "valueValue": "multipart/form-data"}]},
+            {"id": "msg", "type": "http request", "method": "PUT", "ret": "txt",
+             "url": format!("http://127.0.0.1:{port}/fotos"), "wires": [["out"]]},
+            {"id": "c", "type": "catch", "scope": null, "wires": [["caught"]]},
+            {"id": "out", "type": "sink", "wires": []},
+            {"id": "caught", "type": "sink", "wires": []}
+        ]),
+    );
+    // Dos «fotos» de 4 MB con todos los bytes posibles, saltos de línea incluidos.
+    let photo: Vec<u8> = (0..4 * 1024 * 1024u32).map(|i| (i % 251 + i / 65536) as u8).collect();
+    let field = |filename: &str| {
+        let mut field = variant!({"options": {"filename": filename, "contentType": "image/jpeg"}});
+        let bytes = Variant::bytes(photo.clone());
+        field.as_object_mut().unwrap().insert("value".into(), bytes);
+        field
+    };
+    let mut payload = variant!({"nota": "añil", "vacio": null});
+    let fields = payload.as_object_mut().unwrap();
+    fields.insert("izquierda".into(), field("a\"b\r\nX-Mala: 1.jpg"));
+    fields.insert("derecha".into(), field("cámara 2.jpg"));
+
+    for (node, content_type) in [("req", "text/plain"), ("msg", "Multipart/Form-Data")] {
+        let mut msg = Msg::with_payload(payload.clone());
+        let mut headers = variant!({"content-type": content_type, "X-Api-Key": "clave"});
+        if node == "msg" {
+            // Un tamaño que venía de otro cuerpo no cuenta.
+            headers.as_object_mut().unwrap().insert("content-length".into(), variant!(3));
+        }
+        msg.set("headers", headers).unwrap();
+        msg.set("followRedirects", false).unwrap();
+        msg.set("requestTimeout", 5000).unwrap();
+        rt.send(node, msg).await.unwrap();
+        let (id, reply) = next(&mut rx).await;
+        assert_eq!((id.as_str(), reply.get("statusCode")), ("out", Some(&variant!(201))));
+
+        let (headers, body) = seen.recv().await.unwrap();
+        assert_eq!(headers.matches("content-type:").count(), 1, "{headers}");
+        assert!(headers.contains("x-api-key: clave\r\n"), "{headers}");
+        let boundary = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-type: multipart/form-data; boundary="))
+            .unwrap();
+        let mut expected = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"nota\"\r\n\r\nañil\r\n"
+        )
+        .into_bytes();
+        for (name, filename) in [
+            ("izquierda", "a%22b%0D%0AX-Mala: 1.jpg"),
+            ("derecha", "cámara 2.jpg"),
+        ] {
+            expected.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; \
+                     filename=\"{filename}\"\r\nContent-Type: image/jpeg\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            expected.extend_from_slice(&photo);
+            expected.extend_from_slice(b"\r\n");
+        }
+        expected.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        assert!(body == expected, "el cuerpo no es el esperado ({} bytes)", body.len());
+    }
+
+    // Un campo que no se puede enviar llega al catch.
+    let mut msg = Msg::with_payload(variant!({"a": {"value": {"b": 1}}}));
+    msg.set("headers", variant!({"content-type": "multipart/form-data"})).unwrap();
+    rt.send("msg", msg).await.unwrap();
+    let mut ids = [next(&mut rx).await.0, next(&mut rx).await.0];
+    ids.sort();
+    assert_eq!(ids, ["caught", "out"]);
+}
