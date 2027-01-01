@@ -165,6 +165,21 @@ export class Subflows {
       this.model.readOnly ? null : h('button', { type: 'button', className: 'anadir', onclick: () => this.create() }, '+ Subflujo nuevo'));
   }
 
+  /** Mete lo elegido en un subflujo nuevo. */
+  convert() {
+    if (this.model.readOnly) return;
+    try {
+      const { id, broken } = this.model.convert(this.canvas.selected, (node) => this.canvas.size(node));
+      this.canvas.select([id]);
+      if (broken.length) toast(`Convertido, pero revisa lo que ya no funciona igual: ${broken.join('; ')}.`, { actions: [['Deshacer', () => this.model.undo()]] });
+      else toast('Convertido en un subflujo. Ya se puede usar desde la paleta.');
+    } catch (error) { toast(`No se puede convertir en subflujo: ${error.message}.`, { error: true }); }
+  }
+
+  converter() {
+    return h('button', { type: 'button', className: 'convertir', title: 'Lo mete en un subflujo nuevo y deja una instancia en su sitio', onclick: () => this.convert() }, 'Convertir en subflujo');
+  }
+
   /** Lo que tienen en cuenta los formularios para rehacerse. */
   state() {
     const tab = this.canvas.tab;

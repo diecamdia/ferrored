@@ -1802,6 +1802,15 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
   `icon` y `meta` se conservan sin enseñarse. Lo que mandan los `debug` de
   dentro sale con el nombre de la instancia delante. Un `inject` de dentro no tiene
   botón: el que está en marcha es el de cada instancia.
+- **Convertir en subflujo**: el botón del formulario mete los nodos elegidos en un
+  subflujo nuevo y deja en su sitio una instancia con los mismos cables. Los de fuera
+  tienen que llegar a un solo nodo; si no, lo dice y no cambia nada. Como en Node-RED,
+  los enlaces `link` que cruzan el borde se quitan y los ámbitos de `catch`, `status` y
+  `complete` se quedan como estaban; el diseñador avisa de lo que deja de funcionar.
+- **Copiar subflujos**: una instancia se copia con su subflujo y los que tenga dentro.
+  Al pegarla donde ya están, se usan los que hay; si el que hay es distinto, no se toca:
+  lo pegado trae el suyo aparte, con el mismo nombre, y se avisa. Los nodos de
+  configuración de fuera del subflujo no van en la copia.
 - **Variables de un subflujo**: la lista está en su formulario, con los valores por
   defecto, y el de cada instancia enseña las mismas con lo que vale allí. Lo que no se
   cambia sigue al valor por defecto y no se escribe en la instancia; lo cambiado se

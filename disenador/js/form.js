@@ -288,6 +288,7 @@ export class Form {
       h('h2', {}, count ? `${count} nodos elegidos` : 'Sin flujos'),
       count ? h('p', { className: 'ayuda' }, 'Arrastra uno para moverlos todos. Supr los borra y Ctrl+C los copia.') : null,
       count ? this.groups.controls() : null,
+      count ? this.subflows.converter() : null,
       count ? this.#deleteButton('Borrar los elegidos', () => this.model.remove(this.canvas.selected)) : null,
     ];
   }
@@ -305,6 +306,7 @@ export class Form {
       this.#labelled('Nombre', this.#text('name', group.name ?? '', (name) => this.#save(group.id, { name }))),
       ...styleFields(group, controls, (style, rebuild) => this.#save(group.id, { style }, rebuild)),
       this.groups.controls(),
+      this.subflows.converter(),
       this.#deleteButton('Borrar el grupo y lo que contiene', () => this.model.remove([group.id])),
     ];
   }
@@ -370,6 +372,7 @@ export class Form {
       folded.length ? h('details', { open: this.more, ontoggle: (event) => { this.more = event.target.open; } }, h('summary', {}, 'Más opciones'), folded) : null,
       this.panel ? null : this.#check('d', 'Desactivado', node.d === true, (d) => this.#save(node.id, { d })),
       this.panel ? null : this.groups.controls(),
+      this.panel ? null : this.subflows.converter(),
       h('div', { className: 'botones' },
         description || instance ? h('button', { type: 'button', onclick: () => { this.asJson = !this.asJson; this.render(); } }, json ? 'Ver el formulario' : 'Editar como JSON') : null,
         this.#deleteButton('Borrar', () => (this.panel ? this.#removeConfig(node) : this.model.remove([node.id])))),

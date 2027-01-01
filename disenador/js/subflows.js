@@ -124,3 +124,63 @@ export function contents(nodes, id) {
   visit(id);
   return found;
 }
+
+/** La plantilla con los ids de sus cables cambiados: `change(cable, lado)` da el nuevo o `null`. */
+export const rewire = (template, change) => mapEnds(template, (end, side) => mapWires(end, (wire) => change(wire, side)));
+
+/** Los tipos de variable cuyo valor no es nunca el id de un nodo de configuración. */
+const PLAIN = ['str', 'num', 'bool', 'json', 'bin', 'date', 'env', 'cred', 'jsonata', 'flow', 'global', 'msg', 're'];
+
+/** Las variables con los ids de los nodos de configuración que lleven, cambiados por los de `ids`. */
+export const remapEnv = (env, ids) => env.map((variable) => (variable && !PLAIN.includes(variable.type ?? 'str') && ids.has(variable.value)
+  ? { ...variable, value: ids.get(variable.value) } : variable));
+
+/** El JSON de un nodo sin lo que no se copia, con las claves ordenadas. */
+function plain(node) {
+  const { credentials, ...rest } = node;
+  // El tamaño de un grupo lo calcula cada editor.
+  const own = node.type === 'group' ? { ...rest, x: 0, y: 0, w: 0, h: 0 } : rest;
+  const sorted = (value) => (Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value);
+  return JSON.stringify(sorted(own));
+}
+
+/** Una plantilla y sus nodos, sin que importen los ids: para reconocer una copia. */
+function shape(template, nodes) {
+  const ids = [template, ...nodes].map(({ id }) => id);
+  return [template, ...nodes].map(plain).map((text) => ids.reduce((all, id, i) => all.replaceAll(JSON.stringify(id), `"#${i}"`), text)).join();
+}
+
+/**
+ * Qué hacer con cada plantilla que se importa: de su id, el de la que ya hay y es
+ * igual (`reused`) o uno nuevo. `changed` son las que existen pero son distintas.
+ * Una con otra distinta dentro tampoco es la misma.
+ */
+export function matchTemplates(items, existing, newId) {
+  const inside = (nodes, id) => nodes.filter((node) => node.z === id);
+  const incoming = new Map(items.filter(isTemplate).map((template) => [template.id, template]));
+  const there = existing.filter(isTemplate);
+  const ids = new Map();
+  const [reused, changed] = [new Set(), new Set()];
+  const resolve = (id) => {
+    if (ids.has(id) || !incoming.has(id)) return;
+    const template = incoming.get(id);
+    const nodes = inside(items, id);
+    ids.set(id, newId());
+    const own = there.find((other) => other.id === id);
+    nodes.forEach((node) => { if (templateOf(node) !== null) resolve(templateOf(node)); });
+    const placed = nodes.map((node) => {
+      const inner = templateOf(node);
+      return inner === null ? node : { ...node, type: instanceType(ids.get(inner) ?? inner) };
+    });
+    const all = (list) => list.map(plain).sort().join();
+    let match = own && all([template, ...placed]) === all([own, ...inside(existing, id)]) ? own : null;
+    match ??= there.find((other) => other.name === template.name && shape(other, inside(existing, other.id)) === shape(template, placed));
+    if (match) {
+      ids.set(id, match.id);
+      reused.add(id);
+    } else if (own) changed.add(id);
+  };
+  for (const id of incoming.keys()) resolve(id);
+  return { ids, reused, changed };
+}

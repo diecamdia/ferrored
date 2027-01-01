@@ -362,7 +362,12 @@ function onPaste(event) {
   event.preventDefault();
   try {
     const known = new Set(model.tabs());
-    canvas.select(model.import(JSON.parse(text), canvas.tab, GRID));
+    const report = {};
+    canvas.select(model.import(JSON.parse(text), canvas.tab, GRID, report));
+    const names = (list) => new Intl.ListFormat('es').format(list.map((name) => `«${name}»`));
+    if (report.changed.length) toast(`Ya había otro ${names(report.changed)} distinto: no se ha tocado. Lo pegado usa su propio subflujo, con el mismo nombre.`, { actions: [['Entendido', () => {}]] });
+    else if (!canvas.selected.size && report.added.length) toast(`En la paleta: ${names(report.added)}.`);
+    else if (!canvas.selected.size && report.reused.length) toast(`Ya estaba: ${names(report.reused)}.`);
     const empty = model.tabs().filter((tab) => !known.has(tab) && Array.isArray(tab.env)
       && tab.env.some((variable) => variable?.type === 'cred' && !tab.credentials?.[variable.name]));
     if (empty.length) toast(`Las credenciales no se copian: escribe las de ${empty.map((tab) => `«${tab.label || 'Sin nombre'}»`).join(', ')} en sus variables de entorno.`);

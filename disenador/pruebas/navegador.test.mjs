@@ -1809,3 +1809,90 @@ test('una credencial de un subflujo importado se conserva, no se ve y se avisa',
   await page.getByText('Expresión JSONata: ferrored la conserva').waitFor();
   assert.deepEqual(problems, []);
 });
+
+test('convertir en subflujo, usarlo con otro valor y llevarlo a otro ferrored', async () => {
+  const flows = [TAB,
+    at('i', 'inject', 140, 100, { props: [{ p: 'payload' }], payload: '5', payloadType: 'num', wires: [['suma']] }),
+    at('suma', 'function', 340, 100, { func: 'msg.payload += Number(env.get("MAS") || 1); return msg;', outputs: 1, wires: [['doble']] }),
+    at('doble', 'function', 540, 100, { func: 'msg.payload *= 2; return msg;', outputs: 1, wires: [['d']] }),
+    at('d', 'debug', 760, 100, { complete: 'payload', targetType: 'msg', active: true, tosidebar: true, wires: [] })];
+  const { page, saved, problems, shot } = await open(flows);
+  await nodeOf(page, 'suma').click();
+  await nodeOf(page, 'doble').click({ modifiers: ['Shift'] });
+  const convert = page.getByRole('button', { name: 'Convertir en subflujo' });
+  assert.equal(await page.locator('.nodo.elegido').count(), 2);
+  await convert.press('Enter');
+  await page.getByText('Convertido en un subflujo.').waitFor();
+  assert.deepEqual(await page.locator('.nodo .etiqueta').allTextContents(), ['i', 'd', 'Subflujo 1']);
+  assert.equal(await page.locator('[data-wire]').count(), 2);
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+z');
+  assert.equal(await page.locator('.nodo').count(), 4);
+  await page.getByText('Todo desplegado').waitFor();
+  await page.keyboard.press('Control+y');
+
+  await page.getByRole('button', { name: 'Editar el subflujo Subflujo 1' }).click();
+  assert.equal(await page.locator('[data-wire]').count(), 3);
+  await shot('convertido');
+  await field(page, 'Nombre').fill('Calcular');
+  await page.locator('.variables').getByRole('button', { name: '+ Añadir' }).click();
+  await page.locator('.variables .filas').getByLabel('Nombre').fill('MAS');
+  await page.locator('.variables .filas').getByLabel('Valor', { exact: true }).fill('1');
+  await bar(page).getByRole('button', { name: /Volver/ }).click();
+  await nodeOf(page, 'Calcular').click();
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
+  // Pegarlo no duplica el subflujo ni suelta sus nodos.
+  assert.equal(await page.locator('.nodo').count(), 4);
+  assert.equal(await page.locator('#paleta .ficha', { hasText: 'Calcular' }).count(), 1);
+  await field(page, 'Nombre').fill('otro');
+  await page.getByRole('group', { name: 'Variables de entorno' }).getByLabel('MAS', { exact: true }).fill('10');
+  const from = await middle(nodeOf(page, 'otro').locator('.cuerpo'));
+  await drag(page, from, { x: from.x, y: from.y + 120 });
+  await wire(page, 'i', 'otro');
+  await wire(page, 'otro', 'd');
+  await deploy(page);
+  await nodeOf(page, 'i').locator('.boton').click();
+  for (const text of [/^12$/, /^30$/]) await page.locator('.mensajes .valor', { hasText: text }).waitFor();
+  const template = saved().find((node) => node.type === 'subflow');
+  assert.equal(saved().filter((node) => node.z === template.id).length, 2);
+
+  await nodeOf(page, 'otro').click();
+  await page.keyboard.press('Control+c');
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  const other = await open([TAB]);
+  await other.page.locator('#lienzo').waitFor();
+  await other.page.evaluate((copied) => navigator.clipboard.writeText(copied), text);
+  await other.page.locator('#lienzo').focus();
+  await other.page.locator('#paleta .ficha').first().waitFor();
+  await other.page.keyboard.press('Control+v');
+  await nodeOf(other.page, 'otro').waitFor();
+  assert.equal(await other.page.locator('.nodo').count(), 1);
+  await other.page.getByRole('button', { name: 'Editar el subflujo', exact: true }).click();
+  assert.equal(await other.page.locator('[data-wire]').count(), 3);
+  await deploy(other.page);
+  assert.deepEqual([...problems, ...other.problems], []);
+});
+
+test('pegar un subflujo distinto del que ya hay no lo pisa, y convertir avisa de lo que se rompe', async () => {
+  const { page } = await open([...MEASURE, at('mal', 'catch', 200, 240, { scope: ['a'], wires: [['b']] })]);
+  await nodeOf(page, 'uso').click();
+  await page.keyboard.press('Control+c');
+  await page.locator('#paleta').getByRole('button', { name: 'Editar el subflujo Medir' }).click();
+  await page.getByRole('button', { name: 'Añadir una salida' }).click();
+  await page.getByRole('tab', { name: 'Uno' }).click();
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+v');
+  await page.locator('#aviso', { hasText: 'Ya había otro «Medir» distinto: no se ha tocado.' }).waitFor();
+  assert.equal(await page.locator('#paleta .ficha', { hasText: 'Medir' }).count(), 2);
+  await nodeOf(page, 'a').click();
+  await page.getByRole('button', { name: 'Convertir en subflujo' }).click();
+  await page.locator('#aviso', { hasText: 'revisa lo que ya no funciona igual: «mal», que escuchaba a nodos del otro lado' }).waitFor();
+  await page.locator('#aviso').getByRole('button', { name: 'Deshacer' }).click();
+  await nodeOf(page, 'a').waitFor();
+  await nodeOf(page, 'a').click();
+  await nodeOf(page, 'b').click({ modifiers: ['Shift'] });
+  await nodeOf(page, 'c').click({ modifiers: ['Shift'] });
+  await page.getByRole('button', { name: 'Convertir en subflujo' }).click();
+  await page.locator('#aviso.error', { hasText: 'un subflujo solo tiene una entrada' }).waitFor();
+});
