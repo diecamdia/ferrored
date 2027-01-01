@@ -432,3 +432,142 @@ test('una pestaña importada conserva sus variables, con las credenciales aparte
   assert.deepEqual(tab.credentials, { K: 'secreta' });
   assert.ok(!it.export(new Set([tab.id])).includes('secreta'));
 });
+
+// ------------------------------------------------------------------ Subflujos
+
+/** Un subflujo «s» con entrada, dos salidas y estado, usado dos veces; `f` tiene dos salidas. */
+const SUBFLOW = [
+  { id: 's', type: 'subflow', name: 'Medir', info: '', category: 'x', color: '#DDAA99', meta: { a: 1 },
+    in: [{ x: 40, y: 40, wires: [{ id: 'f' }] }],
+    out: [{ x: 300, y: 40, wires: [{ id: 'f', port: 1 }, { id: 's', port: 0 }] }, { x: 300, y: 80, wires: [{ id: 'g', port: 0 }] }],
+    status: { x: 300, y: 120, wires: [{ id: 'f', port: 0 }] } },
+  { ...node('f', [['g'], []]), z: 's' }, { ...node('g', [[]]), z: 's' },
+  node('a', [['u1', 'u2']]), { ...node('u1', [['b'], ['c']]), type: 'subflow:s' }, { ...node('u2', [['b'], []]), type: 'subflow:s' },
+  node('b', [[]]), node('c', [[]]),
+];
+const get = (it, id) => it.nodes.find((n) => n.id === id);
+
+test('los extremos de un subflujo se ven, se mueven y se cablean como nodos', () => {
+  const it = model(...SUBFLOW);
+  assert.deepEqual(it.endsIn('s').map(({ id }) => id), ['s:in:0', 's:out:0', 's:out:1', 's:status']);
+  const cables = (z) => it.cables(z).map(({ from, port, to }) => `${from}/${port}>${to}`);
+  assert.deepEqual(cables('s').sort(), ['f/0>g', 'f/0>s:status', 'f/1>s:out:0', 'g/0>s:out:1', 's:in:0/0>f', 's:in:0/0>s:out:0'].sort());
+  it.move(['s:out:1', 'f'], 20, 40);
+  assert.deepEqual([get(it, 's').out[1].x, get(it, 's').out[1].y, get(it, 'f').x, get(it, 's').out[0].x], [320, 120, 120, 300]);
+  it.undo();
+  assert.equal(it.changes(), 0);
+
+  // Con un cable en cada sentido, y el directo, con el id de la plantilla.
+  it.connect('s:in:0', 0, 'g');
+  it.connect('s:in:0', 0, 's:out:1');
+  it.connect('g', 0, 's:status');
+  it.connect('g', 0, 's:status');
+  assert.deepEqual(get(it, 's').in[0].wires, [{ id: 'f' }, { id: 'g' }]);
+  assert.deepEqual(get(it, 's').out[1].wires, [{ id: 'g', port: 0 }, { id: 's', port: 0 }]);
+  assert.deepEqual(get(it, 's').status.wires, [{ id: 'f', port: 0 }, { id: 'g', port: 0 }]);
+  it.remove([], [{ from: 's:in:0', port: 0, to: 's:out:1' }]);
+  it.remove([], [{ from: 's:in:0', port: 0, to: 'g' }]);
+  it.remove([], [{ from: 'g', port: 0, to: 's:status' }]);
+  assert.deepEqual(get(it, 's'), SUBFLOW[0]);
+});
+
+test('intercalar un nodo en un cable de la entrada o de una salida', () => {
+  const it = model(...SUBFLOW);
+  it.splice({ ...node('n', [[]]), z: 's' }, { from: 'f', port: 1, to: 's:out:0' });
+  assert.deepEqual([get(it, 'f').wires, get(it, 's').out[0].wires], [[['g'], ['n']], [{ id: 's', port: 0 }, { id: 'n', port: 0 }]]);
+  it.undo();
+  assert.equal(it.changes(), 0);
+  it.splice({ ...node('n', [[]]), z: 's' }, { from: 's:in:0', port: 0, to: 's:out:0' });
+  assert.deepEqual([get(it, 's').in[0].wires, get(it, 's').out[0].wires], [[{ id: 'f' }, { id: 'n' }], [{ id: 'f', port: 1 }, { id: 'n', port: 0 }]]);
+});
+
+test('borrar un nodo de dentro quita sus cables con la entrada, las salidas y el estado', () => {
+  const it = model(...SUBFLOW);
+  it.remove(['f']);
+  const { in: [input], out, status } = get(it, 's');
+  assert.deepEqual([input.wires, out.map((end) => end.wires), status.wires], [[], [[{ id: 's', port: 0 }], [{ id: 'g', port: 0 }]], []]);
+  it.undo();
+  assert.equal(it.changes(), 0);
+});
+
+test('al quitar una salida, los cables de las instancias siguen a la suya', () => {
+  const outer = [
+    { id: 'o', type: 'subflow', name: 'Fuera', in: [{ x: 1, y: 1, wires: [{ id: 'u3' }] }], out: [{ x: 9, y: 1, wires: [{ id: 'u3', port: 1 }, { id: 'u3', port: 0 }] }] },
+    { ...node('u3', [[], []]), type: 'subflow:s', z: 'o' },
+  ];
+  const it = model(...SUBFLOW, ...outer);
+  it.remove(['s:out:0']);
+  assert.deepEqual([get(it, 'u1').wires, get(it, 'u2').wires, get(it, 'u3').wires], [[['c']], [[]], [[]]]);
+  assert.deepEqual(get(it, 'o').out[0].wires, [{ id: 'u3', port: 0 }]);
+  assert.equal(get(it, 's').out[0].y, 80);
+  it.undo();
+  assert.equal(it.changes(), 0);
+
+  it.setEnds('s', { order: [0, 1, null] }, { out: { x: 300, y: 200 } });
+  assert.deepEqual([get(it, 'u1').wires, get(it, 's').out[2]], [[['b'], ['c'], []], { x: 300, y: 200, wires: [] }]);
+  it.undo();
+
+  // Sin entrada no llega nada a las instancias, tampoco desde otra plantilla, ni hay cable directo.
+  it.setEnds('s', { input: false });
+  assert.deepEqual([get(it, 'a').wires, get(it, 'o').in[0].wires, get(it, 's').in, get(it, 's').out[0].wires], [[[]], [], [], [{ id: 'f', port: 1 }]]);
+  it.undo();
+  it.setEnds('s', { status: false });
+  assert.ok(!('status' in get(it, 's')));
+  it.undo();
+  assert.equal(it.changes(), 0);
+
+  // Y lo elegido junto se quita junto.
+  it.remove(['s:in:0', 's:out:1', 's:status', 'g']);
+  assert.deepEqual([get(it, 's').in, get(it, 's').out.length, get(it, 'a').wires, get(it, 'u1').wires], [[], 1, [[]], [['b']]]);
+  it.undo();
+  assert.equal(it.changes(), 0);
+});
+
+test('al ordenar las reglas de un switch, los cables a las salidas siguen a su regla', () => {
+  const it = model(...SUBFLOW);
+  it.updatePorts('f', {}, [1, 0]);
+  assert.deepEqual([get(it, 's').out[0].wires[0], get(it, 's').status.wires], [{ id: 'f', port: 0 }, [{ id: 'f', port: 1 }]]);
+  it.updatePorts('f', {}, [1]);
+  assert.deepEqual([get(it, 's').out[0].wires, get(it, 's').status.wires], [[{ id: 's', port: 0 }], [{ id: 'f', port: 0 }]]);
+});
+
+test('borrar un subflujo borra sus instancias y los grupos que se quedan vacíos', () => {
+  const it = model(...SUBFLOW, { id: 'gr', type: 'group', z: 't', nodes: ['u2'], x: 0, y: 0, w: 0, h: 0 });
+  it.remove(['s']);
+  assert.deepEqual(it.nodes.map(({ id }) => id), ['t', 'a', 'b', 'c']);
+  assert.deepEqual(get(it, 'a').wires, [[]]);
+  it.undo();
+  assert.equal(it.changes(), 0);
+});
+
+test('un subflujo no se puede meter en sí mismo, ni pegando', () => {
+  const it = model(...SUBFLOW, { id: 'o', type: 'subflow', name: 'Fuera', in: [], out: [] }, { ...node('u3'), type: 'subflow:s', z: 'o' });
+  assert.match(it.loops('s', 's'), /sí mismo/);
+  assert.match(it.loops('o', 's'), /«Fuera» ya contiene a «Medir»/);
+  assert.equal(it.loops('s', 'o'), '');
+  assert.equal(it.loops('s', 't'), '');
+  const before = it.nodes;
+  assert.throws(() => it.import([{ ...node('x'), type: 'subflow:o' }], 's'), /dentro de sí mismo/);
+  assert.equal(it.nodes, before);
+  it.import([{ ...node('x'), type: 'subflow:s' }], 'o');
+  assert.equal(it.instances('s').length, 4);
+});
+
+test('un subflujo nuevo nace vacío y con un nombre libre', () => {
+  const it = model({ id: 's1', type: 'subflow', name: 'Subflujo 4' });
+  const id = it.createSubflow();
+  assert.deepEqual(it.get(id), { id, type: 'subflow', name: 'Subflujo 5', info: '', in: [], out: [] });
+});
+
+test('una plantilla rota no se cae ni cambia al moverla', () => {
+  const broken = { id: 's', type: 'subflow', in: [{ x: 1, y: 1, wires: [{ id: 'nadie' }, null] }, { x: 2, y: 2 }, null], out: [null, { wires: [{ id: 'no', port: 'x' }] }], status: null };
+  const it = model(broken, { ...node('u', [['a'], [], []]), type: 'subflow:otro' }, node('a'));
+  assert.deepEqual(it.endsIn('s').map(({ id }) => id), ['s:in:0', 's:in:1', 's:out:1']);
+  it.move(['a', 's:in:1'], 20, 0);
+  it.move(['a', 's:in:1'], -20, 0);
+  assert.equal(it.changes(), 0);
+  it.remove(['s:in:1']);
+  assert.equal(get(it, 's').in.length, 2);
+  it.remove(['a']);
+  assert.deepEqual(get(it, 's').in[0].wires, [{ id: 'nadie' }, null]);
+});

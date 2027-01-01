@@ -5,6 +5,8 @@
 // volver a la lista anterior, saber qué hay que repintar es comparar
 // referencias y lo que el diseñador no entiende sale como entró.
 
+import { contents, endsOf, instanceType, isTemplate, mapEnds, reorderPorts, setWire, templateOf, unwire, unwireInput } from './subflows.js';
+
 const UNDO_LIMIT = 200;
 /** Cambios seguidos del mismo campo en menos tiempo cuentan como uno (ms). */
 const MERGE_TIME = 1000;
@@ -123,8 +125,9 @@ export class Model {
     this.#set(now);
   }
 
+  /** Un nodo o un extremo (entrada o salida) de un subflujo. */
   get(id) {
-    return this.index.get(id);
+    return this.index.get(id) ?? this.#ends().get(id);
   }
 
   tabs() {
@@ -134,6 +137,95 @@ export class Model {
   /** Lo que se dibuja en una pestaña. */
   inTab(tab) {
     return this.nodes.filter((node) => node.z === tab && typeof node.x === 'number');
+  }
+
+  // ------------------------------------------------------------- Subflujos
+
+  subflows() {
+    return this.nodes.filter(isTemplate);
+  }
+
+  /** Los extremos de todos los subflujos, por su id. */
+  #ends() {
+    if (this.endCache?.nodes !== this.nodes) {
+      this.endCache = { nodes: this.nodes, ends: new Map(this.subflows().flatMap(endsOf).map((end) => [end.id, end])) };
+    }
+    return this.endCache.ends;
+  }
+
+  /** La entrada y las salidas del subflujo abierto; de una pestaña, nada. */
+  endsIn(tab) {
+    return endsOf(this.index.get(tab));
+  }
+
+  /** Los cables de una pestaña o de un subflujo: `{from, port, to}`. */
+  cables(tab) {
+    const ends = this.endsIn(tab);
+    const cables = [...this.inTab(tab), ...ends].flatMap(({ id, wires }) => (wires ?? []).flatMap((targets, port) => targets.map((to) => ({ from: id, port, to }))));
+    return [...cables, ...ends.flatMap(({ id, from }) => from.map((source) => ({ ...source, to: id })))];
+  }
+
+  /** Cuántos puertos de salida de un nodo usan las salidas de su subflujo. */
+  portsToEnds({ id, z }) {
+    return Math.max(0, ...this.endsIn(z).flatMap(({ from }) => from).filter((source) => source.from === id).map(({ port }) => port + 1));
+  }
+
+  /** Si a un nodo le llega o le sale algún cable. */
+  isWired({ id, z }) {
+    return this.cables(z).some(({ from, to }) => from === id || to === id);
+  }
+
+  instances(subflow) {
+    return this.nodes.filter((node) => node.type === instanceType(subflow));
+  }
+
+  /** Por qué no se puede poner una instancia de un subflujo en `z`, o `''`. */
+  loops(subflow, z) {
+    if (subflow === z) return 'un subflujo no puede estar dentro de sí mismo';
+    if (!isTemplate(this.index.get(z)) || !contents(this.nodes, subflow).has(z)) return '';
+    return `«${this.index.get(subflow)?.name ?? ''}» ya contiene a «${this.index.get(z).name ?? ''}», y se contendría a sí mismo`;
+  }
+
+  /** Crea un subflujo vacío y devuelve su id. Como en Node-RED, nace sin entrada ni salidas. */
+  createSubflow() {
+    const used = this.subflows().map(({ name }) => Number(/^Subflujo (\d+)$/.exec(name ?? '')?.[1] ?? 0));
+    const subflow = { id: newId(), type: 'subflow', name: `Subflujo ${Math.max(0, ...used) + 1}`, info: '', in: [], out: [] };
+    this.commit([...this.nodes, subflow]);
+    return subflow.id;
+  }
+
+  /**
+   * Cambia los extremos de un subflujo. `input` y `status` dicen si los hay y
+   * `order`, qué salidas: las posiciones antiguas en su orden nuevo (`null`, una
+   * nueva). Los que se crean se ponen en `at`. Los cables de las instancias
+   * siguen a su salida.
+   */
+  setEnds(id, { input, order, status }, at = {}) {
+    const template = this.index.get(id);
+    const before = { in: Array.isArray(template.in) ? template.in : [], out: Array.isArray(template.out) ? template.out : [] };
+    const fresh = (side) => ({ x: 0, y: 0, ...at[side], wires: [] });
+    const next = { ...template };
+    if (input === true && !before.in.length) next.in = [fresh('in')];
+    if (input === false) next.in = [];
+    if (order) next.out = order.map((old) => (old === null ? fresh('out') : before.out[old]));
+    if (status === true && !template.status) next.status = fresh('status');
+    if (status === false) delete next.status;
+    const instances = new Set(this.instances(id).map((node) => node.id));
+    this.#map((old) => {
+      let node = old.id === id ? next : old;
+      if (isTemplate(node)) {
+        // Un cable directo de la entrada a una salida se va con la entrada.
+        if (node === next && input === false) node = unwire(node, new Set([id]));
+        if (input === false) node = unwireInput(node, instances);
+        if (order) node = reorderPorts(node, instances, order);
+      }
+      if (input === false) {
+        const wires = withoutTargets(node.wires, instances);
+        if (wires !== node.wires) node = { ...node, wires };
+      }
+      if (order && instances.has(node.id)) node = { ...node, wires: order.map((port) => (port === null ? [] : node.wires?.[port] ?? [])) };
+      return same(node, old) ? old : node;
+    });
   }
 
   // ---------------------------------------------------------------- Grupos
@@ -183,6 +275,7 @@ export class Model {
 
   /** Lo que se puede agrupar de una selección (`nodes`) o por qué no se puede (`problem`). */
   sameLevel(ids) {
+    if ([...ids].some((id) => this.#ends().has(id))) return { problem: 'la entrada y las salidas de un subflujo no van en grupos' };
     const nodes = this.outermost(ids).map((id) => this.index.get(id)).filter((node) => typeof node?.x === 'number');
     if (!nodes.length) return { problem: 'no hay nodos elegidos' };
     if (nodes.some((node) => node.z !== nodes[0].z)) return { problem: 'no son de la misma pestaña' };
@@ -421,17 +514,46 @@ export class Model {
   move(ids, dx, dy, key = null) {
     if (!dx && !dy) return;
     const all = this.expand(ids);
-    this.#map((node) => (all.has(node.id) && typeof node.x === 'number' ? { ...node, x: node.x + dx, y: node.y + dy } : node), key, all);
+    const shifted = (node) => ({ ...node, x: (Number(node.x) || 0) + dx, y: (Number(node.y) || 0) + dy });
+    const ends = new Map();
+    for (const id of all) {
+      const end = this.#ends().get(id);
+      if (end) ends.set(end.z, [...ends.get(end.z) ?? [], end]);
+    }
+    this.#map((node) => {
+      if (ends.has(node.id)) return mapEnds(node, (end, side, i) => (ends.get(node.id).some((other) => other.side === side && other.i === i) ? shifted(end) : end));
+      return all.has(node.id) && typeof node.x === 'number' ? shifted(node) : node;
+    }, key, all);
   }
 
   /**
    * Borra nodos, cables que iban a ellos y referencias en enlaces, grupos y
    * ámbitos. Un grupo se borra con lo que contiene, y desaparece si se queda vacío.
+   * Un subflujo se borra con sus instancias.
    */
   remove(ids, wires = []) {
+    this.together(() => {
+      this.#remove(ids, wires);
+      const ends = [...ids].map((id) => this.#ends().get(id)).filter(Boolean);
+      for (const z of new Set(ends.map((end) => end.z))) {
+        const gone = (side, i = 0) => ends.some((end) => end.z === z && end.side === side && end.i === i);
+        const template = this.index.get(z);
+        // Un fichero roto puede traer más de una entrada: solo se usa la primera.
+        const inputs = (template.in ?? []).filter((_, i) => !gone('in', i));
+        if (inputs.length && inputs.length !== template.in.length) this.update(z, { in: inputs });
+        const outputs = (template.out ?? []).map((_, i) => i);
+        this.setEnds(z, {
+          ...(!inputs.length && gone('in') ? { input: false } : {}), ...(gone('status') ? { status: false } : {}),
+          ...(outputs.some((i) => gone('out', i)) ? { order: outputs.filter((i) => !gone('out', i)) } : {}),
+        });
+      }
+    });
+  }
+
+  #remove(ids, wires) {
     const gone = this.expand(ids);
-    for (const node of this.nodes) if (node.type === 'tab' && gone.has(node.id)) {
-      for (const inside of this.nodes) if (inside.z === node.id) gone.add(inside.id);
+    for (const node of this.nodes) if (['tab', 'subflow'].includes(node.type) && gone.has(node.id)) {
+      for (const inside of this.nodes) if (inside.z === node.id || templateOf(inside) === node.id) gone.add(inside.id);
     }
     const { inside } = this.#groups();
     const emptied = () => [...inside].find(([group, list]) => !gone.has(group) && list.length && list.every((id) => gone.has(id)));
@@ -440,9 +562,13 @@ export class Model {
     for (const node of this.nodes) {
       if (gone.has(node.id)) continue;
       let next = node;
+      if (isTemplate(node)) {
+        next = unwire(node, gone);
+        for (const wire of wires) next = setWire(next, wire, false);
+      }
       let targets = withoutTargets(node.wires, gone);
       for (const wire of wires) {
-        if (wire.from !== node.id || !targets[wire.port]?.includes(wire.to)) continue;
+        if (wire.from !== node.id || !targets?.[wire.port]?.includes(wire.to)) continue;
         targets = targets.map((port, i) => (i === wire.port ? port.filter((id) => id !== wire.to) : port));
       }
       if (targets !== node.wires) next = { ...next, wires: targets };
@@ -466,12 +592,26 @@ export class Model {
   }
 
   connect(from, port, to) {
+    if (this.#ends().has(from) || this.#ends().has(to)) {
+      const { z } = this.get(from);
+      this.#map((node) => (node.id === z ? setWire(node, { from, port, to }, true) : node));
+      return;
+    }
     this.#map((node) => (node.id === from ? Model.#connected(node, port, to) : node));
   }
 
   /** Mete un nodo (nuevo o ya existente) en medio de un cable. */
   splice(node, { from, port, to }) {
     const exists = this.index.has(node.id);
+    if (this.#ends().has(from) || this.#ends().has(to)) {
+      this.together(() => {
+        this.commit(exists ? this.nodes.map((old) => (old.id === node.id ? node : old)) : [...this.nodes, node]);
+        this.#remove([], [{ from, port, to }]);
+        this.connect(from, port, node.id);
+        this.connect(node.id, 0, to);
+      });
+      return;
+    }
     const nodes = this.nodes.map((old) => {
       if (old.id === node.id) return Model.#connected(node, 0, to);
       if (old.id !== from) return old;
@@ -485,12 +625,14 @@ export class Model {
 
   /**
    * Cambia una lista que tiene una salida por elemento: los cables siguen a su
-   * regla. `order` son las posiciones antiguas en su orden nuevo (`null`, regla nueva).
+   * regla, también los que van a una salida del subflujo. `order` son las
+   * posiciones antiguas en su orden nuevo (`null`, regla nueva).
    */
   updatePorts(id, patch, order) {
-    this.#map((node) => (node.id === id
-      ? { ...node, ...patch, wires: order.map((old) => (old === null ? [] : node.wires?.[old] ?? [])) }
-      : node));
+    this.#map((node) => {
+      if (node.id === id) return { ...node, ...patch, wires: order.map((old) => (old === null ? [] : node.wires?.[old] ?? [])) };
+      return isTemplate(node) ? reorderPorts(node, new Set([id]), order) : node;
+    });
   }
 
   /** Los nodos elegidos como JSON que también se puede importar en Node-RED. */
@@ -550,7 +692,10 @@ export class Model {
       const links = OTHER_END[node.type] ? ends(node) : [];
       return links.length ? { ...node, links: [...node.links ?? [], ...links] } : node;
     });
-    this.commit([...nodes, ...added]);
+    const all = [...nodes, ...added];
+    const loop = added.find((node) => templateOf(node) !== null && (templateOf(node) === node.z || contents(all, templateOf(node)).has(node.z)));
+    if (loop) throw new Error('un subflujo quedaría dentro de sí mismo');
+    this.commit(all);
     return this.outermost(added.filter((node) => drawn(node) && node.z === tab).map((node) => node.id));
   }
 }

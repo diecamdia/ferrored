@@ -6,6 +6,7 @@ import { ask, h } from './dom.js';
 import { styleFields } from './groups.js';
 import { ICONS, build, choices, descendants, isPanelConfig, isPanelNode, lastOrder, reorder, tabsOf, title, tree } from './panels.js';
 import { newId } from './model.js';
+import { templateOf } from './subflows.js';
 import { variablesField } from './variables.js';
 
 const TYPES = {
@@ -65,12 +66,13 @@ function normalize(values, fields) {
 }
 
 export class Form {
-  constructor(element, model, catalog, canvas, { groups, removeTab, reveal, credentials }) {
+  constructor(element, model, catalog, canvas, { groups, subflows, removeTab, reveal, credentials }) {
     this.element = element;
     this.model = model;
     this.catalog = catalog;
     this.canvas = canvas;
     this.groups = groups;
+    this.subflows = subflows;
     this.removeTab = removeTab;
     this.reveal = reveal;
     this.fetchCredentials = credentials;
@@ -130,7 +132,7 @@ export class Form {
     this.refresh();
   }
 
-  /** El nodo del que se enseña el formulario: el elegido o, si no, la pestaña. */
+  /** El nodo del que se enseña el formulario: el elegido o, si no, la pestaña o el subflujo abierto. */
   #target() {
     if (this.panel) return this.model.get(this.panel) ?? null;
     if (this.canvas.selected.size > 1) return null;
@@ -158,9 +160,23 @@ export class Form {
     this.render();
   }
 
+  /** Los controles para quien rellena una parte del formulario. */
+  #controls() {
+    return {
+      labelled: (...args) => this.#labelled(...args), color: (...args) => this.#color(...args), text: (...args) => this.#text(...args),
+      check: (...args) => this.#check(...args), select: (...args) => this.#select(...args), code: (...args) => this.#code(...args),
+      rows: (...args) => this.#rows(...args), typed: (...args) => this.#typed(...args), remove: (...args) => this.#deleteButton(...args),
+    };
+  }
+
+  /** Si lo que se enseña depende de los subflujos: la pestaña, una plantilla, un extremo o una instancia. */
+  #aboutSubflows(node) {
+    return !node || node.side || ['tab', 'subflow'].includes(node.type) || templateOf(node) !== null;
+  }
+
   /** De lo que depende lo que se enseña: el nodo o, en el árbol, todos los suyos. */
   #state(node) {
-    if (this.panel !== 'tree') return `${settings(node ?? {})}${JSON.stringify([this.groups.state(), this.canvas.selected.size ? null : this.#groupNames()])}`;
+    if (this.panel !== 'tree') return `${settings(node ?? {})}${JSON.stringify([this.groups.state(), this.canvas.selected.size ? null : this.#groupNames(), this.#aboutSubflows(node) ? this.subflows.state() : null])}`;
     return JSON.stringify(this.model.nodes.filter(isPanelNode).map(settings));
   }
 
@@ -179,9 +195,13 @@ export class Form {
     if (!node) content = this.#several();
     else if (node.type === 'tab') content = this.#tab(node);
     else if (node.type === 'group') content = this.#group(node);
+    else if (node.side) content = this.subflows.end(node, this.#controls());
+    else if (node.type === 'subflow') content = this.subflows.template(node, this.#controls(), (patch) => this.#save(node.id, patch));
     else content = this.#node(node);
-    const links = this.panel ? null : this.groups.links();
-    this.element.replaceChildren(...[this.panel && this.#back(), h('fieldset', { disabled: this.model.readOnly }, content), links].filter(Boolean));
+    const links = this.panel ? [] : [
+      node?.type === 'subflow' && this.subflows.ends(node), this.groups.links(), !this.canvas.selected.size && node?.type !== 'subflow' && this.subflows.links(),
+    ];
+    this.element.replaceChildren(...[this.panel && this.#back(), node && this.subflows.opener(node), h('fieldset', { disabled: this.model.readOnly }, content), ...links].filter(Boolean));
     if (focused) this.element.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
   }
 
@@ -275,10 +295,7 @@ export class Form {
   }
 
   #group(group) {
-    const controls = {
-      labelled: (...args) => this.#labelled(...args), color: (...args) => this.#color(...args),
-      check: (...args) => this.#check(...args), select: (...args) => this.#select(...args),
-    };
+    const controls = this.#controls();
     const count = [...this.model.expand([group.id])].filter((id) => this.model.get(id).type !== 'group').length;
     return [
       h('h2', {}, 'Grupo'),
@@ -306,12 +323,11 @@ export class Form {
   }
 
   #variables(tab) {
-    const controls = { rows: (...args) => this.#rows(...args), text: (...args) => this.#text(...args), typed: (...args) => this.#typed(...args) };
     const stored = () => {
       this.#stored(tab);
       return this.stored.get(tab.id) ?? null;
     };
-    const { element, check } = variablesField(() => this.model.get(tab.id), stored, controls, (patch, rebuild) => this.#save(tab.id, patch, rebuild));
+    const { element, check } = variablesField(() => this.model.get(tab.id), stored, this.#controls(), (patch, rebuild) => this.#save(tab.id, patch, rebuild));
     this.waiting.push({ check });
     return element;
   }
@@ -319,7 +335,8 @@ export class Form {
   #node(node) {
     const description = node.type === 'comment' ? COMMENT : this.catalog.get(node.type);
     const json = this.asJson || !description;
-    const known = this.catalog.runs(node) || node.type.startsWith('subflow:');
+    const instance = templateOf(node) !== null;
+    const known = instance || this.catalog.runs(node);
     // A los nodos de versiones viejas les faltan campos: los de serie. `inject`,
     // `debug` y compañía sin un campo no siempre hacen lo que uno nuevo.
     const values = { ...(['comunes', 'proceso'].includes(description?.category) ? {} : description?.defaults), ...node };
@@ -328,7 +345,7 @@ export class Form {
       .map((field) => this.#field(field, values, 'n', store, description, node));
     const folded = json ? [] : controls(true).filter(Boolean);
     return [
-      h('h2', {}, node.type === 'comment' ? 'comentario' : node.type),
+      ...(instance ? this.subflows.instance(node) : [h('h2', {}, node.type === 'comment' ? 'comentario' : node.type)]),
       description ? h('p', { className: 'ayuda' }, description.help) : null,
       description?.warning ? h('p', { className: 'formulario-aviso' }, description.warning) : null,
       known ? null : h('p', { className: 'ayuda' }, 'ferrored no tiene este tipo de nodo: lo conserva, pero no lo ejecuta.'),
@@ -808,11 +825,11 @@ export class Form {
   #scope(field, node, save) {
     const scope = field.only ? [node.scope ?? []].flat() : node.scope;
     const mode = Array.isArray(scope) ? 'nodes' : scope === 'group' ? 'group' : 'all';
-    const select = this.#select('n.scope', mode, [['all', 'Toda la pestaña'], ['group', 'Los de su mismo grupo'], ['nodes', 'Los nodos elegidos']],
+    const select = this.#select('n.scope', mode, [['all', this.model.get(node.z)?.type === 'subflow' ? 'Todo el subflujo' : 'Toda la pestaña'], ['group', 'Los de su mismo grupo'], ['nodes', 'Los nodos elegidos']],
       (next) => save({ [field.name]: { all: null, group: 'group', nodes: [] }[next] }, true));
     const candidates = this.model.inTab(node.z).filter((other) => !['catch', 'status', 'complete', 'comment', 'group', 'junction'].includes(other.type));
     return h('div', {}, field.only ? h('span', { className: 'titulo' }, field.label) : this.#labelled(field.label, select),
-      mode === 'nodes' && !candidates.length ? h('p', { className: 'ayuda' }, 'Todavía no hay otros nodos en la pestaña.') : null,
+      mode === 'nodes' && !candidates.length ? h('p', { className: 'ayuda' }, 'Todavía no hay otros nodos aquí.') : null,
       mode === 'nodes' ? h('div', { className: 'eleccion' }, candidates.map((other) =>
         this.#check(`scope.${other.id}`, `${this.catalog.label(other, this.model)}${other.name ? ` (${other.type})` : ''}`, scope.includes(other.id), (checked) => {
           const now = [this.model.get(node.id).scope ?? []].flat();

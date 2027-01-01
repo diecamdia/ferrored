@@ -87,7 +87,7 @@ export class Groups {
     const link = (id, label) => h('button', { type: 'button', className: 'volver', onclick: () => canvas.reveal(id) }, label);
     if (!canvas.selected.size) {
       const groups = model.inTab(canvas.tab).filter((node) => node.type === 'group');
-      return groups.length ? h('nav', { ariaLabel: 'Grupos de la pestaña' }, h('span', { className: 'titulo' }, 'Grupos'),
+      return groups.length ? h('nav', { ariaLabel: model.get(canvas.tab)?.type === 'subflow' ? 'Grupos del subflujo' : 'Grupos de la pestaña' }, h('span', { className: 'titulo' }, 'Grupos'),
         groups.map((group) => link(group.id, group.name || 'Sin nombre'))) : null;
     }
     const { parent } = this.state();
