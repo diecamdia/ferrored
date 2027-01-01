@@ -138,6 +138,7 @@ la vez, varios hilos.
 | `ui-control` | con la feature `panel`: ir a una página, a la siguiente o a la anterior, volver a cargarla, abrir otra dirección, abrir y cerrar ventanas, y enseñar, esconder, habilitar o deshabilitar páginas, pestañas (`pageTabs`), grupos y widgets, con `msg.payload` o con acciones; en todas las pantallas o en la de `msg._client.socketId`; a la salida, cuándo se conecta, se va o cambia de página o de pestaña cada una | sucesos «clients» |
 | `ui-event` | con la feature `panel`: `$pageview` y `$pageleave` de cada pantalla, con la página y la consulta de su dirección | |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante |
+| `ui-led` | con la feature `panel`: una luz con un color para cada valor (texto, número, sí o no, JSON o bytes), redonda o cuadrada, borde, resplandor y texto a un lado; es el de `@flowfuse/node-red-dashboard-2-ui-led` 1.1.1 | |
 | `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas), puntos, tarta, rosquilla e histograma (por tramos o por categorías); eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | `chartOptions` y `msg.ui_update` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
@@ -1703,7 +1704,7 @@ cargo run --features panel -- examples/panel.json   # http://localhost:1880/dash
 ```
 
 Son los nodos `ui-*` de Dashboard 2 de FlowFuse
-(`@flowfuse/node-red-dashboard` 1.41.0), con sus mismos campos: un panel hecho
+(`@flowfuse/node-red-dashboard` 1.41.0) y su `ui-led`, con sus mismos campos: un panel hecho
 en Node-RED se abre en ferrored sin tocar su JSON, y al revés. La página es
 propia (carpeta `panel/`, JavaScript sin compilación, dentro del binario). Su
 única dependencia es [uPlot](https://github.com/leeoniya/uPlot) 1.6.32 (MIT),
@@ -1792,7 +1793,7 @@ apretado, la orden de soltar no llega.
 
 - El texto se enseña siempre como texto. Dashboard 2 interpreta el HTML de los
   mensajes, así que quien publique en un tema MQTT puede cambiar la página.
-- `ui-template` y los widgets de terceros no están: su sitio lo ocupa un
+- `ui-template` y los widgets de terceros, salvo `ui-led`, no están: su sitio lo ocupa un
   recuadro que dice qué nodo falta, y el resto del panel funciona.
 - Las opciones que solo cambian el aspecto y no están soportadas (iconos, clases
   CSS, estilos de navegación) no impiden el despliegue: avisan en el
@@ -1843,6 +1844,11 @@ apretado, la orden de soltar no llega.
   10 000 caracteres como mucho. Los más viejos que los últimos 50 ya no se pueden
   contestar.
 - `ui-progress` admite un número escrito como texto; Dashboard 2 se queda a cero.
+- `ui-led` dice su valor también como texto (al pasar por encima y en los
+  lectores de pantalla) y admite `msg.ui_update`, que el de FlowFuse no tiene.
+  Sin `msg.payload` sigue como estaba; allí se pone gris. Un texto o un objeto de
+  más de 10 000 caracteres no se compara: se queda gris y avisa.
+  `allowColorForValueInMessage` se conserva y no hace nada, igual que allí.
 - Un `msg.payload` que no es ninguna de las opciones da un aviso. Como en
   Dashboard 2, el grupo de botones se queda sin marcar y los demás no cambian.
 - Los valores de un interruptor o un botón que salen del contexto se leen al

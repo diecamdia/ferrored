@@ -2318,3 +2318,85 @@ async fn widgets_inside_subflows_go_to_the_group_of_each_instance() {
 fn inner_without_group() -> Value {
     text("sub-text", json!({"z": "sub", "group": "${NO_EXISTE_FERRORED}"}))
 }
+
+#[tokio::test]
+async fn a_led_has_the_color_of_its_value() {
+    let states = json!([
+        {"value": "marcha", "valueType": "str", "color": "green"},
+        {"value": "2", "valueType": "num", "color": "blue"},
+        {"value": true, "valueType": "bool", "color": "lime"},
+        {"value": "{\"a\": 1, \"b\": [2]}", "valueType": "json", "color": "pink"},
+        {"value": "[1, 2]", "valueType": "bin", "color": "red"},
+        {"value": "true", "valueType": "str", "color": "gold"},
+    ]);
+    let flow = input("ui-led", json!({"states": states, "shape": "square"}));
+    let mut server = start(flow.clone(), PanelSettings::default()).await;
+    let props = server.described().await;
+    assert_eq!(
+        (&props["shape"], &props["glow"], &props["border"]),
+        (&json!("square"), &json!(true), &json!(true))
+    );
+    assert_eq!(server.shown().await, Value::Null);
+    for (payload, color) in [
+        (variant!("marcha"), json!("green")),
+        (variant!(2.0), json!("blue")),
+        (variant!(true), json!("lime")),
+        (variant!("true"), json!("gold")),
+        (variant!({"b": [2.0], "a": 1}), json!("pink")),
+        (ferrored::Variant::bytes(vec![1, 2]), json!("red")),
+        (variant!([1, 2]), json!("red")),
+        (variant!("2"), Value::Null),
+        (variant!(null), Value::Null),
+    ] {
+        server.send("w", payload.clone()).await;
+        // El mensaje sigue igual.
+        assert_eq!(server.arrival().await.get("payload"), Some(&payload));
+        assert_eq!(server.shown().await["color"], color, "{payload:?}");
+    }
+    // Sin payload no cambia.
+    server.send("w", variant!(true)).await;
+    server.message(json!({"enabled": false})).await;
+    let shown = server.shown().await;
+    assert_eq!(
+        (&shown["value"], &shown["color"], &shown["enabled"]),
+        (&json!(true), &json!("lime"), &json!(false))
+    );
+
+    // Cambiar los estados cambia el color de lo que ya había.
+    let states = json!([{"value": true, "valueType": "bool", "color": "navy"}]);
+    server
+        .message(json!({"ui_update": {"states": states, "label": "Motor"}}))
+        .await;
+    let shown = server.shown().await;
+    assert_eq!(shown["color"], "navy");
+    assert_eq!(shown["props"]["label"], "Motor");
+    let bad = json!([{"value": "x", "valueType": "num", "color": "red"}]);
+    server.message(json!({"ui_update": {"states": bad}})).await;
+    assert_eq!(server.shown().await["color"], "navy");
+    server.redeploy(flow).await;
+    assert_eq!(server.shown().await["color"], "navy");
+
+    let long = "x".repeat(20_000);
+    server.send("w", long.as_str().into()).await;
+    server.arrival().await;
+    let shown = server.shown().await;
+    assert_eq!(shown["color"], Value::Null);
+    assert!(shown["value"].as_str().unwrap().chars().count() < 10_010);
+}
+
+#[tokio::test]
+async fn a_led_needs_fixed_values() {
+    for (value, kind) in [("x", "num"), ("{", "json"), ("nivel", "flow"), ("a", "msg")] {
+        let states = json!([{"value": value, "valueType": kind, "color": "red"}]);
+        let flow = input("ui-led", json!({"states": states}));
+        let settings = HttpSettings {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            ..HttpSettings::default()
+        };
+        assert!(try_start(&settings, &flow).is_err(), "{kind}");
+    }
+    // Sin estados, los de serie.
+    let mut server = start(input("ui-led", json!({})), PanelSettings::default()).await;
+    server.feed(json!([false])).await;
+    assert_eq!(server.shown().await["color"], "#FF0000");
+}

@@ -10,6 +10,7 @@ import { button, slider, toggle } from './controls.js';
 import { h } from './dom.js';
 import { form } from './form.js';
 import { gauge } from './gauge.js';
+import { led } from './led.js';
 import { numberInput, textInput } from './inputs.js';
 import { pie } from './pie.js';
 import { progress } from './progress.js';
@@ -60,6 +61,7 @@ const WIDGETS = {
   'ui-number-input': numberInput,
   'ui-form': form,
   'ui-gauge': gauge,
+  'ui-led': led,
   'ui-chart': (props, context) => (['pie', 'doughnut'].includes(props.kind) ? pie : chart)(props, context),
   'ui-table': table,
   'ui-progress': progress,

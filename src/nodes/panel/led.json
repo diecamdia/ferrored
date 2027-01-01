@@ -1,0 +1,98 @@
+{
+  "type": "ui-led",
+  "category": "paneles",
+  "icon": "M6 13V8.5a4 4 0 0 1 8 0V13zM4.5 13h11M8 13v4M12 13v4M10 1v1.5M3 4l1.2 1.2M17 4l-1.2 1.2",
+  "caption": "label",
+  "inputs": 1,
+  "outputs": 0,
+  "help": "Una luz con un color para cada valor de msg.payload.",
+  "defaults": {
+    "name": "",
+    "group": "",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "label": "led",
+    "labelPlacement": "left",
+    "labelAlignment": "left",
+    "states": [
+      { "color": "#FF0000", "value": false, "valueType": "bool" },
+      { "color": "#00FF00", "value": true, "valueType": "bool" }
+    ],
+    "allowColorForValueInMessage": false,
+    "shape": "circle",
+    "showBorder": true,
+    "showGlow": true
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    { "name": "label", "label": "Texto", "kind": "text" },
+    {
+      "name": "states",
+      "label": "Colores",
+      "kind": "list",
+      "item": { "color": "#0D74CE", "value": "", "valueType": "str" },
+      "fields": [
+        {
+          "name": "value",
+          "label": "Si msg.payload es",
+          "kind": "typed",
+          "typeName": "valueType",
+          "types": ["str", "num", "bool", "json", "bin"],
+          "native": true
+        },
+        { "name": "color", "label": "Color", "kind": "color" }
+      ]
+    },
+    {
+      "name": "shape",
+      "label": "Forma",
+      "kind": "select",
+      "options": [["circle", "Redonda"], ["square", "Cuadrada"]]
+    },
+    {
+      "name": "labelPlacement",
+      "label": "El texto va",
+      "kind": "select",
+      "options": [["left", "A la izquierda"], ["right", "A la derecha"]],
+      "more": true
+    },
+    {
+      "name": "labelAlignment",
+      "label": "Alineación del texto",
+      "kind": "select",
+      "options": [["left", "A la izquierda"], ["center", "En el centro"], ["right", "A la derecha"]],
+      "more": true
+    },
+    { "name": "showBorder", "label": "Borde", "kind": "bool", "more": true },
+    { "name": "showGlow", "label": "Resplandor", "kind": "bool", "more": true },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}
