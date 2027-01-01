@@ -5,8 +5,12 @@
 //! las devuelve nunca al editor. ferrored las lee dentro de cada nodo de
 //! flows.json (`"credentials": {...}`), así que aquí se quitan al enviar los
 //! flujos al editor y se vuelven a poner al recibirlos.
+//!
+//! En una pestaña o un grupo, `credentials` tiene los valores de sus variables
+//! de tipo `cred`, con el nombre que les haya puesto el usuario: ahí todo es
+//! secreto, y lo que ya no corresponde a ninguna variable se borra.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -29,41 +33,65 @@ pub fn revision(flows: &[Value]) -> String {
 
 /// Los flujos sin credenciales, para enviarlos al editor.
 pub fn without_credentials(flows: &[Value]) -> Vec<Value> {
+    let mut flows = flows.to_vec();
+    for map in flows.iter_mut().filter_map(Value::as_object_mut) {
+        map.remove("credentials");
+        take_inline_credentials(map);
+    }
     flows
-        .iter()
-        .map(|node| match node {
-            Value::Object(map) if map.contains_key("credentials") => {
-                let mut map = map.clone();
-                map.remove("credentials");
-                Value::Object(map)
-            }
-            other => other.clone(),
-        })
-        .collect()
+}
+
+/// Si las credenciales de un nodo son los valores de sus variables `cred`.
+fn holds_variables(node: &Map<String, Value>) -> bool {
+    let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
+    matches!(kind, "tab" | "group" | "subflow" | "global-config") || kind.starts_with("subflow:")
+}
+
+/// Las variables `cred` que declara un nodo.
+fn credential_variables(node: &mut Map<String, Value>) -> impl Iterator<Item = &mut Map<String, Value>> {
+    let list = match holds_variables(node) {
+        true => node.get_mut("env").and_then(Value::as_array_mut),
+        false => None,
+    };
+    list.into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+        .filter(|var| var.get("type").and_then(Value::as_str) == Some("cred"))
+}
+
+/// Quita, y devuelve, los valores de variables `cred` escritos a mano en `env`
+/// en vez de en `credentials`: tampoco pueden salir de aquí.
+fn take_inline_credentials(node: &mut Map<String, Value>) -> Map<String, Value> {
+    let mut found = Map::new();
+    for var in credential_variables(node) {
+        let value = var.remove("value").filter(|v| !is_blank(v));
+        if let Some((name, value)) = var.get("name").and_then(Value::as_str).zip(value) {
+            found.insert(name.to_string(), value);
+        }
+    }
+    found
+}
+
+fn is_blank(value: &Value) -> bool {
+    value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty())
 }
 
 /// Pone en los flujos que llegan del editor las credenciales que ya había:
 /// el editor solo manda las que han cambiado, y en lugar de una contraseña
 /// sin cambios manda `__PWRD__`.
 pub fn merge_credentials(new: &mut [Value], old: &[Value]) {
-    let old: HashMap<&str, &Map<String, Value>> = old
+    let mut old: HashMap<String, Map<String, Value>> = old
         .iter()
-        .filter_map(|node| {
-            let id = node.get("id")?.as_str()?;
-            Some((id, node.get("credentials")?.as_object()?))
-        })
+        .filter_map(|node| Some((node.get("id")?.as_str()?.to_string(), saved_credentials(node))))
         .collect();
     for node in new.iter_mut() {
         let Some(map) = node.as_object_mut() else {
             continue;
         };
-        let previous = map
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| old.get(id))
-            .map(|c| (*c).clone());
-        let sent = map.remove("credentials");
+        let previous = map.get("id").and_then(Value::as_str).and_then(|id| old.remove(id));
         let mut merged = previous.unwrap_or_default();
+        let sent = map.remove("credentials");
+        merged.extend(take_inline_credentials(map));
         if let Some(Value::Object(sent)) = sent {
             for (key, value) in sent {
                 if key.starts_with("has_") || value.as_str() == Some(UNCHANGED_PASSWORD) {
@@ -72,27 +100,43 @@ pub fn merge_credentials(new: &mut [Value], old: &[Value]) {
                 merged.insert(key, value);
             }
         }
+        if matches!(map.get("type").and_then(Value::as_str), Some("tab" | "group")) {
+            let names: HashSet<String> = credential_variables(map)
+                .filter_map(|var| Some(var.get("name")?.as_str()?.to_string()))
+                .collect();
+            merged.retain(|name, value| names.contains(name) && !is_blank(value));
+        }
         if !merged.is_empty() {
             map.insert("credentials".to_string(), Value::Object(merged));
         }
     }
 }
 
+/// Todas las credenciales de un nodo tal como está guardado.
+fn saved_credentials(node: &Value) -> Map<String, Value> {
+    let Some(mut node) = node.as_object().cloned() else {
+        return Map::new();
+    };
+    let mut all = take_inline_credentials(&mut node);
+    if let Some(Value::Object(saved)) = node.remove("credentials") {
+        all.extend(saved);
+    }
+    all
+}
+
 /// Las credenciales de un nodo como las ve el editor: `has_<campo>` dice si
 /// hay valor y los campos secretos no se envían. `shown` dice de qué otros
-/// campos se envía el valor.
+/// campos se envía el valor. De una variable `cred`, nunca.
 pub fn safe_credentials(flows: &[Value], id: &str, shown: impl Fn(&str) -> bool) -> Value {
-    let credentials = flows
+    let node = flows
         .iter()
-        .find(|node| node.get("id").and_then(Value::as_str) == Some(id))
-        .and_then(|node| node.get("credentials"))
-        .and_then(Value::as_object);
+        .find(|node| node.get("id").and_then(Value::as_str) == Some(id));
+    let all_secret = node.and_then(Value::as_object).is_some_and(holds_variables);
     let mut safe = Map::new();
-    for (key, value) in credentials.into_iter().flatten() {
-        let present = !value.is_null() && value.as_str() != Some("");
-        safe.insert(format!("has_{key}"), Value::Bool(present));
-        if !is_secret(key) && shown(key) {
-            safe.insert(key.clone(), value.clone());
+    for (key, value) in node.map(saved_credentials).unwrap_or_default() {
+        safe.insert(format!("has_{key}"), Value::Bool(!is_blank(&value)));
+        if !all_secret && !is_secret(&key) && shown(&key) {
+            safe.insert(key, value);
         }
     }
     Value::Object(safe)
