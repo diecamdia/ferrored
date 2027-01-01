@@ -528,6 +528,12 @@ export class Model {
     const created = new Set(ids.values());
     const added = fresh.map((old) => {
       const node = Object.fromEntries(Object.entries(old).map(([key, value]) => [key, texts.has(key) ? value : remap(value)]));
+      // Una credencial escrita a la vista en `env` va con las demás.
+      const plain = Array.isArray(node.env) ? node.env.filter((variable) => variable?.type === 'cred' && variable.value) : [];
+      if (plain.length) {
+        node.credentials = { ...Object.fromEntries(plain.map(({ name, value }) => [name, String(value)])), ...node.credentials };
+        node.env = node.env.map((variable) => (plain.includes(variable) ? { name: variable.name, type: 'cred' } : variable));
+      }
       if (Array.isArray(node.wires)) node.wires = node.wires.map((port) => port.filter((id) => created.has(id)));
       if (drawn(old) && !inside.has(old.z)) {
         node.z = tab;

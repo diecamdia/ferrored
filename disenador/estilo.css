@@ -231,3 +231,6 @@ dialog h2 { font-size: 15px; margin-bottom: 8px; }
   .mensajes > li > div { grid-column: 1 / -1; }
   #formulario { width: auto; max-height: 30vh; border-left: 0; border-top: 1px solid var(--linea); }
 }
+.variables .fila > * + * { margin-top: 6px; }
+.variables small { display: block; color: var(--suave); }
+.variables .fila .problema { color: var(--peligro); }

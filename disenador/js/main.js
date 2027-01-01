@@ -324,7 +324,11 @@ function onPaste(event) {
   if (!text.startsWith('[')) return;
   event.preventDefault();
   try {
+    const known = new Set(model.tabs());
     canvas.select(model.import(JSON.parse(text), canvas.tab, GRID));
+    const empty = model.tabs().filter((tab) => !known.has(tab) && Array.isArray(tab.env)
+      && tab.env.some((variable) => variable?.type === 'cred' && !tab.credentials?.[variable.name]));
+    if (empty.length) toast(`Las credenciales no se copian: escribe las de ${empty.map((tab) => `«${tab.label || 'Sin nombre'}»`).join(', ')} en sus variables de entorno.`);
   } catch (error) {
     toast(`No se puede pegar: ${error.message}`, { error: true });
   }

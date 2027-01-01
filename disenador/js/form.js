@@ -6,6 +6,7 @@ import { ask, h } from './dom.js';
 import { styleFields } from './groups.js';
 import { ICONS, build, choices, descendants, isPanelConfig, isPanelNode, lastOrder, reorder, tabsOf, title, tree } from './panels.js';
 import { newId } from './model.js';
+import { variablesField } from './variables.js';
 
 const TYPES = {
   str: 'texto', num: 'número', bool: 'booleano', json: 'JSON', bin: 'bytes', date: 'fecha y hora',
@@ -298,9 +299,21 @@ export class Form {
       h('h2', {}, 'Pestaña'),
       this.#labelled('Nombre', this.#text('label', tab.label ?? '', (label) => this.#save(tab.id, { label }))),
       this.#check('disabled', 'Desactivada: sus nodos no se ejecutan', tab.disabled === true, (disabled) => this.#save(tab.id, { disabled })),
+      this.#variables(tab),
       this.#labelled('Descripción', this.#code('info', tab.info ?? '', 6, (info) => this.#save(tab.id, { info }))),
       this.#deleteButton('Borrar la pestaña', () => this.removeTab(tab)),
     ];
+  }
+
+  #variables(tab) {
+    const controls = { rows: (...args) => this.#rows(...args), text: (...args) => this.#text(...args), typed: (...args) => this.#typed(...args) };
+    const stored = () => {
+      this.#stored(tab);
+      return this.stored.get(tab.id) ?? null;
+    };
+    const { element, check } = variablesField(() => this.model.get(tab.id), stored, controls, (patch, rebuild) => this.#save(tab.id, patch, rebuild));
+    this.waiting.push({ check });
+    return element;
   }
 
   #node(node) {
@@ -541,13 +554,14 @@ export class Form {
         if (field.credential) shown.push(field.name);
         for (const option of field.kind === 'either' ? field.options : []) collect(option.fields);
       });
-      collect(this.catalog.get(node.type).fields);
+      collect(this.catalog.get(node.type)?.fields ?? []);
       stored.set(node.id, null);
       this.fetchCredentials(node, shown).then((found) => {
         stored.set(node.id, found);
         if (this.stored !== stored || this.shown !== node.id) return;
         // Solo lo que dependía de la respuesta: puede que ya se esté escribiendo en otro campo.
         for (const item of this.waiting) {
+          if (item.check) { item.check(); continue; }
           const next = item.again();
           const focused = item.element.contains(document.activeElement);
           item.element.replaceWith(next);

@@ -1802,6 +1802,11 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
   el nombre y el estilo; `env` e `info` se conservan sin enseñarse. Si el color del
   nombre no se lee sobre su fondo, se dibuja en claro o en oscuro sin cambiar el
   fichero.
+- **Variables de la pestaña**: sin nada elegido, el formulario es el de la
+  pestaña, con la lista de sus [variables de entorno](#variables-de-la-pestaña).
+  Avisa de los nombres repetidos y de los valores que no valen. De una credencial
+  solo se ve si está puesta: no se enseña, no se copia y no va al borrador del
+  navegador, y al cambiarle el nombre hay que volver a escribirla.
 - **Lo que no conoce lo conserva**: los nodos de terceros vuelven al fichero tal
   como estaban.
 

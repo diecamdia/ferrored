@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { Model } from '../js/model.js';
 import { decode, summary } from '../js/debug.js';
 import { Catalog } from '../js/catalog.js';
+import { changeVariable, nameProblem, valueProblem } from '../js/variables.js';
 import { ICONS, build, children, choices, descendants, place, reorder, title } from '../js/panels.js';
 
 const node = (id, wires = [], extra = {}) => ({ id, type: 'function', z: 't', x: 100, y: 100, wires, ...extra });
@@ -394,4 +395,40 @@ test('un fichero con grupos rotos se abre, no se toca y se puede arreglar', () =
   model.ungroup(['g1', 'g2']);
   assert.ok(['a', 'b', 'd'].every((id) => model.parentOf(id) === undefined));
   assert.ok(!model.nodes.some((node) => ['g1', 'g2'].includes(node.id)));
+});
+
+// ---------------------------------------------------------------- Variables de pestaña
+
+test('lo escrito de una credencial sigue a su nombre y no queda en `env`', () => {
+  const start = { env: [{ name: 'CLAVE', type: 'str', value: 'x1' }, { name: 'B', type: 'cred' }], credentials: { B: 'b' } };
+  let now = changeVariable(start, 0, { type: 'cred', value: '' });
+  assert.deepEqual(now, { env: [{ name: 'CLAVE', type: 'cred' }, { name: 'B', type: 'cred' }], credentials: { CLAVE: 'x1', B: 'b' } });
+  now = changeVariable(now, 0, { name: 'API' });
+  assert.deepEqual(now.credentials, { API: 'x1', B: 'b' });
+  // Al pasar por el nombre de otra no se mezclan.
+  const crossed = changeVariable(changeVariable(now, 0, { name: 'B' }), 0, { name: 'B2' });
+  assert.deepEqual(crossed.credentials, { B: 'b' });
+  now = changeVariable(now, 0, { type: 'num', value: '3' });
+  assert.deepEqual(now, { env: [{ name: 'API', type: 'num', value: '3' }, { name: 'B', type: 'cred' }], credentials: { B: 'b' } });
+  assert.equal(changeVariable(now, 1, { type: 'str', value: '' }).credentials, undefined);
+  // «Borrar lo guardado» no pasa a otro nombre.
+  assert.equal(changeVariable({ env: [{ name: 'A', type: 'cred' }], credentials: { A: '' } }, 0, { name: 'C' }).credentials, undefined);
+});
+
+test('los avisos de las variables', () => {
+  const list = ['', 'A', 'A', 'NR_FLOW_ID', 'NR_X', ' B', 'C'].map((name) => ({ name }));
+  assert.deepEqual(list.map((_, i) => Boolean(nameProblem(list, i))), [true, true, true, true, true, true, false]);
+  const good = [['str', ''], ['num', '-2.5e3'], ['bool', 'true'], ['json', '{"a":1}'], ['json', { a: 1 }], ['bin', '[1,2]'], ['env', 'A'], ['cred', undefined]];
+  for (const [type, value] of good) assert.equal(valueProblem({ type, value }), '', `${type} ${value}`);
+  for (const [type, value] of [['num', ''], ['num', '2a'], ['json', '{a}'], ['bin', 'hola'], ['jsonata', '1'], ['raro', '1']]) assert.ok(valueProblem({ type, value }), `${type} ${value}`);
+});
+
+test('una pestaña importada conserva sus variables, con las credenciales aparte', () => {
+  const env = [{ name: 'A', value: 't', type: 'str' }, { name: 'J', value: '$x', type: 'jsonata' }, { name: 'K', value: 'secreta', type: 'cred' }];
+  const it = model();
+  it.import([{ id: 't', type: 'tab', label: 'Dos', env }], 't');
+  const tab = it.tabs()[1];
+  assert.deepEqual(tab.env, [env[0], env[1], { name: 'K', type: 'cred' }]);
+  assert.deepEqual(tab.credentials, { K: 'secreta' });
+  assert.ok(!it.export(new Set([tab.id])).includes('secreta'));
 });
