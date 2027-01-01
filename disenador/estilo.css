@@ -245,3 +245,9 @@ dialog h2 { font-size: 15px; margin-bottom: 8px; }
 .variables .fila > * + * { margin-top: 6px; }
 .variables small { display: block; color: var(--suave); }
 .variables .fila .problema { color: var(--peligro); }
+.variable { padding-left: 9px; border-left: 3px solid transparent; }
+.variable.cambiada { border-left-color: var(--acento); }
+.variable .anadir { padding: 0; }
+.sobrantes { margin: 0; padding: 0; list-style: none; }
+.sobrantes li { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.sobrantes span { flex: 1; overflow-wrap: anywhere; }

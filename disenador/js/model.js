@@ -488,12 +488,12 @@ export class Model {
   }
 
   /** Cambia campos de varios nodos a la vez: `patches` va de id a cambios. */
-  updateAll(patches) {
+  updateAll(patches, key = null) {
     this.#map((node) => {
       const patch = patches.get(node.id);
       if (!patch || Object.entries(patch).every(([k, v]) => k in node && same(node[k], v))) return node;
       return { ...node, ...patch };
-    });
+    }, key);
   }
 
   /** Sustituye un nodo entero (la edición como JSON); el id no cambia. */
