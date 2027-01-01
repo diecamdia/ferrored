@@ -4,6 +4,10 @@
 import { h } from './dom.js';
 
 const LIMIT = 500;
+/** El `level` de los eventos que son errores. */
+const ERROR = 20;
+/** Donde el navegador recuerda si el panel está oculto. */
+const HIDDEN = 'ferrored-depuracion-oculta';
 
 /** El valor de un evento `debug`, según lo codifica ferrored (`encode.rs`). */
 export function decode({ msg, format = '' }) {
@@ -54,8 +58,13 @@ function tree(value) {
 }
 
 export class DebugPanel {
-  /** `reveal(id)` lleva al nodo; `tab()` es la pestaña abierta; `label(id)`, su nombre. */
-  constructor(element, { reveal, tab, label }) {
+  /**
+   * `toggle` es el botón que lo oculta y lo enseña. `reveal(id)` lleva al nodo;
+   * `tab()` es la pestaña abierta; `label(id)`, su nombre.
+   */
+  constructor(element, toggle, { reveal, tab, label }) {
+    this.element = element;
+    this.toggle = toggle;
     this.actions = { reveal, tab, label };
     this.waiting = [];
     this.list = h('ol', { className: 'mensajes', tabIndex: 0, ariaLabel: 'Mensajes de depuración' });
@@ -66,6 +75,48 @@ export class DebugPanel {
       this.list,
     );
     this.clear();
+    toggle.addEventListener('click', () => {
+      this.show(element.hidden);
+      try {
+        if (element.hidden) localStorage.setItem(HIDDEN, '1');
+        else localStorage.removeItem(HIDDEN);
+      } catch { /* sin permiso: vale hasta que se recargue la página */ }
+    });
+    let hidden = false;
+    try { hidden = localStorage.getItem(HIDDEN) !== null; } catch { /* se queda a la vista */ }
+    this.show(!hidden);
+  }
+
+  /** Enseña u oculta el panel. Oculto, los mensajes se siguen guardando. */
+  show(visible) {
+    const { element, list, toggle } = this;
+    if (!visible) {
+      // Oculto, el navegador olvida por dónde iba.
+      this.reading = this.#following() ? null : list.scrollTop;
+      if (element.contains(document.activeElement)) toggle.focus();
+    }
+    element.hidden = !visible;
+    if (visible) list.scrollTop = this.reading ?? list.scrollHeight;
+    this.missed = { messages: 0, errors: 0 };
+    toggle.ariaExpanded = String(visible);
+    this.#announce();
+  }
+
+  /** Dice en el botón lo que ha llegado con el panel oculto. */
+  #announce() {
+    const { messages, errors } = this.missed;
+    const count = (number) => (number > 99 ? '99+' : String(number));
+    const news = [`${messages} ${messages === 1 ? 'mensaje nuevo' : 'mensajes nuevos'}`, errors ? `${errors} con error` : ''];
+    this.toggle.title = messages ? news.filter(Boolean).join(', ') : this.element.hidden ? 'Enseñar la depuración' : 'Ocultar la depuración';
+    this.toggle.ariaLabel = messages ? `Depuración: ${this.toggle.title}` : 'Depuración';
+    this.toggle.replaceChildren(...['Depuración',
+      messages && h('span', { className: 'nuevos' }, count(messages)),
+      errors && h('span', { className: 'nuevos error' }, `⚠ ${count(errors)}`)].filter(Boolean));
+  }
+
+  #following() {
+    const { list } = this;
+    return list.scrollHeight - list.scrollTop - list.clientHeight < 30;
   }
 
   clear() {
@@ -77,13 +128,17 @@ export class DebugPanel {
   add(event) {
     if (!this.waiting.length) requestAnimationFrame(() => this.#flush());
     this.waiting.push({ event, at: new Date() });
+    if (this.element.hidden) {
+      this.missed.messages += 1;
+      if (event.level === ERROR) this.missed.errors += 1;
+    }
     if (this.waiting.length > LIMIT) this.waiting.shift();
   }
 
   #flush() {
     if (!this.waiting.length) return;
     const { list } = this;
-    const following = list.scrollHeight - list.scrollTop - list.clientHeight < 30;
+    const following = this.#following();
     list.querySelector('.nada')?.remove();
     const tab = this.actions.tab();
     list.append(...this.waiting.map(({ event, at }) => this.#row(event, at, tab)));
@@ -91,10 +146,11 @@ export class DebugPanel {
     while (list.childElementCount > LIMIT) list.firstElementChild.remove();
     // Si se está leyendo más arriba, no se mueve.
     if (following) list.scrollTop = list.scrollHeight;
+    if (this.missed.messages) this.#announce();
   }
 
   #row(event, at, tab) {
-    const error = event.level === 20;
+    const error = event.level === ERROR;
     // `path` es pestaña/instancia/…: lo de dentro de un subflujo no está dibujado,
     // así que se señala la instancia.
     const [top = event.z ?? '', instance] = event.path?.split('/') ?? [];

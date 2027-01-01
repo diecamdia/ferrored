@@ -366,7 +366,7 @@ async function main() {
     reveal,
     credentials: (node, shown) => authorized(() => request('GET', `credentials/${encodeURIComponent(node.type)}/${encodeURIComponent(node.id)}?valores=${shown.join()}`)),
   });
-  debug = new DebugPanel($('#depuracion'), {
+  debug = new DebugPanel($('#depuracion'), $('#ver-depuracion'), {
     reveal: (id) => { if (canvas.reveal(id)) refresh(); },
     tab: () => canvas.tab,
     label: (id) => (model.get(id) ? catalog.label(model.get(id), model) : null),

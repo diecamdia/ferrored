@@ -363,6 +363,62 @@ test('el estado y los errores se ven en vivo', async () => {
   assert.deepEqual(problems, []);
 });
 
+test('el panel de depuración se oculta, avisa de lo que llega y se acuerda', async () => {
+  const send = (id, y, wires) => at(id, 'inject', 140, y, { props: [{ p: 'payload' }], payload: id, payloadType: 'str', wires });
+  const { page, problems, shot } = await open([TAB, send('bien', 100, [['d']]), send('mal', 200, [['f']]),
+    at('d', 'debug', 340, 100, { active: true, tosidebar: true, complete: 'payload', targetType: 'msg' }),
+    at('f', 'function', 340, 200, { func: 'throw new Error("ay");', outputs: 1 })]);
+  const panel = page.locator('#depuracion');
+  const toggle = page.locator('#ver-depuracion');
+  const press = (id) => nodeOf(page, id).locator('.boton').click();
+  const canvas = async () => (await page.locator('#lienzo').boundingBox()).height;
+  await press('bien');
+  await panel.getByText('bien', { exact: true }).waitFor();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+
+  const before = await canvas();
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await panel.waitFor({ state: 'hidden' });
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.ok(await canvas() > before + 100);
+  await press('bien');
+  await page.getByRole('button', { name: 'Depuración: 1 mensaje nuevo', exact: true }).waitFor();
+  await press('mal');
+  await page.getByRole('button', { name: 'Depuración: 2 mensajes nuevos, 1 con error', exact: true }).waitFor();
+  await shot('depuracion-oculta');
+
+  // Un despliegue que falla se ve igual.
+  await nodeOf(page, 'f').click();
+  await field(page, 'Con cada mensaje').fill('return (');
+  await page.click('#desplegar');
+  await page.locator('#aviso', { hasText: 'No se ha desplegado' }).waitFor();
+
+  await page.reload();
+  await nodeOf(page, 'f').waitFor();
+  assert.ok(await panel.isHidden());
+  await press('mal');
+  await page.locator('#ver-depuracion .nuevos.error').waitFor();
+  await toggle.click();
+  await panel.locator('.error', { hasText: 'ay' }).waitFor();
+  assert.equal(await page.locator('.nuevos').count(), 0);
+  await page.reload();
+  await panel.waitFor();
+  assert.deepEqual(problems.filter((text) => !text.includes('400')), []);
+});
+
+test('sin localStorage el panel de depuración se oculta igual', async () => {
+  const { page, context, url } = await open([TAB]);
+  await context.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('prohibido'); } }));
+  await page.goto(url);
+  const panel = page.locator('#depuracion');
+  await panel.waitFor();
+  await page.click('#ver-depuracion');
+  await panel.waitFor({ state: 'hidden' });
+  await page.click('#ver-depuracion');
+  await panel.waitFor();
+});
+
 test('lo que falla o manda un nodo de un subflujo señala la instancia', async () => {
   const sub = { id: 's', type: 'subflow', name: 'Medir', in: [{ x: 1, y: 1, wires: [{ id: 'f' }] }], out: [], env: [{ name: 'QUIEN', type: 'str', value: 'nadie' }] };
   const inner = { ...at('f', 'function', 200, 100, { func: 'throw new Error("ay " + env.get("QUIEN"));', outputs: 1 }), z: 's' };
