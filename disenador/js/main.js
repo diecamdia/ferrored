@@ -12,6 +12,8 @@ import { Groups } from './groups.js';
 import { Model, newId } from './model.js';
 import { Palette, quickAdd } from './palette.js';
 import { isPanelConfig, place } from './panels.js';
+import { Subflows } from './subflow-form.js';
+import { isTemplate, templateOf } from './subflows.js';
 
 const DRAFT = 'ferrored-borrador';
 const $ = (selector) => document.querySelector(selector);
@@ -21,6 +23,8 @@ let catalog;
 let canvas;
 let form;
 let groups;
+let subflows;
+let palette;
 let debug;
 /** Mientras desplegamos, para no avisar de nuestro despliegue como ajeno. */
 let deploying = false;
@@ -114,17 +118,28 @@ async function checkState() {
   setStopped(state === 'stop' ? { message, node } : null);
 }
 
+/**
+ * El nodo de dentro de un subflujo que ha fallado. ferrored señala la instancia,
+ * que es lo que hay en la pestaña, y nombra el de dentro en el mensaje.
+ */
+function innerNode(failure) {
+  const ids = [...(failure?.message ?? '').matchAll(/\(id ([^()]+)\)/g)].map(([, id]) => id);
+  return ids.find((id) => id !== failure.node && isTemplate(model.get(model.get(id)?.z))) ?? null;
+}
+
 function setStopped(failure) {
   stopped = failure;
   const box = $('#parado');
   box.hidden = !failure;
-  canvas.fail(failure?.node ?? null);
+  const inner = innerNode(failure);
+  if (failure) canvas.fail(failure.node, inner); else canvas.fail();
   if (failure) {
     const culprit = model.get(failure.node);
     const drawn = typeof culprit?.x === 'number' || isPanelConfig(culprit) || catalog.isConfig(culprit);
     box.replaceChildren(...[
       h('span', {}, h('strong', {}, 'Los flujos están parados: '), failure.message, model.readOnly ? '' : '. Corrígelo y despliega.'),
       drawn && h('button', { type: 'button', onclick: () => reveal(failure.node) }, 'Ver el nodo'),
+      inner && h('button', { type: 'button', onclick: () => reveal(inner) }, 'Abrir el del subflujo'),
     ].filter(Boolean));
   }
   refresh();
@@ -150,8 +165,9 @@ async function deploy(overwrite = false) {
       // Con los flujos parados no hay nada anterior en marcha: el motivo pasa a ser este.
       if (stopped && error.status === 400) setStopped({ message: error.message, node: error.node });
       else await checkState().catch(() => {});
-      if (error.node) { canvas.fail(error.node); reveal(error.node); }
-      toast(`No se ha desplegado: ${error.message}`, { error: true });
+      const inner = innerNode(error);
+      if (error.node) { canvas.fail(error.node, inner); reveal(error.node); }
+      toast(`No se ha desplegado: ${error.message}`, { error: true, actions: inner ? [['Abrir el del subflujo', () => reveal(inner)]] : [] });
     }
   } finally {
     deploying = false;
@@ -191,28 +207,34 @@ function addTab() {
 
 function openTab(id) {
   canvas.open(id);
-  refresh();
-  debug?.applyFilter();
+  canvas.select([]);
 }
 
 function renderTabs() {
   const tabs = model.tabs();
-  if (!tabs.some((tab) => tab.id === canvas.tab)) canvas.open(tabs[0]?.id ?? null);
+  const open = model.get(canvas.tab);
+  if (open?.type !== 'tab' && !isTemplate(open)) canvas.open(subflows?.back() ?? tabs[0]?.id ?? null);
   const list = h('div', { role: 'tablist' }, tabs.map((tab) => h('button', {
     type: 'button', role: 'tab', ariaSelected: String(tab.id === canvas.tab), className: tab.disabled ? 'apagada' : '',
-    onclick: () => { openTab(tab.id); canvas.select([]); },
-  }, tab.label || 'Sin nombre')));
+    onclick: () => openTab(tab.id),
+  }, tab.label || 'Sin nombre')), isTemplate(model.get(canvas.tab))
+    ? h('button', { type: 'button', role: 'tab', ariaSelected: 'true', className: 'subflujo' }, model.get(canvas.tab).name || 'Sin nombre') : null);
   const add = model.readOnly ? null : h('button', { type: 'button', title: 'Pestaña nueva', ariaLabel: 'Pestaña nueva', onclick: addTab }, '+');
   $('#pestanas').replaceChildren(...[list, add].filter(Boolean));
+  const bar = subflows?.bar();
+  const focused = $('#subflujo').contains(document.activeElement);
+  $('#subflujo').hidden = !bar;
+  $('#subflujo').replaceChildren(...bar ?? []);
+  if (focused) ($('#subflujo button') ?? canvas.svg).focus();
 }
 
 // ---------------------------------------------------------------- Nodos
 
 function addNode(type, x, y, wire = null, group = null) {
-  if (!canvas.tab || model.readOnly) return;
-  let node = catalog.create(type, newId(), canvas.tab, Math.round(x / GRID) * GRID, Math.round(y / GRID) * GRID);
+  if (!canvas.tab || model.readOnly || !subflows.allows(type)) return;
+  const node = catalog.create(type, newId(), canvas.tab, Math.round(x / GRID) * GRID, Math.round(y / GRID) * GRID, model);
   // Los enlaces se eligen por su nombre: que lo tengan desde el principio.
-  if (catalog.get(type).numbered) {
+  if (catalog.get(type)?.numbered) {
     const names = new Set(model.nodes.filter((other) => other.type === type).map((other) => other.name));
     let number = 1;
     while (names.has(`${type} ${number}`)) number += 1;
@@ -234,8 +256,8 @@ function putNode(node, wire, group) {
   }
   if (wire?.to && wire.from) model.splice(node, wire);
   else {
-    if (wire?.to) node.wires[0] = [wire.to];
     model.add([node]);
+    if (wire?.to) model.connect(node.id, 0, wire.to);
     if (wire?.from) model.connect(wire.from, wire.port, node.id);
   }
   if (group) model.addToGroup(group, [node.id]);
@@ -245,6 +267,15 @@ function putNode(node, wire, group) {
 function reveal(id) {
   if (canvas.reveal(id)) refresh();
   else if (isPanelConfig(model.get(id)) || catalog.isConfig(model.get(id))) form.openPanels(id);
+}
+
+/**
+ * Si un mensaje de depuración es de lo que está abierto: de la pestaña o, con un
+ * subflujo, de alguna de sus instancias. `path` es `pestaña/instancia/…`.
+ */
+function inOpen(path) {
+  const [top, ...instances] = path.split('/');
+  return top === canvas.tab || instances.some((id) => templateOf(model.get(id)) === canvas.tab);
 }
 
 /** Pone un nodo en el centro, bajando si el sitio ya está ocupado. */
@@ -257,7 +288,11 @@ function addInCenter(type) {
 
 function deleteSelection() {
   const wire = canvas.wires.get(canvas.wire);
-  if (canvas.selected.size || wire) model.remove(canvas.selected, wire ? [wire] : []);
+  if (!canvas.selected.size && !wire) return;
+  const { selected } = canvas;
+  // Las salidas se llaman por su número: al borrar una, la siguiente pasa a tener el suyo.
+  if ([...selected].some((id) => model.get(id)?.side)) canvas.select([]);
+  model.remove(selected, wire ? [wire] : []);
 }
 
 async function press(node) {
@@ -279,6 +314,8 @@ async function press(node) {
 function decorate(element, node, { w }) {
   if (model.readOnly || (node.type !== 'inject' && node.type !== 'debug')) return;
   const inject = node.type === 'inject';
+  // El de una plantilla no se ejecuta: lo hacen las copias de cada instancia.
+  if (inject && isTemplate(model.get(node.z))) return;
   const active = node.active !== false && node.active !== 'false';
   const button = s('g', {
     class: `boton${inject || active ? '' : ' inactivo'}`, 'data-button': node.type, transform: `translate(${inject ? -w / 2 - 28 : w / 2 + 6} -11)`,
@@ -312,7 +349,7 @@ function onKey(event) {
 }
 
 function onCopy(event, cut) {
-  if (writing(event.target) || !canvas.selected.size || String(getSelection())) return;
+  if (writing(event.target) || ![...canvas.selected].some((id) => !model.get(id)?.side) || String(getSelection())) return;
   event.clipboardData.setData('text/plain', model.export(canvas.selected));
   event.preventDefault();
   if (cut) deleteSelection();
@@ -339,6 +376,7 @@ function onPaste(event) {
 function refresh() {
   renderTabs();
   canvas.render();
+  palette?.refresh();
   form?.refresh();
   const count = model.changes();
   $('#cambios').textContent = model.readOnly ? 'Solo lectura' : count === 1 ? '1 cambio sin desplegar' : count ? `${count} cambios sin desplegar` : stopped ? 'Parado' : 'Todo desplegado';
@@ -366,30 +404,39 @@ async function main() {
 
   canvas = new Canvas($('#lienzo'), model, catalog, {
     select: () => form?.onSelect(),
+    opened: (from, to) => {
+      subflows?.opened(from, to);
+      // Quien ha abierto otra pestaña pinta lo demás al acabar.
+      queueMicrotask(() => { refresh(); debug?.applyFilter(); });
+    },
     decorate,
     add: (event, wire) => {
       const { x, y } = canvas.point(event);
       const group = canvas.groupAt(event);
-      quickAdd(event, catalog, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0), (type) => addNode(type, x, y, wire, wire ? null : group));
+      quickAdd(event, catalog, model, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0) && !(node.subflow && model.loops(node.subflow, canvas.tab)), (type) => addNode(type, x, y, wire, wire ? null : group));
     },
   });
   groups = new Groups(model, canvas);
+  subflows = new Subflows(model, catalog, canvas);
   form = new Form($('#formulario'), model, catalog, canvas, {
     groups,
+    subflows,
     removeTab: (tab) => model.remove([tab.id]),
     reveal,
     credentials: (node, shown) => authorized(() => request('GET', `credentials/${encodeURIComponent(node.type)}/${encodeURIComponent(node.id)}?valores=${shown.join()}`)),
   });
   debug = new DebugPanel($('#depuracion'), $('#ver-depuracion'), {
     reveal: (id) => { if (canvas.reveal(id)) refresh(); },
-    tab: () => canvas.tab,
+    shown: inOpen,
     label: (id) => (model.get(id) ? catalog.label(model.get(id), model) : null),
   });
-  new Palette($('#paleta'), catalog, canvas, {
+  palette = new Palette($('#paleta'), catalog, canvas, {
     add: addInCenter,
+    open: (id) => subflows.open(id),
+    create: () => subflows.create(),
     drop: (type, event) => {
       const { x, y } = canvas.point(event);
-      addNode(type, x, y, canvas.wireAt(event, catalog.create(type, '', null, 0, 0)), canvas.groupAt(event));
+      addNode(type, x, y, canvas.wireAt(event, catalog.create(type, '', null, 0, 0, model)), canvas.groupAt(event));
     },
   });
 

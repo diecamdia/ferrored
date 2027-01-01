@@ -57,7 +57,8 @@ function readable({ color, fill, fillOpacity }, dark) {
 export class Canvas {
   /**
    * `actions` son las órdenes que el lienzo no resuelve solo: `select()` al
-   * cambiar la selección, `add(evento, cable)` para elegir un nodo nuevo y
+   * cambiar la selección, `opened(antes, ahora)` al abrir otra pestaña o
+   * subflujo, `add(evento, cable)` para elegir un nodo nuevo y
    * `decorate(elemento, nodo, medidas)` para añadir algo al dibujo de un nodo.
    */
   constructor(svg, model, catalog, actions) {
@@ -68,7 +69,7 @@ export class Canvas {
     this.tab = null;
     this.selected = new Set();
     this.wire = null;
-    this.failed = null;
+    this.failed = new Set();
     this.statuses = new Map();
     this.views = new Map();
     this.drawn = new Map();
@@ -152,12 +153,14 @@ export class Canvas {
     this.#applyView();
   }
 
-  /** Abre una pestaña, donde se dejó. */
+  /** Abre una pestaña o un subflujo, donde se dejó. */
   open(tab) {
     if (tab === this.tab) return;
+    this.actions.opened?.(this.tab, tab);
     if (this.tab) this.views.set(this.tab, this.view);
     this.tab = tab;
-    this.view = this.views.get(tab) ?? { x: 0, y: 0, zoom: 1 };
+    // Encima de un subflujo hay una barra, que taparía lo de más arriba.
+    this.view = this.views.get(tab) ?? { x: 0, y: this.model.get(tab)?.type === 'subflow' ? -3 * GRID : 0, zoom: 1 };
     this.#applyView();
     this.select([]);
     this.render();
@@ -188,6 +191,7 @@ export class Canvas {
   size(node) {
     if (node.type === 'junction') return { w: 10, h: 10, outputs: 1, inputs: 1 };
     const outputs = this.catalog.outputs(node, this.model);
+    if (node.side) return { w: Math.ceil((measure.measureText(this.catalog.label(node, this.model)).width + STRIP + 14) / GRID) * GRID, h: 30, outputs, inputs: 1 - outputs };
     const text = measure.measureText(this.catalog.label(node, this.model)).width;
     return {
       w: Math.max(100, Math.ceil((text + STRIP + 22) / GRID) * GRID),
@@ -219,11 +223,14 @@ export class Canvas {
   #node(node) {
     const size = this.size(node);
     const { w, h } = size;
-    const known = this.catalog.runs(node) || node.type.startsWith('subflow:');
+    const known = this.catalog.knows(node, this.model);
     const label = this.catalog.label(node, this.model);
+    const title = node.side ? { in: 'Por aquí entran los mensajes de cada instancia', out: 'Lo que llega aquí sale por este puerto de la instancia', status: 'Lo que llega aquí es el estado de la instancia' }[node.side]
+      : known ? node.type.startsWith('subflow:') ? 'subflujo' : node.type
+        : node.type.startsWith('subflow:') ? 'El subflujo de esta instancia no está en el fichero: se ignora' : `${node.type}: ferrored no tiene este nodo y lo ignora`;
     const element = s('g', { class: `nodo f-${this.catalog.category(node)}${node.d ? ' apagado' : ''}${known ? '' : ' desconocido'}${node.type === 'junction' ? ' union' : ''}` });
     element.append(
-      s('title', {}, known ? node.type : `${node.type}: ferrored no tiene este nodo y lo ignora`),
+      s('title', {}, title),
       s('rect', { class: 'cuerpo', x: -w / 2, y: -h / 2, width: w, height: h, rx: 5 }),
     );
     if (node.type !== 'junction') {
@@ -244,12 +251,18 @@ export class Canvas {
       }));
     }
     element.dataset.id = node.id;
-    return { node, size, element, label };
+    return { node, size, element, look: this.#look(node) };
+  }
+
+  /** Lo que se ve de un nodo y puede cambiar sin que cambie él. */
+  #look(node) {
+    const { catalog, model } = this;
+    return [catalog.label(node, model), catalog.inputs(node, model), catalog.outputs(node, model), catalog.knows(node, model)].join('/');
   }
 
   /** Pone el dibujo al día con el modelo. */
   render() {
-    const nodes = this.model.inTab(this.tab).filter((node) => node.type !== 'group');
+    const nodes = [...this.model.inTab(this.tab).filter((node) => node.type !== 'group'), ...this.model.endsIn(this.tab)];
     const present = new Set(nodes.map((node) => node.id));
     for (const [id, item] of this.drawn) {
       if (!present.has(id)) { item.element.remove(); this.drawn.delete(id); }
@@ -257,8 +270,9 @@ export class Canvas {
     const dirty = new Set();
     for (const node of nodes) {
       const old = this.drawn.get(node.id);
-      // El nombre puede salir de otro nodo: la ruta de su `websocket-listener`.
-      if (old?.node === node && old.label === this.catalog.label(node, this.model)) continue;
+      // El nombre puede salir de otro nodo (la ruta de su `websocket-listener`)
+      // y los puertos, de la plantilla de un subflujo.
+      if (old?.node === node && old.look === this.#look(node)) continue;
       const item = this.#node(node);
       if (old) old.element.replaceWith(item.element); else this.nodeLayer.append(item.element);
       this.drawn.set(node.id, item);
@@ -268,22 +282,18 @@ export class Canvas {
     }
 
     const wanted = new Set();
-    for (const node of nodes) {
-      (node.wires ?? []).forEach((targets, port) => {
-        for (const to of targets) {
-          if (!this.drawn.has(to)) continue;
-          const key = `${node.id}/${port}/${to}`;
-          wanted.add(key);
-          let wire = this.wires.get(key);
-          if (!wire) {
-            wire = { from: node.id, port, to, line: s('path', { class: 'cable' }), hit: s('path', { class: 'zona' }) };
-            wire.element = s('g', { 'data-wire': key }, wire.hit, wire.line);
-            this.wires.set(key, wire);
-            this.wireLayer.append(wire.element);
-            this.#route(wire);
-          } else if (dirty.has(node.id) || dirty.has(to)) this.#route(wire);
-        }
-      });
+    for (const { from, port, to } of this.model.cables(this.tab)) {
+      if (!this.drawn.has(from) || !this.drawn.has(to)) continue;
+      const key = `${from}/${port}/${to}`;
+      wanted.add(key);
+      let wire = this.wires.get(key);
+      if (!wire) {
+        wire = { from, port, to, line: s('path', { class: 'cable' }), hit: s('path', { class: 'zona' }) };
+        wire.element = s('g', { 'data-wire': key }, wire.hit, wire.line);
+        this.wires.set(key, wire);
+        this.wireLayer.append(wire.element);
+        this.#route(wire);
+      } else if (dirty.has(from) || dirty.has(to)) this.#route(wire);
     }
     for (const [key, wire] of this.wires) {
       if (!wanted.has(key)) { wire.element.remove(); this.wires.delete(key); }
@@ -397,15 +407,15 @@ export class Canvas {
   #mark() {
     for (const [id, { element }] of this.drawn) {
       element.classList.toggle('elegido', this.selected.has(id));
-      element.classList.toggle('fallo', id === this.failed);
+      element.classList.toggle('fallo', this.failed.has(id));
     }
     for (const [key, { element }] of this.wires) element.classList.toggle('elegido', key === this.wire);
     this.#markGroups();
   }
 
-  /** Marca el nodo que ha impedido desplegar (`null`, ninguno). */
-  fail(id) {
-    this.failed = id;
+  /** Marca el nodo que ha impedido desplegar, también dentro de su subflujo. Sin ids, ninguno. */
+  fail(...ids) {
+    this.failed = new Set(ids);
     this.#mark();
   }
 
@@ -527,7 +537,7 @@ export class Canvas {
     const anchor = origin.type === 'group' ? { x: 0, y: 0 } : origin;
     const moving = this.model.expand(this.selected);
     // Lo que no está en ningún grupo se mete en el que se suelta.
-    const loose = [...this.selected].every((other) => this.model.parentOf(other) === undefined);
+    const loose = [...this.selected].every((other) => this.model.parentOf(other) === undefined && !this.model.get(other).side);
     let over = null;
     const cover = (group) => { this.over = group; };
     this.#track(event, (next) => {
@@ -574,8 +584,7 @@ export class Canvas {
   /** El cable bajo el puntero en el que cabe `node`: con entrada, salida y sin cablear. */
   wireAt(event, node) {
     if (!this.catalog.inputs(node, this.model) || !this.catalog.outputs(node, this.model)) return null;
-    if (node.wires?.some((port) => port.length)) return null;
-    if (this.model.nodes.some((other) => other.wires?.some((port) => port.includes(node.id)))) return null;
+    if (this.model.isWired(node)) return null;
     const element = document.elementsFromPoint(event.clientX, event.clientY).map((el) => el.closest('[data-wire]')).find(Boolean);
     return this.wires.get(element?.dataset.wire) ?? null;
   }

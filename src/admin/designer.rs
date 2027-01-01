@@ -37,6 +37,8 @@ const ASSETS: &[Asset] = assets![
     "js/palette.js" => "disenador/js/palette.js",
     "js/groups.js" => "disenador/js/groups.js",
     "js/panels.js" => "disenador/js/panels.js",
+    "js/subflow-form.js" => "disenador/js/subflow-form.js",
+    "js/subflows.js" => "disenador/js/subflows.js",
     "js/variables.js" => "disenador/js/variables.js",
 ];
 

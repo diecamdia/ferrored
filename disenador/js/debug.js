@@ -60,16 +60,16 @@ function tree(value) {
 export class DebugPanel {
   /**
    * `toggle` es el botón que lo oculta y lo enseña. `reveal(id)` lleva al nodo;
-   * `tab()` es la pestaña abierta; `label(id)`, su nombre.
+   * `shown(camino)` dice si es de la pestaña o del subflujo abierto; `label(id)` es su nombre.
    */
-  constructor(element, toggle, { reveal, tab, label }) {
+  constructor(element, toggle, { reveal, shown, label }) {
     this.element = element;
     this.toggle = toggle;
-    this.actions = { reveal, tab, label };
+    this.actions = { reveal, shown, label };
     this.waiting = [];
     this.list = h('ol', { className: 'mensajes', tabIndex: 0, ariaLabel: 'Mensajes de depuración' });
     this.filter = h('select', { ariaLabel: 'Qué mensajes enseñar', onchange: () => this.applyFilter() },
-      h('option', { value: 'all' }, 'Todas las pestañas'), h('option', { value: 'tab' }, 'Solo esta pestaña'));
+      h('option', { value: 'all' }, 'Todas las pestañas'), h('option', { value: 'tab' }, 'Solo lo que está abierto'));
     element.replaceChildren(
       h('header', {}, h('h2', {}, 'Depuración'), this.filter, h('button', { type: 'button', onclick: () => this.clear() }, 'Limpiar')),
       this.list,
@@ -140,8 +140,7 @@ export class DebugPanel {
     const { list } = this;
     const following = this.#following();
     list.querySelector('.nada')?.remove();
-    const tab = this.actions.tab();
-    list.append(...this.waiting.map(({ event, at }) => this.#row(event, at, tab)));
+    list.append(...this.waiting.map(({ event, at }) => this.#row(event, at)));
     this.waiting = [];
     while (list.childElementCount > LIMIT) list.firstElementChild.remove();
     // Si se está leyendo más arriba, no se mueve.
@@ -149,25 +148,25 @@ export class DebugPanel {
     if (this.missed.messages) this.#announce();
   }
 
-  #row(event, at, tab) {
+  #row(event, at) {
     const error = event.level === ERROR;
     // `path` es pestaña/instancia/…: lo de dentro de un subflujo no está dibujado,
     // así que se señala la instancia.
-    const [top = event.z ?? '', instance] = event.path?.split('/') ?? [];
+    const path = event.path ?? event.z ?? '';
+    const [, instance] = path.split('/');
     const name = instance
       ? `${this.actions.label(instance) ?? instance} › ${event.name || event._alias}`
       : this.actions.label(event.id) ?? event.name ?? event.id;
-    const row = h('li', { className: error ? 'error' : '', hidden: this.filter.value === 'tab' && top !== tab },
+    const row = h('li', { className: error ? 'error' : '', hidden: this.filter.value === 'tab' && !this.actions.shown(path) },
       h('time', {}, at.toLocaleTimeString('es', { hour12: false })),
       h('button', { type: 'button', title: 'Ver el nodo', onclick: () => this.actions.reveal(instance ?? event.id) }, name),
       h('span', { className: 'propiedad' }, error ? 'error' : event.property ? `msg.${event.property}` : 'msg'),
       h('div', {}, tree(decode(event))));
-    row.dataset.z = top;
+    row.dataset.path = path;
     return row;
   }
 
   applyFilter() {
-    const tab = this.actions.tab();
-    for (const row of this.list.children) row.hidden = this.filter.value === 'tab' && row.dataset.z !== undefined && row.dataset.z !== tab;
+    for (const row of this.list.children) row.hidden = this.filter.value === 'tab' && row.dataset.path !== undefined && !this.actions.shown(row.dataset.path);
   }
 }

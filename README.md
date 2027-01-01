@@ -689,7 +689,8 @@ se usa no se ejecuta, y no importa si tiene algo mal configurado.
   más de 100 000 nodos en total, falla al desplegar.
 
 Si un nodo de dentro está mal configurado, el error dice cuál es, de qué
-subflujo y en qué instancia, y el editor y el diseñador señalan esa instancia.
+subflujo y en qué instancia, y el editor y el diseñador señalan esa instancia;
+en el diseñador, el aviso también lo abre.
 
 Diferencias con Node-RED:
 
@@ -1789,9 +1790,18 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
 - **Arreglar un fichero que no arranca**: si un nodo de `flows.json` está mal
   configurado, el diseñador se abre igual, con los flujos parados, y dice qué
   nodo es. Al corregirlo y desplegar, arrancan.
-- **Subflujos**: se ven las instancias y se conservan sus plantillas, que por
-  ahora se crean y se cambian en Node-RED. Lo que mandan los `debug` de dentro sale con
-  el nombre de la instancia delante.
+- **[Subflujos](#subflujos)**: «+ Subflujo nuevo», en la paleta o en el formulario de
+  la pestaña, crea uno vacío y lo abre. Dentro se trabaja como en una pestaña, y
+  encima del lienzo se ve qué subflujo es, cuántas instancias tiene y el botón para
+  volver. Sin nada elegido, el formulario pone y quita la entrada, las salidas y la
+  salida de estado, que se mueven, se cablean y se borran como un nodo; también se
+  conectan desde su propio formulario, sin ratón. Al quitar una salida, los cables de
+  todas las instancias siguen a la suya. Se usan desde la paleta (el lápiz de al lado
+  los abre) o desde el buscador del lienzo, y no dejan meter uno dentro de sí mismo.
+  Borrar un subflujo borra sus instancias, después de preguntar. `category`, `color`,
+  `icon`, `env` y `meta` se conservan sin enseñarse. Lo que mandan los `debug` de
+  dentro sale con el nombre de la instancia delante. Un `inject` de dentro no tiene
+  botón: el que está en marcha es el de cada instancia.
 - **Grupos**, los de Node-RED (nodos `group`): «Agrupar» (Ctrl+Mayús+G) mete lo
   elegido en un grupo nuevo y «Desagrupar» (Ctrl+Mayús+U) lo deshace sin tocar los
   nodos. Un grupo se elige por el borde, el fondo o el nombre; al arrastrarlo,

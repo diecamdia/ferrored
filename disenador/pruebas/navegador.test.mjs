@@ -1202,7 +1202,8 @@ test('cada nodo se reconoce por su icono y su familia por el color, en claro y e
   assert.equal(new Set(palette).size, palette.length);
   const canvas = await drawn('.nodo > .dibujo');
   assert.equal(new Set(canvas).size, 5);
-  assert.equal(canvas[0], palette[0]);
+  // En la paleta, los subflujos van delante: el primer nodo es `inject`.
+  assert.deepEqual([canvas[0], canvas[2]], [palette[1], palette[0]]);
 
   // Contraste (WCAG) del icono con su franja, de la franja con el lienzo y del texto con el nodo.
   const contrast = () => page.evaluate(() => {
@@ -1491,4 +1492,241 @@ test('una variable de tipo jsonata se conserva y se avisa; al pegar una pestaña
   await field(page, 'Nombre').first().fill('Otra más');
   await page.click('#desplegar');
   await page.locator('#aviso', { hasText: 'jsonata' }).waitFor();
+});
+
+const bar = (page) => page.getByRole('region', { name: 'Subflujo abierto' });
+/** Suelta un subflujo de la paleta en un sitio del lienzo. */
+const dropSubflow = (page, name, x, y) => fromPalette(page, name, x, y);
+
+test('un subflujo desde cero: entrada, salidas y estado, usado dos veces y desplegado', async () => {
+  const { page, saved, problems, shot } = await open([TAB,
+    at('i', 'inject', 140, 100, { props: [{ p: 'payload' }], payload: '2', payloadType: 'num' }), at('d', 'debug', 760, 100, { complete: 'payload', targetType: 'msg', active: true, tosidebar: true, wires: [] })]);
+  await nodeOf(page, 'i').waitFor();
+  await page.locator('#paleta').getByRole('button', { name: '+ Subflujo nuevo' }).click();
+  // Nace abierto, vacío y con el nombre listo para cambiarlo.
+  await bar(page).getByText('Subflujo «Subflujo 1»').waitFor();
+  assert.equal(await page.locator('.nodo').count(), 0);
+  await page.keyboard.type('Doblar');
+  await page.getByRole('tab', { name: 'Doblar', selected: true }).waitFor();
+
+  await page.getByLabel(/^Tiene entrada/).check();
+  await page.getByRole('button', { name: 'Añadir una salida' }).click();
+  await page.getByRole('button', { name: 'Añadir una salida' }).click();
+  await page.getByLabel(/^Tiene salida de estado/).check();
+  assert.deepEqual(await page.locator('.nodo .etiqueta').allTextContents(), ['Entrada', 'Salida 1', 'Salida 2', 'Estado']);
+  const box = await page.locator('#lienzo').boundingBox();
+  await fromPalette(page, 'function', box.x + 340, box.y + 200);
+  await page.locator('#formulario textarea').first().fill('node.status({ fill: "green", text: "voy" });\nreturn [{ payload: msg.payload * 2 }, null];');
+  await field(page, 'Nombre').fill('doble');
+  await wire(page, 'Entrada', 'doble');
+  await wire(page, 'doble', 'Salida 1');
+  // Directo de la entrada a una salida, y del puerto de una salida hacia atrás.
+  await wire(page, 'Entrada', 'Salida 2');
+  await drag(page, await middle(nodeOf(page, 'Estado').locator('.entrada')), await middle(nodeOf(page, 'doble').locator('.salida')));
+  assert.equal(await page.locator('[data-wire]').count(), 4);
+  await nodeOf(page, 'Estado').click();
+  await page.getByRole('group', { name: 'Le llega de' }).getByLabel('doble (function)').uncheck();
+  assert.equal(await page.locator('[data-wire]').count(), 3);
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+z');
+  await shot('subflujo-abierto');
+
+  // Volver a la pestaña y usarlo dos veces: con el ratón y con el teclado.
+  await bar(page).getByRole('button', { name: '‹ Volver a «Uno»' }).click();
+  assert.ok(await bar(page).isHidden());
+  await dropSubflow(page, 'Doblar', box.x + 350, box.y + 100);
+  await field(page, 'Nombre').fill('uno');
+  await page.locator('#paleta .ficha', { hasText: 'Doblar' }).press('Enter');
+  await field(page, 'Nombre').fill('dos');
+  const two = await middle(nodeOf(page, 'dos').locator('.cuerpo'));
+  await drag(page, two, { x: box.x + 560, y: box.y + 200 });
+  await wire(page, 'i', 'uno');
+  await wire(page, 'uno', 'dos');
+  await wire(page, 'dos', 'd');
+  await wire(page, 'uno', 'd', 1);
+  await deploy(page);
+  await nodeOf(page, 'i').locator('.boton').click();
+  await page.locator('.mensajes .valor', { hasText: /^8$/ }).waitFor();
+  await page.locator('.mensajes .valor', { hasText: /^2$/ }).waitFor();
+  const nodes = saved();
+  const template = nodes.find((node) => node.type === 'subflow');
+  const inner = nodes.find((node) => node.name === 'doble');
+  assert.equal(inner.z, template.id);
+  assert.deepEqual([template.in[0].wires, template.out.map((end) => end.wires), template.status.wires],
+    [[{ id: inner.id }], [[{ id: inner.id, port: 0 }], [{ id: template.id, port: 0 }]], [{ id: inner.id, port: 0 }]]);
+  const { x, y, z, wires, id, ...instance } = nodes.find((node) => node.name === 'uno');
+  assert.deepEqual([instance, wires.length], [{ type: `subflow:${template.id}`, name: 'uno', env: [] }, 2]);
+  assert.deepEqual(problems, []);
+});
+
+/** «Medir» con entrada, dos salidas y un `json` dentro; `uso` y `otro` lo usan. */
+const MEASURE = [TAB, { id: 't2', type: 'tab', label: 'Dos', disabled: false, info: '' },
+  { id: 's', type: 'subflow', name: 'Medir', info: 'Mide.', in: [{ x: 60, y: 120, wires: [{ id: 'j' }] }],
+    out: [{ x: 500, y: 80, wires: [{ id: 'j', port: 0 }] }, { x: 500, y: 160, wires: [] }] },
+  at('j', 'json', 260, 120, { z: 's' }),
+  at('a', 'json', 140, 100, { wires: [['uso']] }), at('uso', 'subflow:s', 340, 100, { wires: [['b'], ['c']] }),
+  at('b', 'debug', 600, 60, { wires: [] }), at('c', 'debug', 600, 160, { wires: [] }),
+  at('otro', 'subflow:s', 240, 100, { z: 't2', wires: [[], []] })];
+
+test('los cables de fuera siguen a su salida, y borrar el subflujo lo dice y se deshace', async () => {
+  const { page, saved, problems } = await open(MEASURE);
+  await nodeOf(page, 'uso').click();
+  await page.getByRole('button', { name: 'Editar el subflujo', exact: true }).click();
+  await bar(page).getByText('Lo usan 2 instancias: lo que cambies aquí cambia en todas.').waitFor();
+  // Abrirlo no cambia nada.
+  await page.getByText('Todo desplegado').waitFor();
+  await page.getByRole('navigation', { name: 'Entrada y salidas' }).getByRole('button', { name: 'Salida 1' }).press('Enter');
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Delete');
+  assert.equal(await nodeOf(page, 'Salida 2').count(), 0);
+  assert.equal(await page.locator('.nodo.elegido').count(), 0);
+  await bar(page).getByRole('button', { name: /Volver/ }).click();
+  const wires = () => page.locator('[data-wire]').evaluateAll((all) => all.map((wire) => wire.dataset.wire).sort());
+  assert.deepEqual(await wires(), ['a/0/uso', 'uso/0/c']);
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await wires(), ['a/0/uso', 'uso/0/b', 'uso/1/c']);
+  await page.getByText('Todo desplegado').waitFor();
+
+  // Sin entrada no quedan cables que lleguen.
+  await page.locator('#paleta').getByRole('button', { name: 'Editar el subflujo Medir' }).click();
+  await page.getByLabel(/^Tiene entrada/).uncheck();
+  await page.getByRole('tab', { name: 'Uno' }).click();
+  assert.deepEqual(await wires(), ['uso/0/b', 'uso/1/c']);
+  await page.keyboard.press('Control+z');
+
+  await page.locator('#paleta').getByRole('button', { name: 'Editar el subflujo Medir' }).click();
+  const remove = page.getByRole('button', { name: 'Borrar el subflujo' });
+  await remove.click();
+  await page.locator('dialog').getByText('También se borran sus 2 instancias').waitFor();
+  await page.locator('dialog').getByRole('button', { name: 'Cancelar' }).click();
+  await remove.click();
+  await page.locator('dialog').getByRole('button', { name: 'Borrar' }).click();
+  // Estaba abierto: se vuelve a la pestaña de la que se venía.
+  await page.getByRole('tab', { name: 'Uno', selected: true }).waitFor();
+  assert.equal(await nodeOf(page, 'uso').count(), 0);
+  assert.equal(await page.locator('#paleta .ficha', { hasText: 'Medir' }).count(), 0);
+  await page.keyboard.press('Control+z');
+  await nodeOf(page, 'uso').waitFor();
+  await page.getByText('Todo desplegado').waitFor();
+  assert.deepEqual(saved(), MEASURE);
+  assert.deepEqual(problems, []);
+});
+
+test('un subflujo no cabe dentro de sí mismo, y dentro todo se edita como en una pestaña', async () => {
+  const { page, problems } = await open([...MEASURE, { id: 'o', type: 'subflow', name: 'Fuera', in: [], out: [] }, at('dentro', 'subflow:s', 300, 100, { z: 'o', wires: [[], []] })]);
+  await nodeOf(page, 'uso').click();
+  await page.keyboard.press('Control+c');
+  await page.locator('#paleta').getByRole('button', { name: 'Editar el subflujo Medir' }).click();
+  const own = page.locator('#paleta .ficha', { hasText: 'Medir' });
+  assert.equal(await own.getAttribute('aria-disabled'), 'true');
+  await own.press('Enter');
+  await page.locator('#aviso.error', { hasText: 'un subflujo no puede estar dentro de sí mismo' }).waitFor();
+  await page.locator('#paleta .ficha', { hasText: 'Fuera' }).press('Enter');
+  await page.locator('#aviso.error', { hasText: '«Fuera» ya contiene a «Medir»' }).waitFor();
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+v');
+  await page.locator('#aviso.error', { hasText: 'No se puede pegar' }).waitFor();
+  await page.getByText('Todo desplegado').waitFor();
+
+  // Añadir, agrupar con la entrada no, copiar, pegar y mover un extremo.
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+a');
+  await page.getByText('la entrada y las salidas de un subflujo no van en grupos').waitFor();
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
+  assert.equal(await page.locator('.nodo').count(), 5);
+  await page.keyboard.press('Control+Shift+g');
+  await page.locator('.grupo').waitFor();
+  const from = await middle(nodeOf(page, 'Salida 2').locator('.cuerpo'));
+  await drag(page, from, { x: from.x - 40, y: from.y + 40 });
+  await page.getByText('3 cambios sin desplegar').waitFor();
+  const line = await middle(page.locator('[data-wire^="s:in:0"] .zona'));
+  await fromPalette(page, 'delay', line.x, line.y);
+  assert.deepEqual(await page.locator('[data-wire^="s:in:0"]').count(), 1);
+  assert.equal(await page.locator('[data-wire$="/j"]').getAttribute('data-wire').then((key) => key.startsWith('s:')), false);
+  // Tirar de una salida hacia un hueco ofrece un nodo que la alimente.
+  const port = await middle(nodeOf(page, 'Salida 2').locator('.entrada'));
+  await drag(page, port, { x: port.x - 120, y: port.y + 80 });
+  await page.getByLabel('Añadir nodo').fill('temp');
+  await page.keyboard.press('Enter');
+  await page.locator('[data-wire$="s:out:1"]').waitFor();
+  // Si se crea, abre y deshace, se vuelve a donde se estaba.
+  await page.locator('#paleta').getByRole('button', { name: '+ Subflujo nuevo' }).click();
+  await bar(page).getByRole('button', { name: '‹ Volver a «Medir»' }).waitFor();
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+z');
+  await bar(page).getByText('Subflujo «Medir»').waitFor();
+  assert.deepEqual(problems, []);
+});
+
+test('desde el aviso se abre el nodo de dentro que no deja desplegar, y la depuración filtra por subflujo', async () => {
+  const { page, saved } = await open([...MEASURE.map((node) => (node.id === 'j' ? { ...node, property: 'a..b' } : node))]);
+  await page.locator('#parado').getByRole('button', { name: 'Ver el nodo' }).waitFor();
+  await nodeOf(page, 'uso').and(page.locator('.fallo')).waitFor();
+  await page.locator('#parado').getByRole('button', { name: 'Abrir el del subflujo' }).click();
+  await nodeOf(page, 'j').and(page.locator('.fallo')).waitFor();
+  await field(page, 'Propiedad').fill('payload');
+  await deploy(page);
+  await field(page, 'Propiedad').fill('c..d');
+  await page.click('#desplegar');
+  await page.locator('#aviso.error').getByRole('button', { name: 'Abrir el del subflujo' }).click();
+  await nodeOf(page, 'j').and(page.locator('.elegido')).waitFor();
+  assert.equal(saved().find((node) => node.id === 'j').property, 'payload');
+  await field(page, 'Propiedad').fill('payload');
+
+  // Un inject de dentro no tiene botón: el de la plantilla no está en marcha.
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Escape');
+  await page.locator('#paleta .ficha', { hasText: 'inject' }).press('Enter');
+  await field(page, 'Nombre').fill('pulso');
+  await page.getByLabel('Enviar también al arrancar').check();
+  assert.equal(await nodeOf(page, 'pulso').locator('.boton').count(), 0);
+  await page.locator('#paleta .ficha', { hasText: 'debug' }).press('Enter');
+  await field(page, 'Nombre').fill('dice');
+  await wire(page, 'pulso', 'dice');
+  await field(page, 'Nombre').waitFor();
+  await page.getByLabel('Qué mensajes enseñar').selectOption('tab');
+  await page.click('#desplegar');
+  // Las dos instancias son del subflujo abierto; en su pestaña, cada una.
+  const rows = page.locator('.mensajes > li:not(.nada):visible', { hasText: '› dice' });
+  await rows.nth(1).waitFor();
+  await page.getByRole('tab', { name: 'Uno' }).click();
+  assert.equal(await rows.count(), 1);
+  await rows.getByRole('button', { name: 'uso › dice' }).waitFor();
+});
+
+test('un subflujo roto no rompe el lienzo, y en solo lectura se abre pero no se cambia', async () => {
+  const broken = [TAB, { id: 's', type: 'subflow', name: 'Roto', in: [{ x: 60, y: 60, wires: [{ id: 'nadie' }] }, { x: 60, y: 120, wires: [{ id: 'j' }] }], out: [{ x: 500, y: 60, wires: [{ id: 'j', port: 3 }] }] },
+    at('j', 'json', 260, 120, { z: 's' }), at('u', 'subflow:s', 300, 100), at('huerfana', 'subflow:nadie', 300, 200, { wires: [['u'], []] })];
+  const users = [{ username: 'panel', password: HASH, permissions: 'read' }, { username: 'ana', password: HASH, permissions: '*' }];
+  const { page, saved, problems } = await open(broken, { users, viewport: { width: 400, height: 800 } });
+  await page.getByLabel('Usuario').fill('panel');
+  await page.getByLabel('Contraseña').fill('secreta');
+  await page.keyboard.press('Enter');
+  await nodeOf(page, 'huerfana').and(page.locator('.desconocido')).click();
+  await page.getByText('El subflujo de esta instancia no está en el fichero.').waitFor();
+  await nodeOf(page, 'u').click();
+  await page.getByRole('button', { name: 'Ver el subflujo' }).click();
+  await bar(page).getByText('Subflujo «Roto»').waitFor();
+  assert.ok(await field(page, 'Nombre').isDisabled());
+  assert.ok(await page.getByRole('button', { name: 'Borrar el subflujo' }).isDisabled());
+  assert.equal(await page.locator('.nodo').count(), 4);
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Delete');
+  assert.equal(await page.locator('.nodo').count(), 4);
+
+  await page.click('#salir');
+  await page.getByLabel('Usuario').fill('ana');
+  await page.getByLabel('Contraseña').fill('secreta');
+  await page.keyboard.press('Enter');
+  // Sin paleta, en pantalla estrecha, se llega y se crean desde la pestaña.
+  await page.getByRole('navigation', { name: 'Subflujos' }).getByRole('button', { name: 'Roto' }).click();
+  await field(page, 'Nombre').fill('Cambiado');
+  await deploy(page);
+  assert.deepEqual(saved(), broken.map((node) => (node.id === 's' ? { ...node, name: 'Cambiado' } : node)));
+  await bar(page).getByRole('button', { name: /Volver/ }).click();
+  await page.locator('#formulario').getByRole('button', { name: '+ Subflujo nuevo' }).click();
+  await bar(page).getByText('Subflujo «Subflujo 1»').waitFor();
+  assert.deepEqual(problems.filter((problem) => !problem.includes('401')), []);
 });

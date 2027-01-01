@@ -28,6 +28,7 @@
 .f-mssql { --familia: #cb3359; }
 .f-paneles { --familia: #655fd7; }
 .f-subflujo { --familia: #766a86; }
+.f-extremo { --familia: #4f5b66; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
@@ -54,6 +55,7 @@ input[type="text"], input[type="search"], input[type="number"], input[type="pass
 #barra #pestanas { flex: 1 1 0; min-width: 0; margin-bottom: 0; align-self: end; display: flex; gap: 2px; overflow-x: auto; }
 #pestanas button { flex: none; border-color: transparent; border-radius: 5px 5px 0 0; background: none; padding: 6px 12px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pestanas button[aria-selected="true"] { background: var(--lienzo); border-color: var(--linea) var(--linea) transparent; font-weight: 600; }
+#pestanas .subflujo { font-style: italic; }
 #pestanas .apagada { text-decoration: line-through; color: var(--suave); }
 #cambios { color: var(--suave); }
 #conexion { color: var(--peligro); }
@@ -64,6 +66,13 @@ input[type="text"], input[type="search"], input[type="number"], input[type="pass
 .ficha { display: flex; align-items: center; gap: 7px; width: 100%; margin: 0 0 5px; padding: 0 6px 0 0; text-align: left; border: 1px solid var(--familia); border-radius: 5px; background: color-mix(in srgb, var(--familia) 13%, var(--fondo)); touch-action: none; user-select: none; }
 .ficha .dibujo { flex: none; align-self: stretch; width: 26px; min-height: 26px; padding: 4px; border-radius: 3px 0 0 3px; background: var(--familia); }
 .dibujo { fill: none; stroke: #fff; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ficha > span { min-width: 0; overflow-wrap: anywhere; }
+.ficha[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.con-boton { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.nodo.f-extremo .cuerpo { stroke-width: 2; }
+.pasos { display: flex; align-items: center; gap: 10px; }
+.pasos output { min-width: 20px; text-align: center; font-weight: 600; }
+.abrir { margin-bottom: 12px; }
 .fantasma { position: fixed; width: 100px; z-index: 10; pointer-events: none; translate: -50% -50%; opacity: .85; }
 .nada { color: var(--suave); }
 
@@ -145,7 +154,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .fila .prefijo { margin-bottom: 6px; }
 .orden { display: flex; align-items: center; color: var(--suave); }
 .orden span { flex: 1; }
-.anadir { border: 0; background: none; padding: 4px 0; color: var(--acento); }
+.anadir, .nuevo { border: 0; background: none; padding: 4px 0; color: var(--acento); }
 .eleccion { max-height: 180px; overflow-y: auto; }
 .codigo { display: flex; border: 1px solid var(--linea); border-radius: 5px; overflow: hidden; background: var(--fondo); font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .codigo:focus-within { border-color: var(--acento); }
@@ -207,8 +216,10 @@ input[type="color"].sin { opacity: .35; }
 .valor { overflow-wrap: anywhere; white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
 
 #aviso { position: fixed; left: 50%; bottom: 24px; translate: -50% 0; max-width: min(640px, 92vw); display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--linea); border-left: 4px solid var(--acento); border-radius: 6px; background: var(--fondo); box-shadow: 0 6px 24px #0003; z-index: 20; }
-#parado { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--linea); border-left: 4px solid var(--peligro); background: var(--fondo); z-index: 1; }
-#parado span { flex: 1; overflow-wrap: anywhere; }
+#encima { position: absolute; inset: 0 0 auto; z-index: 1; }
+#encima > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; border-bottom: 1px solid var(--linea); border-left: 4px solid var(--peligro); background: var(--fondo); }
+#encima > #subflujo { border-left-color: #766a86; padding-block: 5px; }
+#encima span { flex: 1 1 200px; overflow-wrap: anywhere; }
 #aviso.error { border-left-color: var(--peligro); }
 #aviso span { overflow-wrap: anywhere; }
 #aviso button { flex: none; }
