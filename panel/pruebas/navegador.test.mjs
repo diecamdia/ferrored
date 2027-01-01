@@ -38,7 +38,7 @@ test('las páginas y los grupos se colocan como en Dashboard 2', async () => {
     text('a'), text('b', { order: 2, width: 3 }), text('c', { order: 3, width: 3 }),
     { id: 'g2', type: 'ui-group', name: 'Otro', page: 'page', width: 6, order: 2, showTitle: false },
     text('d', { group: 'g2' }),
-    { id: 'tpl', type: 'ui-template', z: 'tab', group: 'g2', name: 'Mapa', order: 2, wires: [] },
+    { id: 'tpl', type: 'ui-markdown', z: 'tab', group: 'g2', name: 'Mapa', order: 2, wires: [] },
     { id: 'page2', type: 'ui-page', name: 'Hornos', ui: 'base', path: '/hornos', layout: 'flex', theme: 'dark', order: 2 },
     { id: 'dark', type: 'ui-theme', name: 'Oscuro', colors: { surface: '#101214', primary: '#ffb454', bgPage: '#000000', groupBg: '#181b1e', groupOutline: '#444444' }, sizes: {} },
     { id: 'g3', type: 'ui-group', name: 'Horno', page: 'page2', width: 4, order: 1 },
@@ -54,7 +54,7 @@ test('las páginas y los grupos se colocan como en Dashboard 2', async () => {
   const groups = page.locator('.grupo');
   assert.equal((await groups.nth(0).boundingBox()).y, (await groups.nth(1).boundingBox()).y, 'dos grupos de 6 en 12 columnas');
   assert.equal(await page.locator('.grupo h2').allTextContents().then(String), 'Sala');
-  await page.getByText('ferrored no tiene el nodo ui-template').waitFor();
+  await page.getByText('ferrored no tiene el nodo ui-markdown').waitFor();
   await shot('claro');
 
   // En un móvil, uno debajo de otro y sin desplazamiento horizontal.

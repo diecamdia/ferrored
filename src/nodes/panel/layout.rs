@@ -10,7 +10,7 @@ use tracing::warn;
 
 use super::screens::View;
 use super::{
-    button, chart, choices, form, gauge, inputs, led, notification, progress, slider, switch, table,
+    button, chart, choices, form, gauge, inputs, led, notification, progress, slider, switch, table, template,
     text,
 };
 use crate::flow::NodeConfig;
@@ -380,6 +380,7 @@ fn describe_group(
     let items: Vec<Value> = children(base, "group", &group.id)
         .into_iter()
         .filter(|n| n.kind.starts_with("ui-"))
+        .filter(|n| n.kind != "ui-template" || template::is_local(n))
         .map(|widget| {
             warn_ignored(widget, "className", &[]);
             let props = match widget.kind.as_str() {
@@ -401,6 +402,7 @@ fn describe_group(
                     Some(table::props(widget))
                 }
                 "ui-progress" => Some(progress::props(widget)),
+                "ui-template" => Some(template::props(widget)),
                 "ui-spacer" => Some(json!({})),
                 _ => None,
             };

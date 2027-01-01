@@ -2,7 +2,7 @@
 // online(hayConexion) }`, donde el estado es lo último que ferrored sabe de él.
 // `online` solo la tienen los mandos, y `draft()` y `restore(borrador)`, los que
 // guardan algo a medio escribir. Lo que viene de un flujo se pinta siempre como
-// texto, nunca como HTML.
+// texto, nunca como HTML (ver también template.js).
 
 import { chart } from './chart.js';
 import { buttonGroup, dropdown, radioGroup } from './choices.js';
@@ -16,6 +16,7 @@ import { pie } from './pie.js';
 import { progress } from './progress.js';
 import { style } from './style.js';
 import { table } from './table.js';
+import { template } from './template.js';
 
 const LAYOUTS = ['row-left', 'row-center', 'row-right', 'row-spread', 'col-center'];
 
@@ -65,6 +66,7 @@ const WIDGETS = {
   'ui-chart': (props, context) => (['pie', 'doughnut'].includes(props.kind) ? pie : chart)(props, context),
   'ui-table': table,
   'ui-progress': progress,
+  'ui-template': template,
   'ui-spacer': spacer,
 };
 

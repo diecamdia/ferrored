@@ -1,0 +1,63 @@
+{
+  "type": "ui-template",
+  "category": "paneles",
+  "icon": "M6.5 5.5L2 10l4.5 4.5M13.5 5.5L18 10l-4.5 4.5M11.5 3.5l-3 13",
+  "inputs": 1,
+  "outputs": 1,
+  "help": "HTML con datos del último mensaje: {{ msg.payload }}, v-if, v-for y :atributo. No ejecuta código.",
+  "defaults": {
+    "group": "",
+    "page": "",
+    "ui": "",
+    "name": "",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": "<template>\n  <h3>{{ msg.topic }}</h3>\n  <p v-if=\"msg.payload\">{{ msg.payload }}</p>\n  <p v-else>Sin datos todavía</p>\n</template>",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": ""
+  },
+  "fields": [
+    {
+      "name": "group",
+      "label": "Grupo",
+      "kind": "node",
+      "type": "ui-group",
+      "help": "Dónde sale en el panel. El orden se cambia en «Paneles»."
+    },
+    {
+      "name": "format",
+      "label": "HTML",
+      "kind": "code",
+      "rows": 16,
+      "help": "Lo que no se pueda usar sale como aviso en «Depuración» al desplegar."
+    },
+    { "name": "passthru", "label": "Dejar pasar los mensajes que llegan", "kind": "bool" },
+    {
+      "name": "width",
+      "label": "Ancho en columnas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el del grupo.",
+      "more": true
+    },
+    {
+      "name": "height",
+      "label": "Alto en filas",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "text": true,
+      "help": "0: el que necesite.",
+      "more": true
+    }
+  ]
+}

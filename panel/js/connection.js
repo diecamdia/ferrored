@@ -42,7 +42,7 @@ export async function logout() {
  * Mantiene la conexión con ferrored y la recupera si se corta.
  *
  * - `onMessage(mensaje)`: el panel (`layout`) valores nuevos (`values`) o algo que
- *   acaba de pasar (`events`).
+ *   acaba de pasar (`events`), o un trozo de una foto (`image`).
  * - `onLost()`: se ha cortado; se sigue intentando.
  * - `onLogin()`: hace falta entrar; después, `connect()`.
  *
@@ -161,6 +161,10 @@ export function connection({ onMessage, onLost, onLogin }) {
       } else if (message.auth === 'fail') {
         sessionStorage.removeItem(TOKEN);
         stop();
+      } else if (message.image) {
+        onMessage(message);
+        // ferrored espera a que se lea para mandar más trozos.
+        own.send(JSON.stringify({ got: 1 }));
       } else if (message.layout || message.values || message.events || message.mine) {
         wait = 500;
         onMessage(message);

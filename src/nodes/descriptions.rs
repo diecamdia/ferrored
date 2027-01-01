@@ -166,6 +166,8 @@ const DESCRIPTIONS: &[&str] = &[
     #[cfg(feature = "panel")]
     include_str!("panel/progress.json"),
     #[cfg(feature = "panel")]
+    include_str!("panel/template/template.json"),
+    #[cfg(feature = "panel")]
     include_str!("panel/spacer.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/notification.json"),

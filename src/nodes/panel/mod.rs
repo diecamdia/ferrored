@@ -11,7 +11,7 @@
 //! que se escribe (`inputs`), `ui-text-input` y `ui-number-input`, y `ui-form`.
 //! `ui-table` enseña filas (`rows`) y también manda; `ui-progress` es una barra,
 //! `ui-led` (`@flowfuse/node-red-dashboard-2-ui-led`), una luz de color, y
-//! `ui-spacer`, un hueco. `ui-notification` no está en ningún grupo: es un
+//! `ui-spacer`, un hueco. `ui-template` enseña HTML con datos, sin ejecutar código. `ui-notification` no está en ningún grupo: es un
 //! suceso que sale por encima de la página. `ui-control` (`steer`) cambia de
 //! página y enseña o esconde cosas, y con `ui-event` (`screens`) cuenta qué
 //! pantallas hay y qué miran.
@@ -46,6 +46,7 @@ mod steer;
 mod store;
 mod switch;
 mod table;
+mod template;
 mod text;
 
 use std::sync::Arc;
@@ -90,7 +91,7 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         registry.register(kind, config::build);
     }
     type Build = fn(&NodeConfig, &Arc<Store>) -> Result<Box<dyn Node>>;
-    let widgets: [(&str, Build); 19] = [
+    let widgets: [(&str, Build); 20] = [
         ("ui-text", text::build),
         ("ui-button", button::build),
         ("ui-switch", switch::build),
@@ -106,6 +107,7 @@ pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
         ("ui-chart", chart::build),
         ("ui-table", table::build),
         ("ui-progress", progress::build),
+        ("ui-template", template::build),
         ("ui-spacer", spacer),
         ("ui-notification", notification::build),
         ("ui-control", steer::build),

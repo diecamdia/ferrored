@@ -4,15 +4,17 @@
 //! ritmo, los widgets que han cambiado desde la última vez. Así un dato rápido
 //! o una pantalla lenta no acumulan nada: siempre llega lo último.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::sync::{broadcast, watch};
 
 use super::history::History;
 use super::rows::Rows;
+use crate::variant::Variant;
 
 /// Los sucesos que esperan a un navegador, como mucho.
 const MAX_EVENTS: usize = 64;
@@ -44,6 +46,8 @@ pub struct Store {
     events: broadcast::Sender<Arc<Event>>,
     /// El último suceso para todos de cada widget.
     recent: Mutex<HashMap<String, Arc<Event>>>,
+    /// El número de la próxima foto.
+    next_image: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -53,6 +57,11 @@ struct Entry {
     history: Option<History>,
     /// Las filas, si es una tabla.
     rows: Option<Rows>,
+    /// Las fotos de una template, con un número que no se repite. No van en el
+    /// estado: son grandes y a cada navegador se le mandan una vez, a trozos.
+    images: Vec<(u64, Arc<str>)>,
+    /// El último mensaje de una template.
+    kept: Option<Variant>,
     /// Lo que ha cambiado `msg.ui_update` de su configuración.
     updates: Map<String, Value>,
     /// Cómo pintarlo, si `msg.ui_update` lo ha cambiado, y el número de ese
@@ -69,6 +78,9 @@ impl Default for Store {
             version: watch::channel(0).0,
             events: broadcast::channel(MAX_EVENTS).0,
             recent: Mutex::default(),
+            // Al azar: una página abierta desde antes de reiniciar ferrored no
+            // puede confundir una foto con otra. Y que quepa en un `Number`.
+            next_image: AtomicU64::new(fastrand::u64(1..1 << 50)),
         }
     }
 }
@@ -126,6 +138,55 @@ impl Store {
     /// Una fila de una tabla, por su número.
     pub(super) fn row(&self, id: &str, number: u64) -> Option<Value> {
         self.lock().get(id)?.rows.as_ref()?.find(number).cloned()
+    }
+
+    /// Cambia lo que enseña una template. En `tree`, `image` es el sitio de la foto
+    /// en `images`; sale con su número, que es el de antes si es la misma foto.
+    pub(super) fn show(&self, id: &str, mut tree: Vec<Value>, images: Vec<Arc<str>>) {
+        let mut entries = self.lock();
+        let entry = entries.entry(id.to_string()).or_default();
+        let numbered = images.into_iter().map(|image| {
+            let known = entry.images.iter().find(|(_, known)| *known == image);
+            known.cloned().unwrap_or_else(|| {
+                let number = self.next_image.fetch_add(1, Ordering::Relaxed);
+                (number, image)
+            })
+        });
+        let images: Vec<(u64, Arc<str>)> = numbered.collect();
+        number_images(&mut tree, &images);
+        entry.images = images;
+        let tree = Value::Array(tree);
+        if entry.state.get("tree") != Some(&tree) {
+            entry.state.insert("tree".into(), tree);
+            self.touch(entry);
+        }
+    }
+
+    /// Una foto de los widgets de `ids` que no esté en `sent`: de quién es, su
+    /// número y la foto. De `sent` se van las que ya no se enseñan.
+    pub(super) fn image<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a String>,
+        sent: &mut HashSet<u64>,
+    ) -> Option<(String, u64, Arc<str>)> {
+        let entries = self.lock();
+        let all: Vec<(&String, &(u64, Arc<str>))> = ids
+            .filter_map(|id| Some((id, entries.get(id)?)))
+            .flat_map(|(id, entry)| entry.images.iter().map(move |image| (id, image)))
+            .collect();
+        sent.retain(|number| all.iter().any(|(_, (known, _))| known == number));
+        let (id, (number, image)) = all.iter().find(|(_, (number, _))| !sent.contains(number))?;
+        Some((id.to_string(), *number, image.clone()))
+    }
+
+    /// Guarda el último mensaje de una template, para rellenarla al desplegar.
+    pub(super) fn keep(&self, id: &str, msg: Variant) {
+        let mut entries = self.lock();
+        entries.entry(id.to_string()).or_default().kept = Some(msg);
+    }
+
+    pub(super) fn kept(&self, id: &str) -> Option<Variant> {
+        self.lock().get(id)?.kept.clone()
     }
 
     pub(super) fn get(&self, id: &str, key: &str) -> Option<Value> {
@@ -255,10 +316,47 @@ impl Store {
     }
 }
 
+/// Cambia el sitio de cada foto por su número.
+fn number_images(tree: &mut [Value], images: &[(u64, Arc<str>)]) {
+    for node in tree {
+        if let Some(image) = node.get_mut("image") {
+            let at = image.as_u64().and_then(|at| images.get(at as usize));
+            *image = json!(at.map(|(number, _)| number));
+        }
+        if let Some(Value::Array(inside)) = node.get_mut("in") {
+            number_images(inside, images);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn a_photo_keeps_its_number_while_it_is_shown() {
+        let store = Store::default();
+        let ids = ["a".to_string()];
+        let show = |photo: &str| {
+            let tree = vec![json!({"tag": "div", "in": [{"tag": "img", "image": 0}]})];
+            store.show("a", tree, vec![photo.into()]);
+            store.get("a", "tree").unwrap()[0]["in"][0]["image"].as_u64()
+        };
+        let first = show("uno");
+        let mut sent = HashSet::new();
+        let found = store.image(ids.iter(), &mut sent).unwrap();
+        assert_eq!((found.0.as_str(), Some(found.1), &*found.2), ("a", first, "uno"));
+        sent.insert(found.1);
+        let (_, seen) = store.changes(ids.iter(), 0);
+        assert_eq!(show("uno"), first);
+        assert!(store.changes(ids.iter(), seen).0.is_empty(), "sin cambios");
+        assert!(store.image(ids.iter(), &mut sent).is_none());
+        assert_ne!(show("dos"), first);
+        assert_eq!(&*store.image(ids.iter(), &mut sent).unwrap().2, "dos");
+        assert!(sent.is_empty());
+        // Si vuelve, es otra: el navegador ya no la tiene.
+        assert_ne!(show("uno"), first);
+    }
 
     #[test]
     fn restoring_does_not_undo_later_changes() {

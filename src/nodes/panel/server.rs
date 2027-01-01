@@ -16,6 +16,11 @@
 //! `ui-control`; si es solo para esta pantalla, va en `{"mine": {id: estado}}`,
 //! entero cada vez. La página dice en `{"at": id, "query"}` cuál enseña.
 //!
+//! Las fotos de una `ui-template` van aparte, a trozos y entre lo demás:
+//! `{"image": número, "widget", "part", "end"}`. La página contesta `{"got": 1}` a
+//! cada uno, y ferrored no adelanta más de [`MAX_PARTS`]: así una foto grande en
+//! una red lenta no retrasa los valores ni las órdenes.
+//!
 //! Una orden va en dos pasos, para que una red que se atasca no la entregue
 //! tarde: la página manda `{"order": n, "widget": id, "args"}`, ferrored
 //! contesta `{"confirm": n}` y la página, si no han pasado 2 s desde el clic,
@@ -25,7 +30,7 @@
 //! Cada [`HEARTBEAT`] va un `{"hb"}` que la página devuelve: así los dos lados
 //! notan enseguida una conexión muerta.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,6 +100,7 @@ const ASSETS: &[Asset] = assets![
     "js/style.js" => "panel/js/style.js",
     "js/table.js" => "panel/js/table.js",
     "js/tabs.js" => "panel/js/tabs.js",
+    "js/template.js" => "panel/js/template.js",
     "js/widgets.js" => "panel/js/widgets.js",
     "js/windows.js" => "panel/js/windows.js",
     // uPlot 1.6.32 (MIT), tal como viene en npm.
@@ -118,6 +124,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Lo que ocupa la consulta de una dirección, como mucho.
 const MAX_QUERY: usize = 2000;
+/// Lo que ocupa cada trozo de una foto.
+const PART: usize = 64 * 1024;
+/// Los trozos que pueden ir de camino a un navegador.
+const MAX_PARTS: usize = 4;
 /// Órdenes de un navegador a la vez, sin terminar.
 const MAX_ORDERS: usize = 32;
 
@@ -421,6 +431,13 @@ impl Panel {
         self.screens.tell(&self.id, screen, seen_by(act));
         *connected = Some(client.clone());
 
+        // Las fotos que ya tiene, la que se le está mandando y desde dónde, y los
+        // trozos que aún no ha recibido.
+        let mut images = HashSet::new();
+        let mut sending: Option<(String, u64, Arc<str>, usize)> = None;
+        let mut look_for_images = true;
+        let mut on_the_way = 0;
+
         let mut next_send = Instant::now() + PACE;
         let mut pending = false;
         let mut heard = Instant::now();
@@ -474,6 +491,8 @@ impl Panel {
                                     };
                                     (n, result)
                                 });
+                            } else if message["got"] == 1 {
+                                on_the_way = on_the_way.saturating_sub(1);
                             } else if let Some(id) = message["at"].as_str()
                                 && let Some(at) = self.layout.views.get(id)
                             {
@@ -506,6 +525,7 @@ impl Panel {
                     let (values, version) = self.changes(seen);
                     seen = version;
                     if !values.is_empty() {
+                        look_for_images = true;
                         send(&mut writer, json!({"values": values})).await?;
                     }
                     let answer = match result {
@@ -513,6 +533,32 @@ impl Panel {
                         Err(reason) => json!({"failed": n, "reason": reason}),
                     };
                     send(&mut writer, answer).await?;
+                }
+                () = std::future::ready(()), if on_the_way < MAX_PARTS && (look_for_images || sending.is_some()) => {
+                    // La que está a medias se termina aunque ya haya otra: si
+                    // no, con una red lenta no llegaría ninguna.
+                    if sending.is_none() {
+                        let ids = self.layout.widgets.iter();
+                        sending = self.settings.store.image(ids, &mut images)
+                            .map(|(widget, number, image)| (widget, number, image, 0));
+                    }
+                    let Some((widget, number, image, at)) = &mut sending else {
+                        look_for_images = false;
+                        continue;
+                    };
+                    let to = (*at + PART).min(image.len());
+                    let end = to == image.len();
+                    // Una foto solo lleva ASCII: se puede cortar por cualquier sitio.
+                    let part = image.get(*at..to).unwrap_or_default();
+                    let message = json!({"image": number, "widget": widget, "part": part, "end": end});
+                    on_the_way += 1;
+                    *at = to;
+                    send(&mut writer, message).await?;
+                    if end {
+                        images.insert(*number);
+                        sending = None;
+                        look_for_images = true;
+                    }
                 }
                 _ = ended(session.as_ref()) => {
                     return send(&mut writer, json!({"auth": "fail"})).await;
@@ -574,6 +620,7 @@ impl Panel {
                     let (values, version) = self.changes(seen);
                     seen = version;
                     if !values.is_empty() {
+                        look_for_images = true;
                         send(&mut writer, json!({"values": values})).await?;
                         next_send = Instant::now() + PACE;
                     }

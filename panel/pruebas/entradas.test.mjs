@@ -40,6 +40,7 @@ test('un texto sale con Intro o al salir, y no se repite', async () => {
   await field.press('Tab');
   await page.keyboard.press('Tab');
   await orders(server, 2);
+  await until(async () => await page.getByText('Sin enviar').count() === 0, 'la página sabe que ha llegado');
   // Escape deja lo que había.
   await field.fill('otro');
   await field.press('Escape');
