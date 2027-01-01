@@ -1474,8 +1474,10 @@ en su ruta del mismo servidor que los `http in` (`0.0.0.0:1880` o lo que diga
 `--http`) o, con `--admin`/`--editor`, en el de la API de administración,
 igual que el puerto 1880 de Node-RED sirve el editor, los `http in` y los
 WebSocket. Las peticiones a esa ruta que no piden WebSocket siguen yendo a los
-`http in`. Un `websocket-client` conecta en cuanto lo usa algún nodo y, si se
-pierde la conexión (o no hay latido: `hb`), lo vuelve a intentar cada 3 s.
+`http in`. Un `websocket-client` conecta, si lo usa algún nodo, en cuanto han
+arrancado los nodos WebSocket del despliegue (puede llamar a uno de sus
+`websocket-listener`). Si se pierde la conexión (o no hay latido: `hb`), lo
+vuelve a intentar cada 3 s.
 
 Lo que llega por una conexión sale de cada `websocket in` del mismo nodo de
 configuración como `msg.payload` (el texto como cadena y lo binario como
