@@ -1,0 +1,71 @@
+[
+  {
+    "id": "tab",
+    "type": "tab",
+    "label": "Zona sur",
+    "disabled": false,
+    "info": ""
+  },
+  {
+    "id": "in",
+    "type": "http in",
+    "z": "tab",
+    "name": "",
+    "url": "/zona",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 130,
+    "y": 80,
+    "wires": [
+      [
+        "fn"
+      ]
+    ]
+  },
+  {
+    "id": "fn",
+    "type": "function",
+    "z": "tab",
+    "name": "saludar",
+    "func": "const n = (flow.get('visitas') ?? 0) + 1;\nflow.set('visitas', n);\nmsg.payload = `${env.get('SALUDO')} ${env.get('ZONA')}, visita ${n}\\n`;\nreturn msg;",
+    "outputs": 1,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 310,
+    "y": 80,
+    "wires": [
+      [
+        "out",
+        "dbg"
+      ]
+    ]
+  },
+  {
+    "id": "out",
+    "type": "http response",
+    "z": "tab",
+    "name": "",
+    "statusCode": "",
+    "headers": {},
+    "x": 490,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "dbg",
+    "type": "debug",
+    "z": "tab",
+    "name": "visitas",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 500,
+    "y": 140,
+    "wires": []
+  }
+]

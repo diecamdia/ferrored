@@ -1,6 +1,8 @@
 //! `debug`: imprime por stdout el mensaje entero o una de sus propiedades y,
 //! si el editor está conectado, lo envía a su barra de depuración.
 
+use std::io::Write as _;
+
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -91,13 +93,15 @@ impl Node for Debug {
             return Ok(());
         }
         let label = ctx.label();
-        match &self.target {
-            Target::Full => println!("[{label}] msg = {msg}"),
+        let line = match &self.target {
+            Target::Full => format!("[{label}] msg = {msg}"),
             Target::Prop(path) => match msg.get(path) {
-                Some(value) => println!("[{label}] msg.{path} = {value}"),
-                None => println!("[{label}] msg.{path} = undefined"),
+                Some(value) => format!("[{label}] msg.{path} = {value}"),
+                None => format!("[{label}] msg.{path} = undefined"),
             },
-        }
+        };
+        // `println!` sería un panic si ya nadie lee la salida.
+        let _ = writeln!(std::io::stdout(), "{line}");
         Ok(())
     }
 }
