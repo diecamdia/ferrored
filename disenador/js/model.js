@@ -5,7 +5,9 @@
 // volver a la lista anterior, saber qué hay que repintar es comparar
 // referencias y lo que el diseñador no entiende sale como entró.
 
-import { contents, endsOf, instanceType, isTemplate, mapEnds, reorderPorts, setWire, templateOf, unwire, unwireInput } from './subflows.js';
+import {
+  contents, endsOf, instanceType, isTemplate, mapEnds, matchTemplates, remapEnv, reorderPorts, rewire, setWire, templateOf, unwire, unwireInput,
+} from './subflows.js';
 
 const UNDO_LIMIT = 200;
 /** Cambios seguidos del mismo campo en menos tiempo cuentan como uno (ms). */
@@ -188,10 +190,97 @@ export class Model {
 
   /** Crea un subflujo vacío y devuelve su id. Como en Node-RED, nace sin entrada ni salidas. */
   createSubflow() {
-    const used = this.subflows().map(({ name }) => Number(/^Subflujo (\d+)$/.exec(name ?? '')?.[1] ?? 0));
-    const subflow = { id: newId(), type: 'subflow', name: `Subflujo ${Math.max(0, ...used) + 1}`, info: '', in: [], out: [] };
+    const subflow = this.#newSubflow();
     this.commit([...this.nodes, subflow]);
     return subflow.id;
+  }
+
+  #newSubflow() {
+    const used = this.subflows().map(({ name }) => Number(/^Subflujo (\d+)$/.exec(name ?? '')?.[1] ?? 0));
+    return { id: newId(), type: 'subflow', name: `Subflujo ${Math.max(0, ...used) + 1}`, info: '', in: [], out: [] };
+  }
+
+  /**
+   * Mete nodos en un subflujo nuevo y deja en su sitio una instancia con los
+   * mismos cables. `size` da la anchura de un nodo. Devuelve el id de la
+   * instancia y, en `broken`, lo que deja de funcionar. Como en Node-RED, los
+   * enlaces que cruzan el borde se quitan y los ámbitos se quedan como estaban.
+   */
+  convert(ids, size = () => ({ w: 100 })) {
+    if ([...ids].some((id) => this.get(id)?.side)) throw new Error('la entrada y las salidas de este subflujo se quedan en él: elige solo nodos');
+    const top = this.#level(ids);
+    const { z } = top[0];
+    const moved = this.expand(top.map(({ id }) => id));
+    const nodes = [...moved].map((id) => this.index.get(id)).filter((node) => !isGroup(node));
+    if (!nodes.length) throw new Error('no hay nodos elegidos');
+    const cables = this.cables(z);
+    const entries = [...new Set(cables.filter(({ from, to }) => !moved.has(from) && moved.has(to)).map(({ to }) => to))];
+    if (entries.length > 1) {
+      throw new Error(`llegan cables de fuera a ${entries.length} nodos distintos, y un subflujo solo tiene una entrada. Haz que lleguen todos a uno, por ejemplo con un nodo delante`);
+    }
+    const exits = [...new Map(cables.filter(({ from, to }) => moved.has(from) && !moved.has(to)).map(({ from, port }) => [`${from}/${port}`, { id: from, port }])).values()]
+      .sort((a, b) => this.index.get(a.id).y - this.index.get(b.id).y || a.port - b.port);
+    const exit = (id, port) => exits.findIndex((other) => other.id === id && other.port === port);
+
+    const grid = (value) => Math.round(value / 20) * 20;
+    const left = Math.min(...nodes.map((node) => node.x - size(node).w / 2));
+    const right = Math.max(...nodes.map((node) => node.x + size(node).w / 2));
+    const ys = nodes.map(({ y }) => y);
+    // Con la entrada a la izquierda y las salidas a la derecha, desde arriba.
+    const shift = { x: 200 - grid(left), y: 80 - grid(Math.min(...ys)) };
+    const subflow = this.#newSubflow();
+    subflow.in = entries.map((id) => ({ x: 80, y: this.index.get(id).y + shift.y, wires: [{ id }] }));
+    let last = -Infinity;
+    subflow.out = exits.map((source) => {
+      last = Math.max(last + 40, this.index.get(source.id).y + shift.y);
+      return { x: grid(right) + shift.x + 120, y: last, wires: [source] };
+    });
+    const parent = this.parentOf(top[0].id);
+    const instance = { id: newId(), type: instanceType(subflow.id), z, ...(parent === undefined ? {} : { g: parent }), name: '', env: [],
+      x: grid((left + right) / 2), y: grid((Math.min(...ys) + Math.max(...ys)) / 2),
+      wires: exits.map(({ id, port }) => cables.filter((cable) => cable.from === id && cable.port === port && !moved.has(cable.to) && this.index.has(cable.to)).map(({ to }) => to)) };
+
+    const broken = new Set();
+    const name = (node) => `«${node.name || node.type}»`;
+    const outside = this.nodes.filter((node) => !moved.has(node.id));
+    const gone = new Set(outside.map(({ id }) => id));
+    const unlink = (node, lost) => {
+      if (!OTHER_END[node.type] && node.type !== 'link call') return node;
+      if (!node.links?.some((id) => lost.has(id))) return node;
+      broken.add(`los enlaces de ${name(node)}`);
+      return { ...node, links: node.links.filter((id) => !lost.has(id)) };
+    };
+    const listens = (node, lost) => {
+      if (['catch', 'status', 'complete'].includes(node.type) && Array.isArray(node.scope) && node.scope.some((id) => lost.has(id))) broken.add(`${name(node)}, que escuchaba a nodos del otro lado`);
+    };
+    const inner = [...moved].map((id) => {
+      let node = { ...this.index.get(id), z: subflow.id };
+      if (top.some((other) => other.id === id)) node = regroup(node);
+      node.x += shift.x;
+      node.y += shift.y;
+      if (node.wires) node.wires = withoutTargets(node.wires, gone);
+      listens(node, gone);
+      if (['catch', 'status'].includes(node.type) && !Array.isArray(node.scope) && outside.some((other) => other.z === z && typeof other.x === 'number')) broken.add(`${name(node)}, que ahora solo escucha a los nodos de dentro`);
+      if (/\bflow\.(get|set|keys)\b|"flow"/.test(JSON.stringify(node).replaceAll('\\"', '"'))) broken.add(`el contexto flow de ${name(node)}, que ahora es el del subflujo`);
+      return unlink(node, gone);
+    });
+    const kept = outside.map((node) => {
+      if (node.id === z && isTemplate(node)) {
+        return rewire(node, (wire, side) => {
+          if (!moved.has(wire.id)) return wire;
+          return side === 'in' ? { ...wire, id: instance.id } : { ...wire, id: instance.id, port: exit(wire.id, Number(wire.port) || 0) };
+        });
+      }
+      listens(node, moved);
+      let next = unlink(node, moved);
+      if (node.wires?.some((port) => port.some((id) => moved.has(id)))) {
+        next = { ...next, wires: node.wires.map((port) => [...new Set(port.map((id) => (moved.has(id) ? instance.id : id)))]) };
+      }
+      if (node.id === parent) next = { ...next, nodes: [...this.inside(parent).filter((id) => !moved.has(id)), instance.id] };
+      return next;
+    });
+    this.commit([...kept, instance, subflow, ...inner], null, moved);
+    return { id: instance.id, broken: [...broken] };
   }
 
   /**
@@ -635,9 +724,15 @@ export class Model {
     });
   }
 
-  /** Los nodos elegidos como JSON que también se puede importar en Node-RED. */
+  /**
+   * Los nodos elegidos como JSON que también se puede importar en Node-RED. Las
+   * instancias llevan su subflujo, con todo lo que tenga dentro.
+   */
   export(ids) {
     const all = this.expand(ids);
+    const templates = new Set([...all].map((id) => templateOf(this.index.get(id))).filter((id) => id !== null));
+    for (const id of [...templates]) for (const inner of contents(this.nodes, id)) templates.add(inner);
+    for (const node of this.nodes) if (templates.has(node.id) || templates.has(node.z)) all.add(node.id);
     return JSON.stringify(this.nodes.filter((node) => all.has(node.id)).map(({ credentials, ...node }) => {
       const parent = this.parentOf(node.id);
       return node.g && !all.has(parent) ? regroup(node) : node;
@@ -647,15 +742,23 @@ export class Model {
   /**
    * Mete nodos copiados o exportados, con ids nuevos. Las pestañas que traigan
    * se crean y lo demás va a `tab`, desplazado `offset`. Un nodo de
-   * configuración que ya existe no se duplica. Devuelve los ids dibujables.
+   * configuración que ya existe no se duplica, ni un subflujo igual a uno que ya
+   * hay. Devuelve los ids dibujables y deja en `report` los subflujos que se han
+   * añadido (`added`), los que ya estaban (`reused`) y los que existían pero eran
+   * distintos y se han importado aparte (`changed`).
    */
-  import(items, tab, offset = 0) {
+  import(items, tab, offset = 0, report = {}) {
     if (!Array.isArray(items) || !items.every((n) => n && typeof n === 'object' && typeof n.id === 'string' && typeof n.type === 'string')) {
       throw new Error('no es una lista de nodos de Node-RED');
     }
     const drawn = (node) => typeof node.x === 'number';
-    const fresh = items.filter((node) => drawn(node) || node.type === 'tab' || !this.index.has(node.id));
-    const ids = new Map(fresh.map((node) => [node.id, newId()]));
+    const { ids: templates, reused, changed } = matchTemplates(items, this.nodes, newId);
+    const names = (chosen) => items.filter((node) => templates.has(node.id) && isTemplate(node) && chosen(node.id)).map(({ name }) => name || 'Sin nombre');
+    Object.assign(report, { added: names((id) => !reused.has(id)), reused: names((id) => reused.has(id)), changed: names((id) => changed.has(id)) });
+    const fresh = items.filter((node) => !reused.has(node.id) && !reused.has(node.z)
+      && (drawn(node) || node.type === 'tab' || templates.has(node.id) || templates.has(node.z) || !this.index.has(node.id)));
+    if (!fresh.length) return [];
+    const ids = new Map([...fresh.map((node) => [node.id, newId()]), ...templates]);
     const inside = new Set(fresh.filter((node) => ['tab', 'subflow'].includes(node.type)).map((node) => node.id));
     // Los ids aparecen en campos distintos según el nodo (broker, links, scope…),
     // pero no dentro de reglas ni en lo que se escribe a mano.
@@ -667,9 +770,11 @@ export class Model {
       }
       return Array.isArray(value) ? value.map(remap) : value;
     };
-    const created = new Set(ids.values());
+    const created = new Set(fresh.map(({ id }) => ids.get(id)));
     const added = fresh.map((old) => {
-      const node = Object.fromEntries(Object.entries(old).map(([key, value]) => [key, texts.has(key) ? value : remap(value)]));
+      let node = Object.fromEntries(Object.entries(old).map(([key, value]) => [key, texts.has(key) ? value : remap(value)]));
+      if (isTemplate(node)) node = rewire(node, (wire) => (created.has(ids.get(wire.id)) ? { ...wire, id: ids.get(wire.id) } : null));
+      if (Array.isArray(node.env)) node.env = remapEnv(node.env, ids);
       // Una credencial escrita a la vista en `env` va con las demás.
       const plain = Array.isArray(node.env) ? node.env.filter((variable) => variable?.type === 'cred' && variable.value) : [];
       if (plain.length) {

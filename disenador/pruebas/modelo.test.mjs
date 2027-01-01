@@ -606,3 +606,114 @@ test('los avisos y las etiquetas de las variables de un subflujo', () => {
   assert.deepEqual([{ name: 'A' }, { name: 'A', ui: { label: { 'en-US': 'Limit' } } }, { name: 'A', ui: { label: { 'en-US': 'Limit', es: 'Límite' } } }, { name: 'A', ui: { label: {} } }].map(labelOf),
     ['A', 'Limit', 'Límite', 'A']);
 });
+
+test('importar un subflujo da ids nuevos también a los de su entrada, sus salidas y su estado', () => {
+  const it = model();
+  const broker = { id: 'bro', type: 'mqtt-broker', name: 'B' };
+  const template = { ...SUBFLOW[0], env: [{ name: 'B', type: 'mqtt-broker', value: 'bro', ui: { type: 'conf-types' } }, { name: 'T', type: 'str', value: 'bro' }] };
+  const use = { ...SUBFLOW[4], env: [{ name: 'B', type: 'mqtt-broker', value: 'bro' }] };
+  const [drawn] = it.import([template, SUBFLOW[1], SUBFLOW[2], broker, use], 't', 20);
+  const sub = it.subflows()[0];
+  const inner = it.nodes.filter((n) => n.z === sub.id);
+  const { id: b } = it.nodes.find((n) => n.type === 'mqtt-broker');
+  assert.equal(it.get(drawn).type, `subflow:${sub.id}`);
+  assert.ok(sub.id !== 's' && b !== 'bro');
+  const [f, g] = inner.map(({ id }) => id);
+  assert.deepEqual([sub.in[0].wires, sub.out.map((end) => end.wires), sub.status.wires],
+    [[{ id: f }], [[{ id: f, port: 1 }, { id: sub.id, port: 0 }], [{ id: g, port: 0 }]], [{ id: f, port: 0 }]]);
+  assert.deepEqual([sub.env.map(({ value }) => value), it.get(drawn).env[0].value], [[b, 'bro'], b]);
+});
+
+/** «Fuera» usa «Medir»; `v` es una instancia de «Fuera». */
+const NESTED = [...SUBFLOW, { id: 'o', type: 'subflow', name: 'Fuera', in: [{ x: 1, y: 1, wires: [{ id: 'u3' }] }], out: [] },
+  { ...node('u3', [[], []]), type: 'subflow:s', z: 'o' }, { ...node('v', [[]]), type: 'subflow:o' }];
+
+test('copiar una instancia lleva su subflujo y los de dentro, y pegarla donde ya está no duplica nada', () => {
+  const it = model(...NESTED);
+  const copied = JSON.parse(it.export(['v']));
+  assert.deepEqual(copied.map(({ id }) => id).sort(), ['f', 'g', 'o', 's', 'u3', 'v']);
+  const report = {};
+  const [pasted] = it.import(copied, 't', 20, report);
+  assert.equal(it.nodes.length, NESTED.length + 2);
+  assert.equal(it.get(pasted).type, 'subflow:o');
+  assert.deepEqual(report, { added: [], reused: ['Medir', 'Fuera'], changed: [] });
+
+  // En otro sitio, entero; la segunda vez, el que se trajo la primera.
+  const other = model();
+  other.import(copied, 't', 20);
+  assert.deepEqual([other.nodes.length, other.subflows().length], [7, 2]);
+  other.import(copied, 't', 40, report);
+  assert.deepEqual([other.nodes.length, report.reused.length], [8, 2]);
+  const outer = other.subflows().find(({ name }) => name === 'Fuera');
+  assert.equal(other.get(outer.in[0].wires[0].id).type, `subflow:${other.subflows().find(({ name }) => name === 'Medir').id}`);
+  assert.equal(other.nodes.filter((n) => n.z === 't').length, 2);
+});
+
+test('un subflujo distinto con el mismo id no se pisa: se importa aparte, y el que lo contiene también', () => {
+  const it = model(...NESTED);
+  const copied = JSON.parse(it.export(['v']));
+  it.update('f', { func: 'return null;' });
+  const before = it.nodes;
+  const report = {};
+  const [pasted] = it.import(copied, 't', 20, report);
+  assert.deepEqual(report.changed.sort(), ['Fuera', 'Medir']);
+  assert.ok(before.every((n) => it.nodes.includes(n)));
+  const outer = it.get(pasted).type.slice(8);
+  const inner = it.nodes.find((n) => n.z === outer).type.slice(8);
+  assert.ok(outer !== 'o' && inner !== 's');
+  assert.equal(it.nodes.filter((n) => n.z === inner).length, 2);
+  // Pegarlo otra vez usa esa copia.
+  it.import(copied, 't', 40, report);
+  assert.deepEqual([report.added, it.subflows().length], [[], 4]);
+  it.undo();
+  it.undo();
+  assert.equal(it.nodes, before);
+});
+
+test('convertir en subflujo deja una instancia con los mismos cables', () => {
+  const it = model(node('a', [['b']]), { ...node('a2', [['b']]), y: 300 }, { ...node('b', [['c', 'x'], ['y']]), x: 400 }, { ...node('c', [['x', 'y']]), x: 600, y: 200 },
+    { ...node('x', [[]]), x: 900 }, { ...node('y', [[]]), x: 900, y: 300 });
+  const { id, broken } = it.convert(['b', 'c']);
+  const instance = it.get(id);
+  const [sub] = it.subflows();
+  assert.deepEqual(broken, []);
+  assert.deepEqual([get(it, 'a').wires, get(it, 'a2').wires, instance.wires], [[[id]], [[id]], [['x'], ['y'], ['x', 'y']]]);
+  assert.deepEqual([sub.name, sub.in[0].wires, sub.out.map((end) => end.wires)], ['Subflujo 1', [{ id: 'b' }], [[{ id: 'b', port: 0 }], [{ id: 'b', port: 1 }], [{ id: 'c', port: 0 }]]]);
+  assert.deepEqual([get(it, 'b').z, get(it, 'b').wires, get(it, 'c').wires], [sub.id, [['c'], []], [[]]]);
+  // Las posiciones se conservan; la entrada, a la izquierda, y las salidas, a la derecha y sin pisarse.
+  assert.deepEqual([get(it, 'c').x - get(it, 'b').x, get(it, 'c').y - get(it, 'b').y], [200, 100]);
+  assert.ok(sub.in[0].x < get(it, 'b').x && sub.out.every(({ x }) => x > get(it, 'c').x) && sub.out[1].y - sub.out[0].y >= 40);
+  it.undo();
+  assert.equal(it.changes(), 0);
+
+  // Lo que llega a dos nodos no cabe en una entrada, y no cambia nada.
+  const before = it.nodes;
+  assert.throws(() => it.convert(['b', 'x']), /solo tiene una entrada/);
+  assert.throws(() => it.convert([]), /no hay nodos/);
+  assert.equal(it.nodes, before);
+});
+
+test('convertir dentro de un grupo, de otro subflujo y con enlaces', () => {
+  const it = model({ id: 'gr', type: 'group', z: 't', nodes: ['a', 'b'], x: 0, y: 0, w: 0, h: 0 }, node('a', [['b']], { g: 'gr' }), node('b', [[]], { g: 'gr' }));
+  const { id } = it.convert(['b']);
+  assert.deepEqual([get(it, 'gr').nodes, it.get(id).g, 'g' in get(it, 'b')], [['a', id], 'gr', false]);
+  it.undo();
+  // El grupo entero pasa dentro.
+  it.convert(['gr']);
+  const [sub] = it.subflows();
+  assert.deepEqual([get(it, 'gr').z, get(it, 'a').g, get(it, 'gr').nodes, sub.in, sub.out], [sub.id, 'gr', ['a', 'b'], [], []]);
+
+  const nested = model(...SUBFLOW);
+  const made = nested.convert(['f']);
+  const outer = get(nested, 's');
+  assert.deepEqual([outer.in[0].wires, outer.out[0].wires, outer.status.wires, nested.get(made.id).wires],
+    [[{ id: made.id }], [{ id: made.id, port: 1 }, { id: 's', port: 0 }], [{ id: made.id, port: 0 }], [['g'], []]]);
+  assert.throws(() => nested.convert(['g', 's:out:0']), /no van en grupos|entrada y las salidas/);
+
+  const linked = model({ ...node('li', [['k']]), type: 'link in', name: 'entra', links: ['lo'] }, { ...node('lo'), type: 'link out', links: ['li'] },
+    { ...node('k', [[]]), func: 'flow.set("x", 1);' }, { ...node('ca', [[]]), type: 'catch', name: 'mal', scope: ['k'] });
+  const { broken } = linked.convert(['li', 'k']);
+  assert.deepEqual([get(linked, 'li').links, get(linked, 'lo').links, get(linked, 'ca').scope], [[], [], ['k']]);
+  assert.equal(broken.length, 4);
+  assert.match(broken.join(), /enlaces de «entra».*contexto flow de «function»/);
+});
