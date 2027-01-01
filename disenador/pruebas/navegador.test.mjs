@@ -969,7 +969,7 @@ test('WebSocket: el servidor y el cliente son el mismo ferrored', async () => {
   const find = (type) => saved().find((node) => node.type === type);
   assert.deepEqual([find('websocket in').server, find('websocket in').client], [find('websocket-listener').id, '']);
   assert.deepEqual([find('websocket out').server, find('websocket out').client], ['', find('websocket-client').id]);
-  await nodeOf(page, 'ws://.*').getByText('conectado').waitFor();
+  await nodeOf(page, 'ws://.*').getByText('conectado', { exact: true }).waitFor();
   await nodeOf(page, 'i').locator('.boton').click();
   await page.locator('.mensajes > li').getByText('hola').waitFor();
   assert.deepEqual(problems, []);

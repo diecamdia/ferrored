@@ -575,6 +575,25 @@ async fn client_retries_until_the_server_appears_and_send_failures_only_warn() {
     assert!(caught.is_err(), "llegó un error inesperado: {caught:?}");
 }
 
+/// El servidor y el cliente en el mismo despliegue: el cliente no llama hasta
+/// que la ruta está abierta. Si llamara antes, esperaría 3 s para reintentar y
+/// se perdería lo que se enviase en ese rato. Los nodos arrancan a la vez, así
+/// que se repite para dar con todos los órdenes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn client_waits_for_a_listener_in_the_same_deploy() {
+    for _ in 0..40 {
+        let port = common::free_port();
+        let mut flow = client_flow(&format!("ws://127.0.0.1:{port}/ws/propio"), json!({}));
+        flow.as_array_mut().unwrap().push(json!(
+            {"id": "s", "type": "websocket-listener", "path": "/ws/propio", "wholemsg": "false"}
+        ));
+        let (rt, mut rx) = deploy_on(port, flow);
+        let first = next_from(&mut rx, "estados").await;
+        assert_eq!(first.get("status.text"), Some(&variant!("conectado")));
+        rt.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn client_heartbeat_drops_a_silent_server() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -31,7 +31,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::{OnceCell, mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval_at, sleep, timeout};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -59,18 +59,66 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Registra los nodos WebSocket. Los `websocket-listener` usan el servidor
 /// HTTP de estos ajustes.
 pub(crate) fn register(registry: &mut Registry, http: &HttpSettings) {
-    let for_in = http.clone();
-    let for_out = http.clone();
-    let for_config = http.clone();
+    let site = Site {
+        http: http.clone(),
+        starting: Starting::default(),
+    };
+    let for_in = site.clone();
+    let for_out = site.clone();
+    let for_config = site.clone();
     registry.register("websocket in", move |cfg| build_in(cfg, &for_in));
     registry.register("websocket out", move |cfg| build_out(cfg, &for_out));
     registry.register("websocket-listener", move |cfg| {
         build_config(cfg, &for_config)
     });
-    let for_config = http.clone();
+    let for_config = site;
     registry.register("websocket-client", move |cfg| {
         build_config(cfg, &for_config)
     });
+}
+
+/// Lo común a todos los nodos WebSocket.
+#[derive(Clone)]
+struct Site {
+    http: HttpSettings,
+    starting: Starting,
+}
+
+/// Cuántos nodos WebSocket están construidos pero aún no han arrancado. Todos
+/// se construyen antes de que arranque el primero, y arrancan a la vez: antes
+/// de que esto llegue a cero, un `websocket-client` que llama al propio ferrored
+/// puede encontrarse la ruta sin abrir, y lo que llega por una conexión, a
+/// ningún `websocket in` apuntado.
+#[derive(Clone)]
+struct Starting(Arc<watch::Sender<usize>>);
+
+impl Default for Starting {
+    fn default() -> Self {
+        Starting(Arc::new(watch::Sender::new(0)))
+    }
+}
+
+impl Starting {
+    fn begin(&self) -> PendingStart {
+        self.0.send_modify(|n| *n += 1);
+        PendingStart(self.clone())
+    }
+
+    /// Espera a que hayan arrancado todos.
+    async fn finished(&self) {
+        // Solo falla sin emisor, y `self` tiene uno.
+        let _ = self.0.subscribe().wait_for(|n| *n == 0).await;
+    }
+}
+
+/// Un nodo por arrancar. Cuenta hasta que se suelta, también si el despliegue
+/// falla y el nodo no llega a hacerlo.
+struct PendingStart(Starting);
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        self.0.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -142,6 +190,7 @@ struct Settings {
     /// `wholemsg`: se envía y recibe el mensaje entero como JSON.
     wholemsg: bool,
     mode: Mode,
+    starting: Starting,
 }
 
 /// `ws://…` o `wss://…`: en Node-RED, una ruta así hace de cliente.
@@ -152,17 +201,17 @@ fn is_url(path: &str) -> bool {
 
 impl Settings {
     /// Busca y lee el nodo de configuración `id` al que apunta `cfg`.
-    fn resolve(cfg: &NodeConfig, id: &str, http: &HttpSettings) -> Result<Self> {
+    fn resolve(cfg: &NodeConfig, id: &str, site: &Site) -> Result<Self> {
         let node = cfg
             .config_node(id)
             .ok_or_else(|| anyhow!("no existe la configuración WebSocket «{id}»"))?;
-        Self::from_node(node, cfg, http).with_context(|| format!("«{}»", node.label()))
+        Self::from_node(node, cfg, site).with_context(|| format!("«{}»", node.label()))
     }
 
     /// Lee el nodo de configuración `node`. Su `tls-config` se busca desde
     /// `user`, el nodo del flujo que lo usa (los nodos de configuración que
     /// devuelve `config_node` no pueden buscar otros).
-    fn from_node(node: &NodeConfig, user: &NodeConfig, http: &HttpSettings) -> Result<Self> {
+    fn from_node(node: &NodeConfig, user: &NodeConfig, site: &Site) -> Result<Self> {
         let raw: RawConfig = node.parse()?;
         let path = raw.path.trim();
         if path.is_empty() {
@@ -179,7 +228,7 @@ impl Settings {
                 let path = format!("/{}", path.strip_prefix('/').unwrap_or(path));
                 Mode::Server {
                     path,
-                    http: http.clone(),
+                    http: site.http.clone(),
                 }
             }
             "websocket-client" => Mode::Client(Arc::new(client_settings(node, user, path, &raw)?)),
@@ -193,6 +242,7 @@ impl Settings {
             label: node.label(),
             wholemsg: raw.wholemsg.unwrap_or(false),
             mode,
+            starting: site.starting.clone(),
         })
     }
 }
@@ -485,6 +535,8 @@ impl Endpoint {
                         None,
                     )
                     .await;
+                    // Lo que llegue mientras tanto espera en la conexión.
+                    endpoint.settings.starting.finished().await;
                     endpoint.serve(ws).await;
                 }
                 Err(e) => warn!("WebSocket de {peer}: no se pudo abrir la conexión: {e}"),
@@ -534,6 +586,12 @@ impl Endpoint {
     /// Cliente: conecta y reconecta hasta que hay que cerrar.
     async fn run_client(self: Arc<Self>, client: Arc<ClientSettings>) {
         let _finished = self.finished.clone().drop_guard();
+        // Puede que llame a un `websocket-listener` de este mismo despliegue, y
+        // los nodos que arranquen después no se enterarían de que ha conectado.
+        tokio::select! {
+            _ = self.closing.cancelled() => return,
+            _ = self.settings.starting.finished() => {}
+        }
         loop {
             if self.closing.is_cancelled() {
                 return;
@@ -786,16 +844,20 @@ fn failed(id: &str) -> Variant {
 /// y, si es un `websocket-listener`, monta su ruta aunque nadie lo use.
 struct WebSocketConfig {
     settings: Settings,
+    starting: Option<PendingStart>,
 }
 
-fn build_config(cfg: &NodeConfig, http: &HttpSettings) -> Result<Box<dyn Node>> {
-    let settings = Settings::from_node(cfg, cfg, http)?;
-    Ok(Box::new(WebSocketConfig { settings }))
+fn build_config(cfg: &NodeConfig, site: &Site) -> Result<Box<dyn Node>> {
+    let settings = Settings::from_node(cfg, cfg, site)?;
+    let starting = Some(site.starting.begin());
+    Ok(Box::new(WebSocketConfig { settings, starting }))
 }
 
 #[async_trait]
 impl Node for WebSocketConfig {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
+        // Se suelta al salir, haya ido bien o mal.
+        let _starting = self.starting.take();
         if matches!(self.settings.mode, Mode::Server { .. }) {
             Endpoint::of(ctx, &self.settings).mount(ctx).await?;
         }
@@ -812,17 +874,20 @@ impl Node for WebSocketConfig {
 
 struct WebSocketIn {
     settings: Settings,
+    starting: Option<PendingStart>,
 }
 
-fn build_in(cfg: &NodeConfig, http: &HttpSettings) -> Result<Box<dyn Node>> {
-    let settings = Settings::resolve(cfg, &endpoint_id(cfg)?, http)?;
-    Ok(Box::new(WebSocketIn { settings }))
+fn build_in(cfg: &NodeConfig, site: &Site) -> Result<Box<dyn Node>> {
+    let settings = Settings::resolve(cfg, &endpoint_id(cfg)?, site)?;
+    let starting = Some(site.starting.begin());
+    Ok(Box::new(WebSocketIn { settings, starting }))
 }
 
 #[async_trait]
 impl Node for WebSocketIn {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
         Endpoint::of(ctx, &self.settings).add_user(ctx, true);
+        self.starting = None;
         Ok(())
     }
 
@@ -843,11 +908,13 @@ impl Node for WebSocketIn {
 
 struct WebSocketOut {
     settings: Settings,
+    starting: Option<PendingStart>,
 }
 
-fn build_out(cfg: &NodeConfig, http: &HttpSettings) -> Result<Box<dyn Node>> {
-    let settings = Settings::resolve(cfg, &endpoint_id(cfg)?, http)?;
-    Ok(Box::new(WebSocketOut { settings }))
+fn build_out(cfg: &NodeConfig, site: &Site) -> Result<Box<dyn Node>> {
+    let settings = Settings::resolve(cfg, &endpoint_id(cfg)?, site)?;
+    let starting = Some(site.starting.begin());
+    Ok(Box::new(WebSocketOut { settings, starting }))
 }
 
 /// Lo que se envía por un mensaje: con `wholemsg`, el mensaje entero (sin
@@ -872,6 +939,7 @@ fn outgoing(msg: &Msg, wholemsg: bool) -> Option<Message> {
 impl Node for WebSocketOut {
     async fn start(&mut self, ctx: &NodeContext) -> Result<()> {
         Endpoint::of(ctx, &self.settings).add_user(ctx, false);
+        self.starting = None;
         Ok(())
     }
 
