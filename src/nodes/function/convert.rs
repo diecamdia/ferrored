@@ -2,13 +2,13 @@
 //!
 //! De JS hacia Rust se sigue a `JSON.stringify` (lo que no es un dato se
 //! omite, `toJSON` manda, una estructura circular es un error), con una
-//! excepción: los `Uint8Array` y `ArrayBuffer` llegan como bytes. En sentido
-//! contrario, los bytes se entregan como `Uint8Array`.
+//! excepción: los `Uint8Array` (también `Buffer`) y `ArrayBuffer` llegan como
+//! bytes. En sentido contrario, los bytes se entregan como `Buffer`.
 
 use rquickjs::function::This;
 use rquickjs::object::Property;
 use rquickjs::{
-    Array, Ctx, Exception, Object as JsObject, String as JsString, Type, TypedArray,
+    Array, Ctx, Exception, Function as JsFunction, Object as JsObject, String as JsString, Type, TypedArray,
     Value as JsValue,
 };
 
@@ -29,7 +29,7 @@ pub fn to_js<'js>(ctx: &Ctx<'js>, value: &Variant) -> rquickjs::Result<JsValue<'
             None => JsValue::new_float(ctx.clone(), n.as_f64().unwrap_or(f64::NAN)),
         },
         Variant::String(s) => JsString::from_str(ctx.clone(), s)?.into_value(),
-        Variant::Bytes(bytes) => TypedArray::<u8>::new_copy(ctx.clone(), bytes)?.into_value(),
+        Variant::Bytes(bytes) => buffer(ctx, bytes)?,
         Variant::Array(items) => {
             let array = Array::new(ctx.clone())?;
             for (i, item) in items.iter().enumerate() {
@@ -39,6 +39,13 @@ pub fn to_js<'js>(ctx: &Ctx<'js>, value: &Variant) -> rquickjs::Result<JsValue<'
         }
         Variant::Object(map) => object_to_js(ctx, map)?.into_value(),
     })
+}
+
+/// Unos bytes como `Buffer`: la clase la da el preludio.
+pub fn buffer<'js>(ctx: &Ctx<'js>, bytes: &[u8]) -> rquickjs::Result<JsValue<'js>> {
+    let array = TypedArray::<u8>::new_copy(ctx.clone(), bytes)?;
+    let api: JsObject = ctx.globals().get("__ferrored")?;
+    api.get::<_, JsFunction>("buffer")?.call((array,))
 }
 
 pub fn object_to_js<'js>(ctx: &Ctx<'js>, map: &Object) -> rquickjs::Result<JsObject<'js>> {
@@ -151,7 +158,7 @@ fn number(f: f64) -> Variant {
 }
 
 /// Los bytes de un `Uint8Array` o de un `ArrayBuffer`, copiados.
-fn bytes_of(object: &JsObject<'_>) -> Option<Bytes> {
+pub fn bytes_of(object: &JsObject<'_>) -> Option<Bytes> {
     // SAFETY: la vista sobre la memoria del motor se copia aquí mismo, sin
     // ejecutar JavaScript mientras tanto. Un buffer desconectado no da vista.
     let view = unsafe {

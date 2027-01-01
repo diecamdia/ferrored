@@ -183,6 +183,7 @@ Disponible dentro de la función:
 | `env.get(nombre)` | variables del [subflujo](#subflujos) en el que está, de la [pestaña](#variables-de-la-pestaña) y de entorno del proceso |
 | `setTimeout`, `setInterval` y sus `clear…` | siguen vivos entre mensaje y mensaje |
 | `RED.util.cloneMessage` | |
+| `Buffer` | los bytes de los mensajes ya lo son: ver más abajo |
 | `TextEncoder`, `TextDecoder` | solo UTF-8: para pasar de texto a bytes y al revés |
 | Pestaña «Al iniciar» | se ejecuta antes del primer mensaje |
 | Pestaña «Al parar» | se ejecuta en la parada ordenada (Ctrl-C), con 10 s de margen |
@@ -191,18 +192,23 @@ Disponible dentro de la función:
 
 Diferencias con Node-RED que conviene conocer:
 
-- **Los datos binarios son `Uint8Array`, no `Buffer`.** Un buffer del mensaje
-  o del contexto llega como `Uint8Array`, y un `Uint8Array` o `ArrayBuffer`
-  que la función envíe o guarde sale como buffer. Como el `Buffer` de Node.js
-  también es un `Uint8Array`, el código que se limita a lo común (`length`,
-  índices, `subarray`, `TextDecoder`) funciona en los dos sitios.
+- **`Buffer`** es, como en Node.js, una subclase de `Uint8Array`: los bytes de un
+  mensaje o del contexto llegan ya como `Buffer`, y un `Buffer`, `Uint8Array` o
+  `ArrayBuffer` que la función envíe o guarde sale como bytes. Tiene
+  `Buffer.from`, `alloc`, `concat`, `isBuffer`, `byteLength` y `compare`, y
+  `toString`, `toJSON`, `slice`, `subarray`, `equals`, `compare`, `copy`,
+  `fill`, `indexOf`, `lastIndexOf`, `includes`, `write` y las lecturas y
+  escrituras de números (`readUInt16LE`, `writeFloatBE`…). Codificaciones:
+  `utf8`, `base64`, `base64url`, `hex`, `latin1`, `ascii` y `utf16le`. Faltan
+  `swap16`, `swap32`, `swap64`, `transcode`, `Blob` y `File`. Los errores
+  tienen el mismo `code` que en Node.js, con el texto en español.
 - **Los mensajes y el contexto se copian al cruzar**, con las reglas de
   `JSON.stringify` para todo lo que no sea binario: `undefined` y las
   funciones se omiten, `Date` pasa a texto y `NaN` a `null`. Una estructura
   circular o un `BigInt` son un error.
 - **El contexto devuelve copias.** Modificar un objeto leído con `get` no
   cambia lo guardado hasta hacer `set`. Ver [Contexto](#contexto).
-- **No hay `require`, `Buffer`, `fetch` ni módulos de npm.** Usarlos lanza un
+- **No hay `require`, `fetch` ni módulos de npm.** Usarlos lanza un
   `ReferenceError` normal.
 - **`node.done()` no hace nada**: el mensaje se da por completado cuando la
   función termina, no cuando se llama a `done`.

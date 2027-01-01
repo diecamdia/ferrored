@@ -4,7 +4,7 @@
         "type": "tab",
         "label": "Datos binarios",
         "disabled": false,
-        "info": "Un buffer viaja por los nodos sin convertirse en texto; en el nodo function es un Uint8Array."
+        "info": "Un buffer viaja por los nodos sin convertirse en texto; en el nodo function es un Buffer."
     },
     {
         "id": "d1b2c3d400000001",
@@ -61,7 +61,7 @@
         "type": "function",
         "z": "f1a0c0de00000004",
         "name": "a texto",
-        "func": "// msg.payload es un Uint8Array (en Node-RED, un Buffer, que también lo es).\nmsg.bytes = msg.payload.length;\nmsg.primero = msg.payload[0];\nmsg.payload = new TextDecoder().decode(msg.payload);\nreturn msg;",
+        "func": "// msg.payload es un Buffer, como en Node-RED.\nmsg.bytes = msg.payload.length;\nmsg.primero = msg.payload[0];\nmsg.payload = new TextDecoder().decode(msg.payload);\nreturn msg;",
         "outputs": 1,
         "timeout": 0,
         "noerr": 0,

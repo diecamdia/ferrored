@@ -4,7 +4,8 @@
 //! tarea del nodo, de uno en uno, sin saltar a otras tareas: cada salto entre
 //! hilos cuesta más que ejecutar una función sencilla. Entre mensaje y
 //! mensaje, una tarea aparte mantiene vivos los temporizadores. Los valores cruzan la frontera Rust/JS convertidos
-//! directamente (ver `convert`): los bytes son `Uint8Array` al otro lado.
+//! directamente (ver `convert`): los bytes son `Buffer` al otro lado
+//! (ver `buffer`).
 //!
 //! La memoria de cada motor tiene un límite (ver `memory`). Pasarlo es un error
 //! del mensaje en curso, como cualquier otro; si después el motor se queda casi
@@ -38,6 +39,7 @@ use crate::runtime::{Node, NodeContext, Registry};
 use crate::subflow::Env;
 use crate::variant::Variant;
 
+mod buffer;
 mod convert;
 mod linkcall;
 mod memory;
@@ -575,6 +577,8 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
             }
         })?,
     )?;
+
+    buffer::install(ctx, &host)?;
 
     let info = JsObject::new(ctx.clone())?;
     info.set("id", setup.id)?;
