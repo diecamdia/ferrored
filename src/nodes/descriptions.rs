@@ -140,6 +140,8 @@ const DESCRIPTIONS: &[&str] = &[
     #[cfg(feature = "panel")]
     include_str!("panel/gauge.json"),
     #[cfg(feature = "panel")]
+    include_str!("panel/led.json"),
+    #[cfg(feature = "panel")]
     include_str!("panel/chart.json"),
     #[cfg(feature = "panel")]
     include_str!("panel/button.json"),

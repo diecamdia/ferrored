@@ -24,7 +24,7 @@ use crate::variant::{Object, Variant};
 /// Lo que ocupa lo que se cambia con `msg.ui_update` en un widget, como mucho.
 const MAX_UPDATES: usize = 200_000;
 /// Los campos que son listas.
-const LISTS: [&str; 3] = ["options", "dropdownOptions", "segments"];
+const LISTS: [&str; 4] = ["options", "dropdownOptions", "segments", "states"];
 /// Los campos que son números; un número en cualquier otro es un texto.
 const NUMBERS: [&str; 6] = ["min", "max", "step", "columns", "fontSize", "displayTime"];
 

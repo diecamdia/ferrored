@@ -254,6 +254,16 @@ main { padding: var(--page-padding); }
 .avance i { display: block; height: 100%; background: var(--avance); transition: width .2s; }
 .avance[data-vacia] { border-style: dashed; }
 
+.led { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 16px; }
+.led.a-la-derecha { flex-direction: row-reverse; }
+.rotulo { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.rotulo .etiqueta { overflow-wrap: anywhere; }
+.luz { --luz: gray; flex: none; height: 65%; min-height: 24px; max-width: 100%; aspect-ratio: 1; margin: 4px; border-radius: 50%; background: var(--luz); box-shadow: inset 0 0 4px rgb(0 0 0 / .5); outline: 1px solid rgb(128 128 128 / .6); }
+.luz.cuadrada { border-radius: 20%; }
+.luz.borde { border: 4px solid #2b2b2b; }
+.luz.encendida { background: radial-gradient(rgb(255 255 255 / .6), transparent 70%), var(--luz); }
+.luz.brilla { box-shadow: 0 0 12px 2px var(--luz), inset 0 0 4px rgb(0 0 0 / .3); }
+
 .tabla { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .tabla h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .tabla .buscar { flex: none; width: 100%; min-height: 44px; padding: 6px 12px; border: 1px solid var(--borde); border-radius: 6px; background: var(--campo); color: var(--en-campo); }

@@ -665,6 +665,25 @@ test('un widget nuevo y lo que crea se deshacen de una vez', async () => {
   await page.locator('#cambios', { hasText: 'Todo desplegado' }).waitFor();
 });
 
+test('los colores de un led se eligen, se ordenan y se guardan con su tipo', async () => {
+  const flows = JSON.parse(readFileSync(join(ROOT, 'examples/panel.json'), 'utf8'));
+  const { page, saved, problems, shot } = await open(flows);
+  await nodeOf(page, 'Aviso de presión').click();
+  await page.getByRole('button', { name: 'Añadir' }).last().click();
+  const last = page.locator('.filas li').nth(3);
+  await last.getByLabel('Tipo').selectOption('bool');
+  await last.getByLabel('Si msg.payload es', { exact: true }).selectOption('true');
+  await last.getByLabel('Color', { exact: true }).fill('#2a78d6');
+  await page.locator('.filas li').nth(0).getByRole('button', { name: 'Quitar' }).click();
+  await field(page, 'Forma').selectOption('square');
+  await shot('led');
+  await deploy(page);
+  const old = flows.find(({ type }) => type === 'ui-led');
+  const states = [...old.states.slice(1), { color: '#2a78d6', value: true, valueType: 'bool' }];
+  assert.deepEqual(saved().find(({ type }) => type === 'ui-led'), { ...old, states, shape: 'square' });
+  assert.deepEqual(problems, []);
+});
+
 test('el ejemplo de los paneles se abre, se cambia y no pierde nada', async () => {
   const flows = JSON.parse(readFileSync(join(ROOT, 'examples/panel.json'), 'utf8'));
   const { page, saved, problems, shot } = await open(flows);
@@ -697,7 +716,7 @@ test('el ejemplo de los paneles se abre, se cambia y no pierde nada', async () =
   // Borrar la página se lleva lo de dentro, avisando, y se puede deshacer.
   await page.locator('.rama.ui-page .nombre').getByText('Bomba', { exact: true }).click();
   await page.getByRole('button', { name: 'Borrar', exact: true }).click();
-  await page.getByText('4 grupos y 8 widgets').waitFor();
+  await page.getByText('4 grupos y 9 widgets').waitFor();
   await page.locator('dialog').getByRole('button', { name: 'Borrar' }).click();
   await page.locator('.rama.ui-base').waitFor();
   assert.equal(await page.locator('.rama.ui-page').getByText('Bomba', { exact: true }).count(), 0);

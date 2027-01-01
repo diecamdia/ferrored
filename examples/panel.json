@@ -366,7 +366,8 @@
         "y": 140,
         "wires": [
             [
-                "9a0e100000000006"
+                "9a0e100000000006",
+                "9a0e10000000003d"
             ]
         ]
     },
@@ -416,6 +417,43 @@
         "valueType": "msg",
         "x": 730,
         "y": 140,
+        "wires": []
+    },
+    {
+        "id": "9a0e10000000003d",
+        "type": "ui-led",
+        "z": "f1a0c0de00000028",
+        "name": "",
+        "group": "9a0e1000000000e1",
+        "order": 3,
+        "width": 0,
+        "height": 0,
+        "label": "Aviso de presión",
+        "labelPlacement": "left",
+        "labelAlignment": "left",
+        "states": [
+            {
+                "color": "#c98500",
+                "value": "baja",
+                "valueType": "str"
+            },
+            {
+                "color": "#12a150",
+                "value": "normal",
+                "valueType": "str"
+            },
+            {
+                "color": "#c0392b",
+                "value": "alta",
+                "valueType": "str"
+            }
+        ],
+        "allowColorForValueInMessage": false,
+        "shape": "circle",
+        "showBorder": true,
+        "showGlow": true,
+        "x": 760,
+        "y": 200,
         "wires": []
     },
     {

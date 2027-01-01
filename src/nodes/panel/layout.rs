@@ -10,7 +10,7 @@ use tracing::warn;
 
 use super::screens::View;
 use super::{
-    button, chart, choices, form, gauge, inputs, notification, progress, slider, switch, table,
+    button, chart, choices, form, gauge, inputs, led, notification, progress, slider, switch, table,
     text,
 };
 use crate::flow::NodeConfig;
@@ -393,6 +393,7 @@ fn describe_group(
                 "ui-number-input" => Some(inputs::number_props(widget)),
                 "ui-form" => Some(form::props(widget)),
                 "ui-gauge" => Some(gauge::props(widget)),
+                "ui-led" => Some(led::props(widget)),
                 "ui-chart" => Some(chart::props(widget)),
                 "ui-slider" => Some(slider::props(widget)),
                 "ui-table" => {
