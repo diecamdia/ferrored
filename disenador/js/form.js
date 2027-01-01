@@ -7,7 +7,7 @@ import { styleFields } from './groups.js';
 import { ICONS, build, choices, descendants, isPanelConfig, isPanelNode, lastOrder, reorder, tabsOf, title, tree } from './panels.js';
 import { newId } from './model.js';
 import { templateOf } from './subflows.js';
-import { variablesField } from './variables.js';
+import { instanceField, variablesField } from './variables.js';
 
 const TYPES = {
   str: 'texto', num: 'número', bool: 'booleano', json: 'JSON', bin: 'bytes', date: 'fecha y hora',
@@ -196,7 +196,7 @@ export class Form {
     else if (node.type === 'tab') content = this.#tab(node);
     else if (node.type === 'group') content = this.#group(node);
     else if (node.side) content = this.subflows.end(node, this.#controls());
-    else if (node.type === 'subflow') content = this.subflows.template(node, this.#controls(), (patch) => this.#save(node.id, patch));
+    else if (node.type === 'subflow') content = this.subflows.template(node, { ...this.#controls(), variables: () => this.#variables(node) }, (patch) => this.#save(node.id, patch));
     else content = this.#node(node);
     const links = this.panel ? [] : [
       node?.type === 'subflow' && this.subflows.ends(node), this.groups.links(), !this.canvas.selected.size && node?.type !== 'subflow' && this.subflows.links(),
@@ -206,10 +206,12 @@ export class Form {
   }
 
   /** Guarda campos. `rebuild`, si el cambio enseña o esconde otros controles. */
-  #save(id, patch, rebuild = false) {
+  #save(id, patch, rebuild = false, others = null) {
     this.writing = true;
     try {
-      if (patch.links) this.model.setLinks(id, patch);
+      // `others` son cambios de otros nodos que van en el mismo paso.
+      if (others?.size) this.model.updateAll(new Map([...others, [id, patch]]), `${id}/${Object.keys(patch).join()}`);
+      else if (patch.links) this.model.setLinks(id, patch);
       else this.model.update(id, patch, `${id}/${Object.keys(patch).join()}`);
     } finally {
       this.writing = false;
@@ -327,14 +329,27 @@ export class Form {
       this.#stored(tab);
       return this.stored.get(tab.id) ?? null;
     };
-    const { element, check } = variablesField(() => this.model.get(tab.id), stored, this.#controls(), (patch, rebuild) => this.#save(tab.id, patch, rebuild));
+    const { element, check } = variablesField(() => this.model.get(tab.id), stored, this.#controls(), (patch, rebuild, instances) => this.#save(tab.id, patch, rebuild, instances),
+    tab.type === 'subflow' ? { ...this.#configs(), instances: () => this.model.instances(tab.id) } : null);
     this.waiting.push({ check });
     return element;
   }
 
+  /** Los nodos de configuración que puede llevar una variable de un subflujo. */
+  #configs() {
+    return { configs: [...this.catalog.descriptions.values()].filter(({ config }) => config).map(({ type }) => type), find: (id) => this.model.get(id) };
+  }
+
+  /** Los valores de una instancia; sin su plantilla no se sabe cuáles hay. */
+  #values(node) {
+    const template = () => this.model.get(templateOf(node));
+    if (template()?.type !== 'subflow') return this.#json(node);
+    return instanceField(() => this.model.get(node.id), template, this.#configs(), this.#controls(), (env, rebuild) => this.#save(node.id, { env }, rebuild));
+  }
+
   #node(node) {
     const description = node.type === 'comment' ? COMMENT : this.catalog.get(node.type);
-    const json = this.asJson || !description;
+    const json = this.asJson || (!description && templateOf(node) === null);
     const instance = templateOf(node) !== null;
     const known = instance || this.catalog.runs(node);
     // A los nodos de versiones viejas les faltan campos: los de serie. `inject`,
@@ -343,7 +358,7 @@ export class Form {
     const store = (patch, rebuild) => this.#save(node.id, patch, rebuild);
     const controls = (more) => description.fields.filter((field) => Boolean(field.more) === more)
       .map((field) => this.#field(field, values, 'n', store, description, node));
-    const folded = json ? [] : controls(true).filter(Boolean);
+    const folded = json || instance ? [] : controls(true).filter(Boolean);
     return [
       ...(instance ? this.subflows.instance(node) : [h('h2', {}, node.type === 'comment' ? 'comentario' : node.type)]),
       description ? h('p', { className: 'ayuda' }, description.help) : null,
@@ -351,12 +366,12 @@ export class Form {
       known ? null : h('p', { className: 'ayuda' }, 'ferrored no tiene este tipo de nodo: lo conserva, pero no lo ejecuta.'),
       // Hay nodos de configuración que en Node-RED no tienen nombre.
       !description?.config || 'name' in description.defaults ? this.#labelled('Nombre', this.#text('name', node.name ?? '', (name) => this.#save(node.id, { name }))) : null,
-      ...(json ? [this.#json(node)] : controls(false)),
+      ...(json ? [this.#json(node)] : instance ? [this.#values(node)] : controls(false)),
       folded.length ? h('details', { open: this.more, ontoggle: (event) => { this.more = event.target.open; } }, h('summary', {}, 'Más opciones'), folded) : null,
       this.panel ? null : this.#check('d', 'Desactivado', node.d === true, (d) => this.#save(node.id, { d })),
       this.panel ? null : this.groups.controls(),
       h('div', { className: 'botones' },
-        description ? h('button', { type: 'button', onclick: () => { this.asJson = !this.asJson; this.render(); } }, json ? 'Ver el formulario' : 'Editar como JSON') : null,
+        description || instance ? h('button', { type: 'button', onclick: () => { this.asJson = !this.asJson; this.render(); } }, json ? 'Ver el formulario' : 'Editar como JSON') : null,
         this.#deleteButton('Borrar', () => (this.panel ? this.#removeConfig(node) : this.model.remove([node.id])))),
     ];
   }
@@ -709,10 +724,10 @@ export class Form {
     }
     const found = choices(this.model, field.type);
     const fixed = field.options ?? [];
-    const name = (node) => (isPanelConfig(node) ? title(this.model, node) : `${title(this.model, this.model.get(node.group))} › ${this.catalog.label(node, this.model)}`);
+    const name = (node) => (isPanelConfig(node) ? title(this.model, node) : this.catalog.isConfig(node) ? this.catalog.label(node, this.model) : `${title(this.model, this.model.get(node.group))} › ${this.catalog.label(node, this.model)}`);
     return this.#select(key, value, [
       ...fixed,
-      ...(fixed.some(([id]) => id === value) || found.some(({ id }) => id === value) ? [] : [[value, value ? 'Uno que ya no existe' : 'Elige uno']]),
+      ...(fixed.some(([id]) => id === value) || found.some(({ id }) => id === value) ? [] : [[value, String(value).startsWith('${') ? `La variable ${value}` : value ? 'Uno que ya no existe' : 'Elige uno']]),
       ...found.map((node) => [node.id, name(node)]),
     ], save);
   }

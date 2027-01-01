@@ -1496,7 +1496,7 @@ test('una variable de tipo jsonata se conserva y se avisa; al pegar una pestaña
 
 const bar = (page) => page.getByRole('region', { name: 'Subflujo abierto' });
 /** Suelta un subflujo de la paleta en un sitio del lienzo. */
-const dropSubflow = (page, name, x, y) => fromPalette(page, name, x, y);
+const dropSubflow = fromPalette;
 
 test('un subflujo desde cero: entrada, salidas y estado, usado dos veces y desplegado', async () => {
   const { page, saved, problems, shot } = await open([TAB,
@@ -1729,4 +1729,83 @@ test('un subflujo roto no rompe el lienzo, y en solo lectura se abre pero no se 
   await page.locator('#formulario').getByRole('button', { name: '+ Subflujo nuevo' }).click();
   await bar(page).getByText('Subflujo «Subflujo 1»').waitFor();
   assert.deepEqual(problems.filter((problem) => !problem.includes('401')), []);
+});
+
+test('variables de un subflujo: se ponen en la plantilla y cada instancia da su valor', async () => {
+  const code = 'msg.payload = [env.get("NR_SUBFLOW_NAME"), env.get("LIMITE") + 1, env.get("UNIDAD")].join(" "); return msg;';
+  const { page, saved, problems, shot } = await open([TAB,
+    { id: 's', type: 'subflow', name: 'Medir', in: [{ x: 60, y: 80, wires: [{ id: 'f' }] }], out: [{ x: 500, y: 80, wires: [{ id: 'f', port: 0 }] }],
+      env: [{ name: 'UNIDAD', type: 'str', value: '%', ui: { label: { 'en-US': 'Unidad de medida' }, type: 'input', opts: { types: ['str'] } } }] },
+    at('f', 'function', 260, 80, { z: 's', func: code, outputs: 1 }), { id: 'bro', type: 'mqtt-broker', name: 'Planta', broker: 'localhost', port: '1883' },
+    at('i', 'inject', 140, 100, { props: [{ p: 'payload' }], payload: '1', payloadType: 'num', wires: [['uno', 'dos']] }),
+    at('uno', 'subflow:s', 340, 60, { env: [{ name: 'DE_ANTES', type: 'str', value: 'x' }], wires: [['d']] }), at('dos', 'subflow:s', 340, 160, { wires: [['d']] }),
+    at('d', 'debug', 600, 100, { complete: 'payload', targetType: 'msg', active: true, tosidebar: true, wires: [] })]);
+  await page.locator('#paleta').getByRole('button', { name: 'Editar el subflujo Medir' }).click();
+  const add = page.locator('.variables').getByRole('button', { name: '+ Añadir' });
+  await add.click();
+  const rows = page.locator('.variables .filas > li');
+  await rows.nth(1).getByLabel('Nombre').fill('TOPE');
+  await rows.nth(1).getByLabel('Valor: tipo').selectOption('num');
+  await rows.nth(1).getByLabel('Valor', { exact: true }).fill('50');
+  await add.click();
+  await rows.nth(2).getByLabel('Nombre').fill('BROKER');
+  // Credenciales y JSONata no se ofrecen; los nodos de configuración, sí.
+  const types = await rows.nth(2).getByLabel('Valor: tipo').locator('option').allTextContents();
+  assert.ok(types.includes('nodo mqtt-broker') && types.includes('fecha y hora') && !types.some((type) => /cred|JSONata/i.test(type)), types.join());
+  await rows.nth(2).getByLabel('Valor: tipo').selectOption({ label: 'nodo mqtt-broker' });
+  await rows.nth(2).getByLabel('Valor', { exact: true }).selectOption({ label: 'Planta' });
+  await shot('subflujo-variables');
+
+  await page.getByRole('tab', { name: 'Uno' }).click();
+  await nodeOf(page, 'uno').click();
+  const box = page.getByRole('group', { name: 'Variables de entorno' });
+  await box.getByLabel('Unidad de medida', { exact: true }).fill('°C');
+  await box.getByLabel('TOPE', { exact: true }).fill('80');
+  assert.equal(await box.locator('.cambiada').count(), 2);
+  await box.getByText('Ya no están en el subflujo').waitFor();
+  await box.getByText('DE_ANTES = x').waitFor();
+  await shot('subflujo-instancia');
+  // Volver al de serie, con el botón o escribiéndolo, lo quita de la instancia.
+  await box.getByLabel('TOPE', { exact: true }).fill('50');
+  assert.equal(await box.locator('.cambiada').count(), 1);
+  await box.getByLabel('TOPE', { exact: true }).fill('80');
+  await box.getByRole('button', { name: 'Unidad de medida: volver al valor por defecto' }).click();
+  assert.equal(await box.getByLabel('Unidad de medida', { exact: true }).inputValue(), '%');
+
+  // Al cambiar el nombre, el valor de la instancia va detrás, aunque a medias coincida con otro.
+  await page.getByRole('button', { name: 'Editar el subflujo', exact: true }).click();
+  const name = rows.nth(1).getByLabel('Nombre');
+  await name.fill('');
+  await name.fill('UNIDAD');
+  await rows.nth(1).getByText('Hay otra variable con este nombre.').waitFor();
+  await name.fill('LIMITE');
+  await deploy(page);
+  await page.getByRole('tab', { name: 'Uno' }).click();
+  await nodeOf(page, 'i').locator('.boton').click();
+  for (const text of ['uno 81 %', 'dos 51 %']) await page.locator('.mensajes .valor', { hasText: text }).waitFor();
+  const nodes = saved();
+  assert.deepEqual(nodes.find(({ id }) => id === 's').env, [
+    { name: 'UNIDAD', type: 'str', value: '%', ui: { label: { 'en-US': 'Unidad de medida' }, type: 'input', opts: { types: ['str'] } } },
+    { name: 'LIMITE', value: '50', type: 'num' }, { name: 'BROKER', value: 'bro', type: 'mqtt-broker', ui: { type: 'conf-types' } }]);
+  assert.deepEqual(nodes.find(({ id }) => id === 'uno').env, [{ name: 'DE_ANTES', type: 'str', value: 'x' }, { name: 'LIMITE', type: 'num', value: '80' }]);
+  assert.equal(nodes.find(({ id }) => id === 'dos').env, undefined);
+  assert.deepEqual(problems, []);
+});
+
+test('una credencial de un subflujo importado se conserva, no se ve y se avisa', async () => {
+  const { page, problems } = await open([TAB,
+    { id: 's', type: 'subflow', name: 'Medir', in: [], out: [], env: [{ name: 'CLAVE', type: 'cred' }, { name: 'CALCULO', type: 'jsonata', value: '$now()' }], credentials: { CLAVE: 'sesamo' } },
+    at('uno', 'subflow:s', 340, 60, { env: [{ name: 'CLAVE', type: 'cred', value: 'abrete' }], wires: [] })]);
+  await nodeOf(page, 'uno').click();
+  await page.getByText('Credencial: ferrored la conserva, pero no puede usarla en un subflujo, y no deja desplegar.').waitFor();
+  await field(page, 'Nombre').fill('otro');
+  await page.waitForFunction(() => localStorage.getItem('ferrored-borrador')?.includes('otro'));
+  await page.locator('#lienzo').focus();
+  await page.keyboard.press('Control+c');
+  const seen = await page.evaluate(async () => [document.body.innerHTML, localStorage.getItem('ferrored-borrador'), await navigator.clipboard.readText(), ...[...document.querySelectorAll('input, textarea')].map((input) => input.value)].join());
+  assert.ok(!/sesamo|abrete/.test(seen));
+  assert.ok(seen.includes('"CLAVE"'));
+  await page.getByRole('button', { name: 'Editar el subflujo', exact: true }).click();
+  await page.getByText('Expresión JSONata: ferrored la conserva').waitFor();
+  assert.deepEqual(problems, []);
 });

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { Model } from '../js/model.js';
 import { decode, summary } from '../js/debug.js';
 import { Catalog } from '../js/catalog.js';
-import { changeVariable, nameProblem, valueProblem } from '../js/variables.js';
+import { changeVariable, labelOf, nameProblem, ownValue, renamed, strayVariables, valueProblem, withOwnValue } from '../js/variables.js';
 import { ICONS, build, children, choices, descendants, place, reorder, title } from '../js/panels.js';
 
 const node = (id, wires = [], extra = {}) => ({ id, type: 'function', z: 't', x: 100, y: 100, wires, ...extra });
@@ -570,4 +570,39 @@ test('una plantilla rota no se cae ni cambia al moverla', () => {
   assert.equal(get(it, 's').in.length, 2);
   it.remove(['a']);
   assert.deepEqual(get(it, 's').in[0].wires, [{ id: 'nadie' }, null]);
+});
+
+test('una instancia solo guarda los valores que cambia', () => {
+  const limit = { name: 'LIMITE', type: 'num', value: '50' };
+  const other = { name: 'VIEJA', type: 'str', value: 'x' };
+  const instance = { id: 'u', env: [other, { name: 'LIMITE', type: 'num', value: '1' }, { name: 'LIMITE', type: 'num', value: '2', ui: 1 }] };
+  assert.equal(ownValue(instance, 'LIMITE').value, '2');
+  assert.deepEqual(withOwnValue(instance, limit, { type: 'num', value: '3' }), [other, { name: 'LIMITE', type: 'num', value: '3', ui: 1 }]);
+  // Como el de serie, o al devolverlo, no se escribe; `VIEJA` se queda.
+  assert.deepEqual(withOwnValue(instance, limit, { type: 'num', value: 50 }), [other]);
+  assert.deepEqual(withOwnValue(instance, limit, null), [other]);
+  assert.deepEqual(withOwnValue({ id: 'u' }, limit, { type: 'str', value: '50' }), [{ name: 'LIMITE', type: 'str', value: '50' }]);
+  assert.deepEqual(strayVariables(instance, { env: [limit] }), [other]);
+});
+
+test('al cambiar el nombre de una variable, las instancias conservan su valor', () => {
+  const instances = [{ id: 'u', env: [{ name: 'A', value: '1', type: 'num' }] }, { id: 'v', env: [{ name: 'A', value: '2', type: 'num' }, { name: 'B', value: '3', type: 'num' }] }];
+  const to = (name) => [...renamed(instances, 'A', name).values()].map(({ env }) => env.map((variable) => variable.name).join());
+  assert.deepEqual(to('C'), ['C', 'C,B']);
+  // Si ya tiene una con ese nombre, o no hay nombre, se queda como estaba.
+  assert.deepEqual(to('B'), ['B', 'A,B']);
+  assert.deepEqual(to(''), ['A', 'A,B']);
+});
+
+test('los avisos y las etiquetas de las variables de un subflujo', () => {
+  const find = (id) => (id === 'b1' ? {} : undefined);
+  assert.match(valueProblem({ type: 'cred' }, find), /no puede usarla en un subflujo/);
+  assert.match(valueProblem({ type: 'jsonata', value: '1' }, find), /no deja desplegar/);
+  assert.equal(valueProblem({ type: 'mqtt-broker', value: 'b1' }, find), '');
+  assert.equal(valueProblem({ type: 'mqtt-broker', value: '${B}' }, find), '');
+  assert.match(valueProblem({ type: 'mqtt-broker', value: 'b2' }, find), /ya no existe/);
+  assert.match(valueProblem({ type: 'num', value: 'x' }, find), /No es un número/);
+  assert.match(nameProblem([{ name: 'NR_SUBFLOW_NAME' }], 0, true), /Es de serie/);
+  assert.deepEqual([{ name: 'A' }, { name: 'A', ui: { label: { 'en-US': 'Limit' } } }, { name: 'A', ui: { label: { 'en-US': 'Limit', es: 'Límite' } } }, { name: 'A', ui: { label: {} } }].map(labelOf),
+    ['A', 'Limit', 'Límite', 'A']);
 });

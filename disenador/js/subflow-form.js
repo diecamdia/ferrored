@@ -83,7 +83,7 @@ export class Subflows {
   }
 
   /** El formulario de la plantilla abierta. `controls`, los del formulario; `save(cambios)`. */
-  template(template, { labelled, text, check, code, remove }, save) {
+  template(template, { labelled, text, check, code, remove, variables }, save) {
     const outputs = Array.isArray(template.out) ? template.out.length : 0;
     const order = Array.from({ length: outputs }, (_, i) => i);
     const step = (label, sign, disabled, next, side) => {
@@ -101,6 +101,7 @@ export class Subflows {
           step('Añadir una salida', '+', false, [...order, null], 'out')),
         h('small', {}, 'Para quitar otra, elígela y bórrala: los cables de las instancias siguen a la suya.')),
       check('estado', 'Tiene salida de estado', Boolean(template.status), (status) => this.#set(template, { status }, status && 'status'), 'Lo que llegue a ella es el estado de cada instancia.'),
+      variables(),
       labelled('Descripción', code('info', typeof template.info === 'string' ? template.info : '', 6, (info) => save({ info }))),
       remove('Borrar el subflujo', () => this.remove(template)),
     ];
@@ -167,7 +168,7 @@ export class Subflows {
   /** Lo que tienen en cuenta los formularios para rehacerse. */
   state() {
     const tab = this.canvas.tab;
-    return [this.model.subflows().map(({ id, name, in: input, out, status }) => [id, name, input, out, status, this.model.instances(id).length]),
+    return [this.model.subflows().map(({ id, name, in: input, out, status, env }) => [id, name, input, out, status, env, this.model.instances(id).length]),
       this.model.endsIn(tab).length ? this.model.inTab(tab).map((node) => [this.catalog.label(node, this.model), this.catalog.outputs(node, this.model)]) : null];
   }
 

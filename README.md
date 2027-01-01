@@ -1799,9 +1799,19 @@ advertencias sobre abrirlo a la red. No se puede usar a la vez que `--editor`.
   todas las instancias siguen a la suya. Se usan desde la paleta (el lápiz de al lado
   los abre) o desde el buscador del lienzo, y no dejan meter uno dentro de sí mismo.
   Borrar un subflujo borra sus instancias, después de preguntar. `category`, `color`,
-  `icon`, `env` y `meta` se conservan sin enseñarse. Lo que mandan los `debug` de
+  `icon` y `meta` se conservan sin enseñarse. Lo que mandan los `debug` de
   dentro sale con el nombre de la instancia delante. Un `inject` de dentro no tiene
   botón: el que está en marcha es el de cada instancia.
+- **Variables de un subflujo**: la lista está en su formulario, con los valores por
+  defecto, y el de cada instancia enseña las mismas con lo que vale allí. Lo que no se
+  cambia sigue al valor por defecto y no se escribe en la instancia; lo cambiado se
+  marca y se puede devolver. Un valor puede ser también un nodo de configuración, que
+  se elige de una lista. Al cambiar el nombre de una variable, las instancias conservan
+  su valor (en Node-RED se pierde); lo que la nombre dentro hay que cambiarlo a mano.
+  Las que una instancia tenga y el subflujo ya no, se ven aparte y se pueden quitar. Si
+  la variable trae una etiqueta (`ui.label`), es la que se enseña; el resto de `ui` se
+  conserva. Las de tipo `cred` y `jsonata` no se ofrecen: si vienen en un fichero se
+  conservan, sin enseñar su valor, y se avisa de que no dejan desplegar.
 - **Grupos**, los de Node-RED (nodos `group`): «Agrupar» (Ctrl+Mayús+G) mete lo
   elegido en un grupo nuevo y «Desagrupar» (Ctrl+Mayús+U) lo deshace sin tocar los
   nodos. Un grupo se elige por el borde, el fondo o el nombre; al arrastrarlo,
