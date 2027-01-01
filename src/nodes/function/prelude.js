@@ -43,6 +43,19 @@
     set: setBuffer,
   });
 
+  // Tampoco se paga por las fechas con idioma y zona horaria si no se usan.
+  let dates;
+  for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
+    const method = {
+      [name](locales, options) {
+        // Da el error de siempre si no es una fecha.
+        Date.prototype.getTime.call(this);
+        return (dates ??= host.loadDates())[name](this, locales, options);
+      },
+    }[name];
+    Object.defineProperty(Date.prototype, name, { value: method, writable: true, configurable: true, enumerable: false });
+  }
+
   const say = (level) => (...args) => host.log(level, args.map(show).join(" "));
   globalThis.console = {
     log: say("info"),

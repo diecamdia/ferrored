@@ -11,8 +11,8 @@
 //! del mensaje en curso, como cualquier otro; si después el motor se queda casi
 //! lleno, se tira y se hace uno nuevo (ver `Function::recover`).
 //!
-//! Las llamadas a otros flujos (`node.linkcall`) están en `linkcall`, y el
-//! módulo `fs`, en `fs`.
+//! Las llamadas a otros flujos (`node.linkcall`) están en `linkcall`; el módulo
+//! `fs`, en `fs`, y las fechas con idioma y zona horaria, en `dates`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -42,6 +42,7 @@ use crate::variant::Variant;
 
 mod buffer;
 mod convert;
+mod dates;
 #[cfg(unix)]
 mod fs;
 #[cfg(not(unix))]
@@ -645,6 +646,7 @@ fn install<'js>(ctx: &Ctx<'js>, setup: Setup) -> rquickjs::Result<()> {
     )?;
 
     buffer::install(ctx, &host)?;
+    dates::install(ctx, &host)?;
 
     let info = JsObject::new(ctx.clone())?;
     info.set("id", setup.id)?;
