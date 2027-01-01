@@ -264,6 +264,8 @@ main { padding: var(--page-padding); }
 .luz.encendida { background: radial-gradient(rgb(255 255 255 / .6), transparent 70%), var(--luz); }
 .luz.brilla { box-shadow: 0 0 12px 2px var(--luz), inset 0 0 4px rgb(0 0 0 / .3); }
 
+.plantilla { flex: 1; min-width: 0; contain: content; }
+
 .tabla { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .tabla h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .tabla .buscar { flex: none; width: 100%; min-height: 44px; padding: 6px 12px; border: 1px solid var(--borde); border-radius: 6px; background: var(--campo); color: var(--en-campo); }

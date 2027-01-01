@@ -616,6 +616,22 @@ test('los colores de un led se eligen, se ordenan y se guardan con su tipo', asy
   assert.deepEqual(problems, []);
 });
 
+test('una ui-template se escribe en el diseñador y dice al desplegar lo que no se puede usar', async () => {
+  // Solo la template del ejemplo y su panel.
+  const flows = JSON.parse(readFileSync(join(ROOT, 'examples/panel.json'), 'utf8'))
+    .filter(({ type, z }) => !z || type === 'ui-template').map((node) => (node.z ? { ...node, y: 200 } : node));
+  const { page, saved, problems, shot } = await open(flows);
+  await nodeOf(page, 'Ficha de la línea').click();
+  await shot('plantilla');
+  const format = '<p>{{ msg.payload.linea }}</p>\n<v-icon>mdi-check</v-icon>';
+  await field(page, 'HTML').fill(format);
+  await deploy(page);
+  await page.locator('.mensajes > li').getByText('<v-icon> es de Vuetify').waitFor();
+  const old = flows.find(({ type }) => type === 'ui-template');
+  assert.deepEqual(saved().find(({ type }) => type === 'ui-template'), { ...old, format });
+  assert.deepEqual(problems, []);
+});
+
 test('el ejemplo de los paneles se abre, se cambia y no pierde nada', async () => {
   const flows = JSON.parse(readFileSync(join(ROOT, 'examples/panel.json'), 'utf8'));
   const { page, saved, problems, shot } = await open(flows);

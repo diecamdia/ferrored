@@ -535,7 +535,7 @@ async fn users_have_to_log_in() {
 #[tokio::test]
 async fn unsupported_widgets_leave_a_notice() {
     let flow = panel(json!([
-        {"id": "tpl", "type": "ui-template", "z": "tab", "group": "group", "name": "", "order": 3,
+        {"id": "tpl", "type": "ui-markdown", "z": "tab", "group": "group", "name": "", "order": 3,
          "format": "<b>hola</b>", "wires": [[]]},
         text("off", json!({"d": true})),
         {"id": "tab2", "type": "tab", "label": "Apagada", "disabled": true},
@@ -546,7 +546,7 @@ async fn unsupported_widgets_leave_a_notice() {
     let first = browser.next("layout").await;
     let widgets = &first["layout"]["pages"][0]["groups"][0]["widgets"];
     assert_eq!(widgets.as_array().unwrap().len(), 2, "{widgets}");
-    assert_eq!(widgets[1]["type"], "ui-template");
+    assert_eq!(widgets[1]["type"], "ui-markdown");
     assert_eq!(widgets[1]["props"], Value::Null);
 }
 
@@ -2399,4 +2399,150 @@ async fn a_led_needs_fixed_values() {
     let mut server = start(input("ui-led", json!({})), PanelSettings::default()).await;
     server.feed(json!([false])).await;
     assert_eq!(server.shown().await["color"], "#FF0000");
+}
+
+/// Una template con este HTML.
+fn template(format: &str) -> Value {
+    input("ui-template", json!({"format": format, "passthru": true}))
+}
+
+#[tokio::test]
+async fn a_template_shows_the_last_message() {
+    let format = "<template><p v-if=\"msg.payload\">{{ msg.topic }}: {{ msg.payload }}</p>\n\
+                  <p v-else>nada</p></template><style>p { color: red }</style>";
+    let mut server = start(template(format), PanelSettings::default()).await;
+    assert_eq!(server.described().await["css"], "p { color: red }\n");
+    let tree = |text: &str| json!([{"tag": "p", "in": [text]}]);
+    // Antes del primer mensaje ya se ve, como en Dashboard 2.
+    assert_eq!(server.shown().await["tree"], tree("nada"));
+    server.message(json!({"payload": "<b>5</b>", "topic": "a"})).await;
+    assert_eq!(server.arrival().await.get("payload"), Some(&variant!("<b>5</b>")));
+    assert_eq!(server.shown().await["tree"], tree("a: <b>5</b>"));
+    // Un mensaje sin datos no borra lo que había; y el HTML no se cambia así.
+    server
+        .message(json!({"visible": false, "ui_update": {"format": "<h1>otra</h1>"}}))
+        .await;
+    server.arrival().await;
+    let shown = server.shown().await;
+    assert_eq!(shown["tree"], tree("a: <b>5</b>"));
+    assert_eq!(shown["visible"], false);
+    assert_eq!(shown["props"], Value::Null);
+    // Al desplegar otra, se rellena con el mismo mensaje.
+    server.redeploy(template("<i>{{ value.length }}</i>")).await;
+    let shown = server.shown().await;
+    assert_eq!(shown["tree"], json!([{"tag": "i", "in": ["8"]}]));
+}
+
+#[tokio::test]
+async fn a_template_that_cannot_be_shown_does_not_stop_the_deploy() {
+    let bad = "<script>export default {}</script><v-data-table :items='msg.x'/><p @click='send(1)'>{{ alert(1) }}a";
+    let mut server = start(template(bad), PanelSettings::default()).await;
+    let tree = server.shown().await["tree"].to_string();
+    assert!(tree.contains("v-data-table") && tree.contains("\"a\""), "{tree}");
+    for word in ["script", "click", "alert"] {
+        assert!(!tree.contains(word), "{tree}");
+    }
+    server.message(json!({"payload": 1})).await;
+    server.arrival().await;
+
+    for scope in ["widget:page", "widget:ui", "page:style", "site:style"] {
+        let fields = json!({"format": "<p>hola</p>", "templateScope": scope, "page": "page", "passthru": scope != "site:style"});
+        server.redeploy(input("ui-template", fields)).await;
+        server.message(json!({"payload": 1})).await;
+        if scope == "site:style" {
+            sleep(Duration::from_millis(100)).await;
+            server.assert_no_arrivals();
+        } else {
+            server.arrival().await;
+        }
+        let mut browser = Browser::connect(server.addr).await;
+        let layout = browser.next("layout").await["layout"].to_string();
+        assert!(!layout.contains("ui-template"), "{scope}");
+    }
+}
+
+/// Junta los trozos de una foto; contesta a los `acks` primeros.
+async fn read_image(browser: &mut Browser, acks: usize) -> (Value, String) {
+    let mut data = String::new();
+    for n in 0.. {
+        let message = browser.next("image").await;
+        data.push_str(message["part"].as_str().unwrap());
+        if n < acks {
+            browser.send(json!({"got": 1})).await;
+        }
+        if message["end"] == true {
+            return (message, data);
+        }
+    }
+    unreachable!()
+}
+
+#[tokio::test]
+async fn photos_arrive_in_parts_and_only_once() {
+    let format = "<img :src=\"'data:image/jpeg;base64,' + msg.payload\"><p>{{ msg.n }}</p>";
+    let mut server = start(template(format), PanelSettings::default()).await;
+    let photo = |letter: &str| letter.repeat(1_000_000);
+    let mut browser = Browser::connect(server.addr).await;
+    browser.next("layout").await;
+    server.message(json!({"payload": photo("A"), "n": 1})).await;
+    let tree = browser.next("values").await["values"]["w"]["tree"].clone();
+    let (last, data) = read_image(&mut browser, 100).await;
+    assert_eq!(tree[0]["image"], last["image"]);
+    assert_eq!(data, format!("data:image/jpeg;base64,{}", photo("A")));
+
+    // La misma foto con otro dato: solo llega el dato.
+    server.message(json!({"payload": photo("A"), "n": 2})).await;
+    let again = browser.next("values").await["values"]["w"]["tree"].clone();
+    assert_eq!(again[0], tree[0]);
+    assert_eq!(again[1]["in"], json!(["2"]));
+    server.message(json!({"payload": photo("B"), "n": 2})).await;
+    let other = browser.next("values").await["values"]["w"]["tree"].clone();
+    let (last, data) = read_image(&mut browser, 100).await;
+    assert_ne!(last["image"], tree[0]["image"]);
+    assert_eq!(other[0]["image"], last["image"]);
+    assert!(data.ends_with("BBB"));
+
+    // Una pantalla nueva recibe solo la última.
+    let mut second = Browser::connect(server.addr).await;
+    second.next("layout").await;
+    let (_, data) = read_image(&mut second, 100).await;
+    assert!(data.ends_with("BBB"));
+    for _ in 0..3 {
+        server.arrival().await;
+    }
+}
+
+/// Una pantalla en una red lenta no contesta a los trozos: sigue recibiendo los
+/// valores, y las demás no se enteran.
+#[tokio::test]
+async fn a_photo_does_not_hold_up_the_rest() {
+    let nodes = json!([
+        {"id": "w", "type": "ui-template", "z": "tab", "group": "group", "wires": [],
+         "format": "<img :src=\"'data:image/png;base64,' + value\">"},
+    ]);
+    let server = start(panel(nodes), PanelSettings::default()).await;
+    let mut slow = Browser::connect(server.addr).await;
+    let mut fast = Browser::connect(server.addr).await;
+    slow.next("layout").await;
+    fast.next("layout").await;
+    server.send("w", "C".repeat(5_000_000).as_str().into()).await;
+    for _ in 0..4 {
+        slow.next("image").await;
+    }
+    let (_, data) = read_image(&mut fast, 1000).await;
+    assert_eq!(data.len(), 5_000_022);
+    server.send("text", variant!("hola")).await;
+    for browser in [&mut slow, &mut fast] {
+        loop {
+            let values = browser.next("values").await["values"].clone();
+            if values["text"]["value"] == "hola" {
+                break;
+            }
+        }
+    }
+    // Ni un trozo más hasta que conteste.
+    sleep(Duration::from_millis(200)).await;
+    slow.send(json!({"got": 1})).await;
+    let part = slow.next("image").await;
+    assert_eq!(part["end"], false);
 }

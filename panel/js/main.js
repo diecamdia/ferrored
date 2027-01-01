@@ -7,6 +7,7 @@ import { applyTheme, renderPage } from './layout.js';
 import { bar } from './nav.js';
 import { notices } from './notices.js';
 import { mergeRows } from './table.js';
+import { keepImages } from './template.js';
 import { windows } from './windows.js';
 
 const $ = (id) => document.getElementById(id);
@@ -30,6 +31,9 @@ let online = false;
 const drafts = new Map();
 let author;
 
+/** Los trozos de la foto que está llegando. */
+let parts = [];
+
 const link = connection({ onMessage, onLost, onLogin });
 const alerts = notices({ order: link.order });
 /** Lo que se sabe de un widget, un grupo o una página. */
@@ -51,6 +55,7 @@ function onMessage(message) {
     // ya no sabe (se ha reiniciado).
     values = {};
     mine = {};
+    parts = [];
     receive(message.values);
     $('usuario').textContent = message.user ? `${message.user}${operate ? '' : ' (solo lectura)'}` : '';
     $('salir').hidden = !message.user;
@@ -65,6 +70,7 @@ function onMessage(message) {
     alerts.setup(panel, { operate, values, events: message.events });
     return;
   }
+  if (message.image) { receiveImage(message); return; }
   if (message.mine) {
     const before = mine;
     mine = message.mine;
@@ -158,10 +164,20 @@ function receive(news) {
   for (const [id, state] of Object.entries(news)) {
     if (state.chart) state.chart = mergePoints(values[id]?.chart, state.chart, limits.get(id));
     if (state.rows) state.rows = mergeRows(values[id]?.rows, state.rows);
+    if (state.tree) state.images = keepImages(values[id]?.images, state.tree);
     // Cómo se pinta, si ha cambiado, solo viene la primera vez.
     state.props ??= values[id]?.props;
     values[id] = state;
   }
+}
+
+/** Junta los trozos de una foto de una template, que llegan de una en una. */
+function receiveImage({ image, widget, part, end }) {
+  parts.push(part);
+  if (!end) return;
+  values[widget]?.images?.set(image, parts.join(''));
+  parts = [];
+  refresh([widget]);
 }
 
 function onLost() {

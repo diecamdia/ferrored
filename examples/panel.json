@@ -1736,5 +1736,74 @@
         "x": 770,
         "y": 620,
         "wires": []
+    },
+    {
+        "id": "9a0e10000000003e",
+        "type": "inject",
+        "z": "f1a0c0de00000028",
+        "name": "al arrancar",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 1000,
+        "wires": [
+            [
+                "9a0e10000000003f"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e10000000003f",
+        "type": "function",
+        "z": "f1a0c0de00000028",
+        "name": "prepara la ficha",
+        "func": "const envases = {Bote: 320, Saco: 140, Cubo: 60};\nconst colores = {Bote: '#0b6e4f', Saco: '#c98500', Cubo: '#2a78d6'};\nconst total = Object.values(envases).reduce((a, b) => a + b, 0);\nmsg.payload = {\n    linea: 'Línea 1',\n    parada: false,\n    // Una foto llega así de un fichero o de una cámara, en base64.\n    foto: 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNjAgMTAwIj48cmVjdCB3aWR0aD0iMTYwIiBoZWlnaHQ9IjEwMCIgZmlsbD0iI2RmZThlNSIvPjxyZWN0IHk9Ijc0IiB3aWR0aD0iMTYwIiBoZWlnaHQ9IjI2IiBmaWxsPSIjOGQ5Yjk2Ii8+PGcgZmlsbD0iIzBiNmU0ZiI+PHJlY3QgeD0iMTgiIHk9IjM0IiB3aWR0aD0iMzQiIGhlaWdodD0iNDAiIHJ4PSI0Ii8+PHJlY3QgeD0iNjMiIHk9IjM0IiB3aWR0aD0iMzQiIGhlaWdodD0iNDAiIHJ4PSI0Ii8+PHJlY3QgeD0iMTA4IiB5PSIzNCIgd2lkdGg9IjM0IiBoZWlnaHQ9IjQwIiByeD0iNCIvPjwvZz48ZyBmaWxsPSIjYzk4NTAwIj48cmVjdCB4PSIxOCIgeT0iMjgiIHdpZHRoPSIzNCIgaGVpZ2h0PSI4IiByeD0iMyIvPjxyZWN0IHg9IjYzIiB5PSIyOCIgd2lkdGg9IjM0IiBoZWlnaHQ9IjgiIHJ4PSIzIi8+PHJlY3QgeD0iMTA4IiB5PSIyOCIgd2lkdGg9IjM0IiBoZWlnaHQ9IjgiIHJ4PSIzIi8+PC9nPjwvc3ZnPg==',\n    partes: Object.entries(envases).map(([nombre, kilos]) => ({\n        nombre, kilos, color: colores[nombre], ancho: 100 * kilos / total,\n    })),\n};\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 330,
+        "y": 1000,
+        "wires": [
+            [
+                "9a0e100000000040"
+            ]
+        ]
+    },
+    {
+        "id": "9a0e100000000040",
+        "type": "ui-template",
+        "z": "f1a0c0de00000028",
+        "group": "9a0e1000000000e6",
+        "page": "",
+        "ui": "",
+        "name": "Ficha de la línea",
+        "order": 4,
+        "width": 0,
+        "height": 0,
+        "head": "",
+        "format": "<template>\n  <div class=\"ficha\">\n    <img v-if=\"msg.payload\" :src=\"'data:image/svg+xml;base64,' + msg.payload.foto\" alt=\"Foto de la línea\">\n    <div v-if=\"msg.payload\">\n      <h3>{{ msg.payload.linea }}</h3>\n      <p v-if=\"msg.payload.parada\">Parada</p>\n      <p v-else>En marcha</p>\n      <div class=\"barra\">\n        <span v-for=\"parte in msg.payload.partes\" :key=\"parte.nombre\" :title=\"parte.kilos + ' kg'\"\n          :style=\"{ width: parte.ancho + '%', background: parte.color }\">{{ parte.nombre }}</span>\n      </div>\n    </div>\n    <p v-else>Sin datos todavía</p>\n  </div>\n</template>\n<style>\n  .ficha { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }\n  .ficha img { width: 160px; border-radius: 6px; }\n  .ficha > div { flex: 1; min-width: 240px; }\n  .barra { display: flex; margin-top: 8px; border-radius: 6px; overflow: hidden; }\n  .barra span { padding: 8px; color: white; }\n</style>",
+        "storeOutMessages": true,
+        "passthru": true,
+        "resendOnRefresh": true,
+        "templateScope": "local",
+        "className": "",
+        "x": 560,
+        "y": 1000,
+        "wires": [
+            []
+        ]
     }
 ]

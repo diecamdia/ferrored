@@ -139,6 +139,7 @@ la vez, varios hilos.
 | `ui-event` | con la feature `panel`: `$pageview` y `$pageleave` de cada pantalla, con la página y la consulta de su dirección | |
 | `ui-gauge` | con la feature `panel`: medio arco, tres cuartos, ficha, batería y depósito; aguja o relleno, tramos con color y nombre, prefijo, sufijo, unidades | brillo (`styleGlow`), título flotante |
 | `ui-led` | con la feature `panel`: una luz con un color para cada valor (texto, número, sí o no, JSON o bytes), redonda o cuadrada, borde, resplandor y texto a un lado; es el de `@flowfuse/node-red-dashboard-2-ui-led` 1.1.1 | |
+| `ui-template` | con la feature `panel`: HTML con datos del último mensaje, `v-if`, `v-for`, `:style`, `:class`, `<style>` propio y fotos en el mensaje: ver [más abajo](#html-con-datos-ui-template) | scripts, Vue y Vuetify, `send()`, templates de página, del panel o de estilos |
 | `ui-chart` | con la feature `panel`: líneas, áreas apiladas, barras (juntas o apiladas), puntos, tarta, rosquilla e histograma (por tramos o por categorías); eje de tiempo, numérico o de categorías; series por propiedad, texto fijo o JSON; añadir o sustituir, tope por tiempo y por número de puntos | `chartOptions` y `msg.ui_update` (ECharts), formato del eje X, forma de los puntos |
 | `mqtt in`  | filtros con `+` y `#`, QoS, salida auto-detect, auto, utf8, buffer, json, base64; con MQTT 5, propiedades del mensaje en `msg` y opciones `nl`, `rap` y `rh`: ver [más abajo](#mqtt-5) | suscripción dinámica (`msg.action`) |
 | `mqtt out` | tema, QoS y retain del nodo o de `msg`; buffers, texto y objetos como JSON; con MQTT 5, propiedades del nodo o de `msg` y alias de tema (`msg.topicAlias`) | |
@@ -1789,11 +1790,116 @@ Un botón que manda algo al apretar y otra cosa al soltar no sirve para mantener
 una máquina en marcha mientras se pulsa: si se corta la red con el botón
 apretado, la orden de soltar no llega.
 
+### HTML con datos (`ui-template`)
+
+Una `ui-template` enseña HTML relleno con el último mensaje. Tiene la sintaxis
+de Dashboard 2, que es la de Vue, pero **ferrored no ejecuta código del flujo en
+la página**: ni `<script>`, ni componentes de Vuetify, ni `send()`. Lo que se
+escribe aquí funciona igual allí; al revés, solo la parte que enseña datos.
+
+```html
+<template>
+  <div v-if="msg.payload">
+    <h3 :title="msg.topic">{{ msg.payload.nombre }}</h3>
+    <p v-if="msg.payload.temp > 30" class="alta">{{ msg.payload.temp.toFixed(1) }} °C</p>
+    <p v-else>Normal</p>
+    <span v-for="(kilos, envase) in msg.payload.envases" :key="envase"
+      :style="{ width: kilos + 'px', background: 'teal' }">{{ envase }}</span>
+    <img v-if="msg.payload.foto" :src="'data:image/jpeg;base64,' + msg.payload.foto" alt="">
+  </div>
+</template>
+<style>.alta { color: crimson; }</style>
+```
+
+- **Directivas**: `{{ }}`, `v-if`, `v-else-if`, `v-else`, `v-for` (listas, objetos,
+  números y textos), `v-show`, `v-text` y `:atributo`.
+- **Expresiones**: `msg`, `value` (que es `msg.payload`) y las variables de `v-for`;
+  operadores, `? :`, `??`, `?.`, textos con `` `${…}` ``, listas y objetos; los métodos
+  `toFixed`, `toString`, `toUpperCase`, `toLowerCase`, `trim`, `slice`, `includes`,
+  `startsWith`, `endsWith`, `indexOf`, `split`, `join`, `replace` (de un texto),
+  `padStart` y `padEnd`; y `Number`, `String`, `Boolean`, `Math.round`, `floor`, `ceil`,
+  `trunc`, `abs`, `min` y `max`, `Object.keys` y `values`, y `JSON.stringify`. Lo demás
+  se calcula antes, en un `function`.
+- **Etiquetas**: las de texto, listas, tablas, enlaces e imágenes, y `details`,
+  `meter` y `progress`. De atributos, `class`, `style`, `title`, `lang`, `dir`,
+  `role`, `hidden`, `aria-*` y los propios de cada una (`href`, `src`, `colspan`…).
+- **Estilos**: los de `<style>` valen solo en esa template. En un atributo van
+  como objeto (`:style="{ color: msg.color }"`), no como un texto.
+- **Fotos**: van en el mensaje, en base64. La página no pide imágenes a otros
+  sitios.
+
+Lo que no se puede usar no impide desplegar: sale un aviso, también en
+«Depuración», que dice qué hay que cambiar, y el resto se ve. Para mandar algo
+están los botones y los demás mandos; para tablas, `ui-table`; para gráficas,
+`ui-chart`, o unos recuadros de color con `v-for`.
+
+El HTML se lee y se filtra en ferrored, y las expresiones las calcula ferrored. A
+la página le llegan solo etiquetas, atributos y textos ya calculados, los crea de
+uno en uno y vuelve a comprobar cada etiqueta. Un dato nunca se lee como HTML ni
+como plantilla, y `msg.ui_update` no puede cambiar `format`: quien publique en un
+tema MQTT no puede cambiar la página.
+
+Límites: un mensaje de 10 MB; 8 MB de fotos por template, en base64 (unos 6 MB de
+fichero); 5000 etiquetas y textos, y 200 KB sin contar las fotos. Una foto va a
+cada pantalla a trozos, entre lo demás, y solo si ha cambiado. Con una red lenta
+se salta las de en medio.
+
+**Pasar una template del Dashboard antiguo** (`ui_template`, con AngularJS) a esta:
+
+| Antes | Ahora |
+| ----- | ----- |
+| `ng-if="msg.ok"` y `ng-if="!msg.ok"` | `v-if="msg.ok"` y `v-else` |
+| `ng-repeat="x in msg.payload"` | `v-for="x in msg.payload"` |
+| `ng-repeat="(k, v) in msg.payload"` | `v-for="(v, k) in msg.payload"`: el valor va primero |
+| `ng-src="data:image/jpeg;base64,{{msg.foto}}"` | `:src="'data:image/jpeg;base64,' + msg.foto"` |
+| `ng-style="{color: msg.color}"`, `ng-class` | `:style="{ color: msg.color }"`, `:class` |
+| `ng-bind-html="msg.payload"` | no hay: separa los datos y escribe el HTML en la template |
+| `{{msg.temp \| number:1}}` | `{{ msg.temp.toFixed(1) }}` |
+| `ng-click="send(…)"`, `<script>` | un `ui-button`, y los cálculos en un `function` |
+
+Por ejemplo, esta:
+
+```html
+<div ng-if="msg.payload.hay">
+  <b>Silo {{msg.payload.silo}}</b><br>
+  <img ng-src="data:image/jpeg;base64,{{msg.payload.foto}}">
+</div>
+<div ng-if="!msg.payload.hay">Sin foto</div>
+```
+
+queda así:
+
+```html
+<template>
+  <div v-if="msg.payload?.hay">
+    <b>Silo {{ msg.payload.silo }}</b><br>
+    <img :src="'data:image/jpeg;base64,' + msg.payload.foto" alt="Foto del silo">
+  </div>
+  <div v-else>Sin foto</div>
+</template>
+```
+
+Si la foto sale de un `file in` o de un `http request` como bytes, pásala antes a
+base64.
+
+Otras diferencias con la de Dashboard 2:
+
+- Lo que falta está vacío: `msg.payload.nombre` antes del primer mensaje no da un
+  error. Para que funcione también allí, pon `msg.payload?.nombre` o un `v-if`.
+- `msg` es el último mensaje entero. Dashboard 2 lo mezcla en la página con los
+  anteriores, hasta que se recarga.
+- Las etiquetas empiezan sin los estilos de Vuetify: sus clases (`text-h5`,
+  `d-flex`…) no hacen nada.
+- `storeOutMessages`, `resendOnRefresh` y `head` se conservan y no hacen nada: la template
+  no manda mensajes, y el último valor siempre se enseña al recargar.
+- Un objeto o una lista son iguales (`===`) a otros con lo mismo dentro.
+
 ### Diferencias con Dashboard 2
 
 - El texto se enseña siempre como texto. Dashboard 2 interpreta el HTML de los
   mensajes, así que quien publique en un tema MQTT puede cambiar la página.
-- `ui-template` y los widgets de terceros, salvo `ui-led`, no están: su sitio lo ocupa un
+- `ui-template` solo enseña datos: ver [HTML con datos](#html-con-datos-ui-template).
+- Los widgets de terceros, salvo `ui-led`, no están: su sitio lo ocupa un
   recuadro que dice qué nodo falta, y el resto del panel funciona.
 - Las opciones que solo cambian el aspecto y no están soportadas (iconos, clases
   CSS, estilos de navegación) no impiden el despliegue: avisan en el
