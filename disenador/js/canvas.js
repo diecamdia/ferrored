@@ -8,11 +8,51 @@ const SMALLEST = 0.25;
 const LARGEST = 3;
 /** Lo que hay que mover el puntero para que un clic pase a ser un arrastre. */
 const SLACK = 4;
+/** Lo que sobresale un grupo de lo que contiene, y lo que ocupa el botón de un `inject` o un `debug`: como en Node-RED. */
+const MARGIN = 26;
+const BUTTON = 20;
 /** Lo que ocupa el icono, a la izquierda del nodo. */
 const STRIP = 30;
 
 const measure = document.createElement('canvas').getContext('2d');
 const snap = (value) => Math.round(value / GRID) * GRID;
+
+/** El estilo de un grupo. Sin `style` se enseña el nombre; con él, si lo dice, como en Node-RED. */
+export function groupStyle({ style }) {
+  const of = style && typeof style === 'object' ? style : { label: true };
+  const color = (value) => (typeof value === 'string' && CSS.supports('color', value) ? value : undefined);
+  return {
+    stroke: of.stroke === 'none' ? 'none' : color(of.stroke), strokeOpacity: of['stroke-opacity'], fill: color(of.fill), fillOpacity: of['fill-opacity'],
+    label: Boolean(of.label), position: /^[ns][we]?$/.test(of['label-position']) ? of['label-position'] : 'nw', color: color(of.color),
+  };
+}
+
+/** Rojo, verde y azul de un color CSS, o `null` si es transparente. */
+function channels(color) {
+  if (!color) return null;
+  measure.fillStyle = color;
+  return /^#[\da-f]{6}$/i.test(measure.fillStyle) ? [1, 3, 5].map((i) => parseInt(measure.fillStyle.slice(i, i + 2), 16)) : null;
+}
+
+function contrast(a, b) {
+  const light = (color) => color.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0) + 0.05;
+  const [one, other] = [light(a), light(b)];
+  return Math.max(one, other) / Math.min(one, other);
+}
+
+/** El color del nombre: el del grupo o, si no se lee sobre su fondo en este tema, uno que sí. */
+function readable({ color, fill, fillOpacity }, dark) {
+  const canvas = channels(dark ? '#18191b' : '#ffffff');
+  const alpha = Math.min(1, Math.max(0, Number(fillOpacity ?? 1) || 0));
+  const over = channels(fill);
+  if (fill && !over) return color || 'var(--texto)';
+  const back = over ? over.map((value, i) => value * alpha + canvas[i] * (1 - alpha)) : canvas;
+  const own = channels(color);
+  if (color && (!own || contrast(own, back) >= 3)) return color;
+  const [ink, chalk] = ['#1d1e20', '#ececea'];
+  return contrast(channels(ink), back) >= contrast(channels(chalk), back) ? ink : chalk;
+}
 
 export class Canvas {
   /**
@@ -32,6 +72,9 @@ export class Canvas {
     this.statuses = new Map();
     this.views = new Map();
     this.drawn = new Map();
+    /** Los grupos de la pestaña: de id a `{ group, box, element }`. */
+    this.groups = new Map();
+    this.over = null;
     this.wires = new Map();
     this.shift = null;
     this.view = { x: 0, y: 0, zoom: 1 };
@@ -52,6 +95,9 @@ export class Canvas {
     svg.addEventListener('dblclick', (event) => this.#double(event));
     svg.addEventListener('wheel', (event) => this.#wheel(event), { passive: false });
     svg.addEventListener('contextmenu', (event) => { if (this.panned) event.preventDefault(); });
+    this.dark = matchMedia('(prefers-color-scheme: dark)');
+    this.dark.addEventListener('change', () => this.#groups());
+    model.fit = (group) => this.extent(group, (node) => this.size(node));
     this.#applyView();
   }
 
@@ -125,10 +171,12 @@ export class Canvas {
     this.select([id]);
     const { width, height } = this.svg.getBoundingClientRect();
     const { x, y, zoom } = this.view;
-    const visible = node.x > x + 60 && node.x < x + width / zoom - 60 && node.y > y + 30 && node.y < y + height / zoom - 30;
+    const box = this.groups.get(id)?.box;
+    const at = box ? { x: box.x + box.w / 2, y: box.y + box.h / 2 } : node;
+    const visible = at.x > x + 60 && at.x < x + width / zoom - 60 && at.y > y + 30 && at.y < y + height / zoom - 30;
     if (!visible) {
-      this.view.x = node.x - width / zoom / 2;
-      this.view.y = node.y - height / zoom / 2;
+      this.view.x = at.x - width / zoom / 2;
+      this.view.y = at.y - height / zoom / 2;
       this.#applyView();
     }
     return true;
@@ -241,9 +289,9 @@ export class Canvas {
       if (!wanted.has(key)) { wire.element.remove(); this.wires.delete(key); }
     }
     if (this.wire && !this.wires.has(this.wire)) this.wire = null;
-    const kept = [...this.selected].filter((id) => present.has(id));
-    if (kept.length !== this.selected.size) this.select(kept); else this.#mark();
     this.#groups();
+    const kept = [...this.selected].filter((id) => present.has(id) || this.groups.has(id));
+    if (kept.length !== this.selected.size) this.select(kept); else this.#mark();
   }
 
   #route(wire) {
@@ -259,21 +307,91 @@ export class Canvas {
     element.setAttribute('transform', `translate(${node.x + x} ${node.y + y})`);
   }
 
-  /** Los grupos se ven, con el tamaño de lo que contienen, pero aún no se editan. */
+  /**
+   * Lo que ocupa un grupo: lo que contiene, también los grupos de dentro, y su
+   * nombre. Uno vacío, de otro fichero, se ve igual: si no, no se podría borrar.
+   */
+  extent(group, sizeOf) {
+    let [x1, y1, x2, y2] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const id of this.model.inside(group.id)) {
+      const node = this.model.get(id);
+      let inner;
+      if (node.type === 'group') inner = this.extent(node, sizeOf);
+      else {
+        const { w, h } = sizeOf(node);
+        const offset = this.#offset(id);
+        const [left, right] = [node.type === 'inject' ? BUTTON : 0, node.type === 'debug' ? BUTTON : 0];
+        inner = { x: node.x + offset.x - w / 2 - left, y: node.y + offset.y - h / 2, w: w + left + right, h };
+      }
+      if (!inner) continue;
+      [x1, y1] = [Math.min(x1, inner.x), Math.min(y1, inner.y)];
+      [x2, y2] = [Math.max(x2, inner.x + inner.w), Math.max(y2, inner.y + inner.h)];
+    }
+    if (x1 === Infinity) {
+      const offset = this.#offset(group.id);
+      return typeof group.x === 'number' ? { x: group.x + offset.x, y: group.y + offset.y, w: 40, h: 40 } : null;
+    }
+    const style = groupStyle(group);
+    const named = style.label && group.name;
+    const text = named ? Math.ceil(measure.measureText(group.name).width) + 12 : 0;
+    return {
+      x: x1 - MARGIN, y: y1 - MARGIN,
+      w: Math.max(text, x2 - x1 + 2 * MARGIN), h: y2 - y1 + 2 * MARGIN + (named && style.position[0] === 's' ? 8 : 0),
+    };
+  }
+
+  #group(group, box) {
+    const { x, y, w, h } = box;
+    const style = groupStyle(group);
+    const element = s('g', { class: 'grupo', 'data-group': group.id, 'aria-label': group.name ? `Grupo «${group.name}»` : 'Grupo sin nombre' },
+      s('rect', { class: 'marco', x: x - 4, y: y - 4, width: w + 8, height: h + 8, rx: 8 }),
+      s('rect', { class: 'cuerpo', x, y, width: w, height: h, rx: 5 }));
+    // Solo valores CSS sueltos: un color de otro fichero no puede traer nada más.
+    const body = element.lastElementChild.style;
+    if (style.stroke) body.stroke = style.stroke;
+    if (style.strokeOpacity !== undefined) body.strokeOpacity = style.strokeOpacity;
+    if (style.fill) {
+      body.fill = style.fill;
+      body.fillOpacity = style.fillOpacity ?? 1;
+    }
+    if (style.label && group.name) {
+      const [side, end] = [style.position[0], style.position[1] ?? ''];
+      const label = s('text', {
+        x: end === 'w' ? x + 8 : end === 'e' ? x + w - 8 : x + w / 2, y: side === 's' ? y + h - 8 : y + 17,
+        'text-anchor': { w: 'start', e: 'end' }[end] ?? 'middle',
+      }, group.name);
+      label.style.fill = readable(style, this.dark.matches);
+      element.append(label);
+    }
+    return element;
+  }
+
+  /** Dibuja los grupos, los de fuera debajo de los de dentro. */
   #groups() {
-    const groups = this.model.nodes.filter((node) => node.type === 'group' && node.z === this.tab);
-    this.groupLayer.replaceChildren(...groups.map((group) => {
-      const inside = (group.nodes ?? []).map((id) => this.drawn.get(id)).filter(Boolean);
-      if (!inside.length) return null;
-      const spread = (pick) => inside.map(({ node, size }) => pick(node, size, this.#offset(node.id)));
-      const x1 = Math.min(...spread((n, z, o) => n.x + o.x - z.w / 2)) - 25;
-      const x2 = Math.max(...spread((n, z, o) => n.x + o.x + z.w / 2)) + 25;
-      const y1 = Math.min(...spread((n, z, o) => n.y + o.y - z.h / 2)) - (group.name ? 36 : 25);
-      const y2 = Math.max(...spread((n, z, o) => n.y + o.y + z.h / 2)) + 25;
-      return s('g', { class: 'grupo' },
-        s('rect', { x: x1, y: y1, width: x2 - x1, height: y2 - y1, rx: 5 }),
-        group.name ? s('text', { x: x1 + 10, y: y1 + 18 }, group.name) : null);
-    }).filter(Boolean));
+    const groups = this.model.nodes.filter((node) => node.type === 'group' && node.z === this.tab)
+      .map((group) => ({ group, depth: this.model.depth(group.id) })).sort((a, b) => a.depth - b.depth);
+    const old = new Map(this.groups);
+    this.groups.clear();
+    for (const { group } of groups) {
+      const box = this.extent(group, (node) => this.drawn.get(node.id)?.size ?? this.size(node));
+      if (!box) continue;
+      // Lo que no cambia conserva su elemento.
+      const key = JSON.stringify([group.name, group.style, box, this.dark.matches]);
+      const kept = old.get(group.id);
+      this.groups.set(group.id, { group, box, key, element: kept?.key === key ? kept.element : this.#group(group, box) });
+    }
+    const elements = [...this.groups.values()].map(({ element }) => element);
+    if (elements.length !== this.groupLayer.children.length || elements.some((element, i) => element !== this.groupLayer.children[i])) {
+      this.groupLayer.replaceChildren(...elements);
+    }
+    this.#markGroups();
+  }
+
+  #markGroups() {
+    for (const [id, { element }] of this.groups) {
+      element.classList.toggle('elegido', this.selected.has(id));
+      element.classList.toggle('destino', id === this.over);
+    }
   }
 
   #mark() {
@@ -282,6 +400,7 @@ export class Canvas {
       element.classList.toggle('fallo', id === this.failed);
     }
     for (const [key, { element }] of this.wires) element.classList.toggle('elegido', key === this.wire);
+    this.#markGroups();
   }
 
   /** Marca el nodo que ha impedido desplegar (`null`, ninguno). */
@@ -297,8 +416,9 @@ export class Canvas {
     this.actions.select();
   }
 
+  /** Todo lo de la pestaña; de un grupo, solo el grupo, que ya lleva lo de dentro. */
   selectAll() {
-    this.select([...this.drawn.keys()]);
+    this.select(this.model.outermost([...this.drawn.keys(), ...this.groups.keys()]));
   }
 
   /** El estado (`{fill, shape, text}`) que se ve bajo un nodo; vacío, ninguno. */
@@ -337,13 +457,13 @@ export class Canvas {
   #down(event) {
     this.svg.focus();
     this.panned = false;
-    if (event.button === 1 || event.button === 2 || (event.pointerType === 'touch' && !event.target.closest('.nodo'))) {
+    if (event.button === 1 || event.button === 2 || (event.pointerType === 'touch' && !event.target.closest('.nodo') && !this.selected.has(event.target.closest('.grupo')?.dataset.group))) {
       this.#pan(event);
       return;
     }
     if (event.button !== 0) return;
     if (event.target.closest('[data-button]')) return;
-    const id = event.target.closest('.nodo')?.dataset.id;
+    const id = event.target.closest('.nodo')?.dataset.id ?? event.target.closest('.grupo')?.dataset.group;
     const port = event.target.closest('.puerto');
     if (port && !this.model.readOnly) this.#connect(event, id, port);
     else if (id) this.#drag(event, id);
@@ -366,7 +486,11 @@ export class Canvas {
       this.view.x = start.x - dx / start.zoom;
       this.view.y = start.y - dy / start.zoom;
       this.#applyView();
-    }, () => { if (!this.panned) this.select([]); });
+    }, () => {
+      // Con el dedo, tocar un grupo lo elige: hasta entonces, arrastrar mueve el lienzo.
+      const group = event.pointerType === 'touch' && event.target.closest('.grupo')?.dataset.group;
+      if (!this.panned) this.select(group ? [group] : []);
+    });
   }
 
   #boxSelect(event) {
@@ -385,7 +509,10 @@ export class Canvas {
       const inside = box ? [...this.drawn.values()].filter(({ node, size }) =>
         Math.abs(node.x - box.x - box.width / 2) < (size.w + box.width) / 2
         && Math.abs(node.y - box.y - box.height / 2) < (size.h + box.height) / 2).map(({ node }) => node.id) : [];
-      this.select([...before, ...inside]);
+      // Un grupo que cabe entero en el recuadro se elige él, no lo de dentro.
+      const groups = box ? [...this.groups].filter(([, { box: at }]) => at.x >= box.x && at.y >= box.y
+        && at.x + at.w <= box.x + box.width && at.y + at.h <= box.y + box.height).map(([id]) => id) : [];
+      this.select(this.model.outermost([...before, ...groups, ...inside]));
     });
   }
 
@@ -395,29 +522,40 @@ export class Canvas {
     else if (!wasSelected) this.select([id]);
     if (this.model.readOnly || !this.selected.has(id)) return;
     const start = this.point(event);
+    // Un grupo se agarra por la esquina de lo que contiene.
     const origin = this.model.get(id);
+    const anchor = origin.type === 'group' ? { x: 0, y: 0 } : origin;
+    const moving = this.model.expand(this.selected);
+    // Lo que no está en ningún grupo se mete en el que se suelta.
+    const loose = [...this.selected].every((other) => this.model.parentOf(other) === undefined);
     let over = null;
+    const cover = (group) => { this.over = group; };
     this.#track(event, (next) => {
       if (!this.shift && Math.hypot(next.clientX - event.clientX, next.clientY - event.clientY) < SLACK) return;
       const now = this.point(next);
       // El nodo que se agarra queda en la cuadrícula; los demás van con él.
-      this.shift = { ids: this.selected, x: snap(origin.x + now.x - start.x) - origin.x, y: snap(origin.y + now.y - start.y) - origin.y };
-      this.#shifted(this.selected);
-      over = this.selected.size === 1 ? this.wireAt(next, origin) : null;
+      this.shift = { ids: moving, x: snap(anchor.x + now.x - start.x) - anchor.x, y: snap(anchor.y + now.y - start.y) - anchor.y };
+      cover(loose ? this.groupAt(next, moving) : null);
+      this.#shifted(moving);
+      over = this.selected.size === 1 && origin.type !== 'group' ? this.wireAt(next, origin) : null;
       this.#highlight(over);
     }, (_, cancelled) => {
-      const { shift } = this;
+      const { shift, over: group } = this;
       this.shift = null;
+      cover(null);
       this.#highlight(null);
       if (!shift) {
         // Un clic en uno de varios elegidos lo deja solo a él.
         if (!event.shiftKey && this.selected.size > 1) this.select([id]);
         return;
       }
-      if (cancelled) this.#shifted(this.selected);
-      else if (over) this.model.splice({ ...origin, x: origin.x + shift.x, y: origin.y + shift.y }, over);
-      else if (shift.x || shift.y) this.model.move(shift.ids, shift.x, shift.y);
-      else this.#shifted(this.selected);
+      if (cancelled || (!over && !shift.x && !shift.y)) { this.#shifted(moving); return; }
+      const ids = [...this.selected];
+      this.model.together(() => {
+        if (over) this.model.splice({ ...origin, x: origin.x + shift.x, y: origin.y + shift.y }, over);
+        else this.model.move(ids, shift.x, shift.y);
+        if (group) this.model.addToGroup(group, ids);
+      });
     });
   }
 
@@ -425,6 +563,12 @@ export class Canvas {
     for (const id of ids) if (this.drawn.has(id)) this.#place(this.drawn.get(id));
     for (const wire of this.wires.values()) if (ids.has(wire.from) || ids.has(wire.to)) this.#route(wire);
     this.#groups();
+  }
+
+  /** El grupo de más adentro que hay bajo el puntero, sin contar los que se arrastran. */
+  groupAt(event, moving = new Set()) {
+    return document.elementsFromPoint(event.clientX, event.clientY).map((el) => el.closest('.grupo')?.dataset.group)
+      .find((id) => id && !moving.has(id)) ?? null;
   }
 
   /** El cable bajo el puntero en el que cabe `node`: con entrada, salida y sin cablear. */
@@ -440,8 +584,11 @@ export class Canvas {
     for (const other of this.wires.values()) other.element.classList.toggle('destino', other === wire);
   }
 
+  /** Dónde caería un nodo que llega de la paleta: en un cable, en un grupo. */
   highlightAt(event, node) {
     this.#highlight(event ? this.wireAt(event, node) : null);
+    this.over = event ? this.groupAt(event) : null;
+    this.#markGroups();
   }
 
   /** Tirar de un puerto: hasta otro nodo, conecta; al vacío, ofrece un nodo nuevo. */

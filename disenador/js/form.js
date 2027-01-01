@@ -3,6 +3,7 @@
 // escribir; deshacerlos es cosa del modelo.
 
 import { ask, h } from './dom.js';
+import { styleFields } from './groups.js';
 import { ICONS, build, choices, descendants, isPanelConfig, isPanelNode, lastOrder, reorder, tabsOf, title, tree } from './panels.js';
 import { newId } from './model.js';
 
@@ -22,7 +23,7 @@ const UNITS = [[3600, 'horas'], [60, 'minutos'], [1, 'segundos']];
 let lastId = 0;
 
 /** Lo que cambia al mover o cablear no obliga a rehacer el formulario. */
-function settings({ x, y, wires, ...rest } = {}) {
+function settings({ x, y, w, h: height, wires, ...rest } = {}) {
   return JSON.stringify(rest);
 }
 
@@ -63,11 +64,12 @@ function normalize(values, fields) {
 }
 
 export class Form {
-  constructor(element, model, catalog, canvas, { removeTab, reveal, credentials }) {
+  constructor(element, model, catalog, canvas, { groups, removeTab, reveal, credentials }) {
     this.element = element;
     this.model = model;
     this.catalog = catalog;
     this.canvas = canvas;
+    this.groups = groups;
     this.removeTab = removeTab;
     this.reveal = reveal;
     this.fetchCredentials = credentials;
@@ -157,7 +159,7 @@ export class Form {
 
   /** De lo que depende lo que se enseña: el nodo o, en el árbol, todos los suyos. */
   #state(node) {
-    if (this.panel !== 'tree') return settings(node ?? {});
+    if (this.panel !== 'tree') return `${settings(node ?? {})}${JSON.stringify([this.groups.state(), this.canvas.selected.size ? null : this.#groupNames()])}`;
     return JSON.stringify(this.model.nodes.filter(isPanelNode).map(settings));
   }
 
@@ -175,8 +177,10 @@ export class Form {
     let content;
     if (!node) content = this.#several();
     else if (node.type === 'tab') content = this.#tab(node);
+    else if (node.type === 'group') content = this.#group(node);
     else content = this.#node(node);
-    this.element.replaceChildren(...[this.panel && this.#back(), h('fieldset', { disabled: this.model.readOnly }, content)].filter(Boolean));
+    const links = this.panel ? null : this.groups.links();
+    this.element.replaceChildren(...[this.panel && this.#back(), h('fieldset', { disabled: this.model.readOnly }, content), links].filter(Boolean));
     if (focused) this.element.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
   }
 
@@ -260,7 +264,28 @@ export class Form {
     return [
       h('h2', {}, count ? `${count} nodos elegidos` : 'Sin flujos'),
       count ? h('p', { className: 'ayuda' }, 'Arrastra uno para moverlos todos. Supr los borra y Ctrl+C los copia.') : null,
+      count ? this.groups.controls() : null,
       count ? this.#deleteButton('Borrar los elegidos', () => this.model.remove(this.canvas.selected)) : null,
+    ];
+  }
+
+  #groupNames() {
+    return this.model.inTab(this.canvas.tab).filter(({ type }) => type === 'group').map(({ id, name }) => [id, name]);
+  }
+
+  #group(group) {
+    const controls = {
+      labelled: (...args) => this.#labelled(...args), color: (...args) => this.#color(...args),
+      check: (...args) => this.#check(...args), select: (...args) => this.#select(...args),
+    };
+    const count = [...this.model.expand([group.id])].filter((id) => this.model.get(id).type !== 'group').length;
+    return [
+      h('h2', {}, 'Grupo'),
+      h('p', { className: 'ayuda' }, `${count === 1 ? 'Contiene 1 nodo' : `Contiene ${count} nodos`}. Al moverlo, copiarlo o borrarlo van con él.`),
+      this.#labelled('Nombre', this.#text('name', group.name ?? '', (name) => this.#save(group.id, { name }))),
+      ...styleFields(group, controls, (style, rebuild) => this.#save(group.id, { style }, rebuild)),
+      this.groups.controls(),
+      this.#deleteButton('Borrar el grupo y lo que contiene', () => this.model.remove([group.id])),
     ];
   }
 
@@ -299,6 +324,7 @@ export class Form {
       ...(json ? [this.#json(node)] : controls(false)),
       folded.length ? h('details', { open: this.more, ontoggle: (event) => { this.more = event.target.open; } }, h('summary', {}, 'Más opciones'), folded) : null,
       this.panel ? null : this.#check('d', 'Desactivado', node.d === true, (d) => this.#save(node.id, { d })),
+      this.panel ? null : this.groups.controls(),
       h('div', { className: 'botones' },
         description ? h('button', { type: 'button', onclick: () => { this.asJson = !this.asJson; this.render(); } }, json ? 'Ver el formulario' : 'Editar como JSON') : null,
         this.#deleteButton('Borrar', () => (this.panel ? this.#removeConfig(node) : this.model.remove([node.id])))),

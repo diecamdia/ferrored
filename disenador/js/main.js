@@ -8,6 +8,7 @@ import { Catalog } from './catalog.js';
 import { DebugPanel } from './debug.js';
 import { ask, h, s, toast } from './dom.js';
 import { Form } from './form.js';
+import { Groups } from './groups.js';
 import { Model, newId } from './model.js';
 import { Palette, quickAdd } from './palette.js';
 import { isPanelConfig, place } from './panels.js';
@@ -19,6 +20,7 @@ const model = new Model();
 let catalog;
 let canvas;
 let form;
+let groups;
 let debug;
 /** Mientras desplegamos, para no avisar de nuestro despliegue como ajeno. */
 let deploying = false;
@@ -206,7 +208,7 @@ function renderTabs() {
 
 // ---------------------------------------------------------------- Nodos
 
-function addNode(type, x, y, wire = null) {
+function addNode(type, x, y, wire = null, group = null) {
   if (!canvas.tab || model.readOnly) return;
   let node = catalog.create(type, newId(), canvas.tab, Math.round(x / GRID) * GRID, Math.round(y / GRID) * GRID);
   // Los enlaces se eligen por su nombre: que lo tengan desde el principio.
@@ -216,7 +218,12 @@ function addNode(type, x, y, wire = null) {
     while (names.has(`${type} ${number}`)) number += 1;
     node.name = `${type} ${number}`;
   }
-  const steps = model.undoStack.length;
+  // Todo se deshace a la vez.
+  model.together(() => putNode(node, wire, group));
+  canvas.select([node.id]);
+}
+
+function putNode(node, wire, group) {
   if (catalog.category(node) === 'paneles') {
     const { widget, created } = place(model, catalog, node);
     node = widget;
@@ -231,9 +238,7 @@ function addNode(type, x, y, wire = null) {
     model.add([node]);
     if (wire?.from) model.connect(wire.from, wire.port, node.id);
   }
-  // Todo se deshace a la vez.
-  model.undoStack.length = Math.min(model.undoStack.length, steps + 1);
-  canvas.select([node.id]);
+  if (group) model.addToGroup(group, [node.id]);
 }
 
 /** Lleva a un nodo: a su pestaña o, si es de un panel, a su formulario. */
@@ -246,7 +251,7 @@ function reveal(id) {
 function addInCenter(type) {
   const { x, y: start } = canvas.center();
   let y = start;
-  while (model.inTab(canvas.tab).some((node) => Math.abs(node.x - x) < 80 && Math.abs(node.y - y) < 40)) y += 40;
+  while (model.inTab(canvas.tab).some((node) => node.type !== 'group' && Math.abs(node.x - x) < 80 && Math.abs(node.y - y) < 40)) y += 40;
   addNode(type, x, y);
 }
 
@@ -295,6 +300,8 @@ function onKey(event) {
   if (control && key === 'z') (event.shiftKey ? model.redo() : model.undo());
   else if (control && key === 'y') model.redo();
   else if (control && key === 'a') canvas.selectAll();
+  else if (control && event.shiftKey && key === 'g') groups.group();
+  else if (control && event.shiftKey && key === 'u') groups.ungroup();
   else if (key === 'delete' || key === 'backspace') deleteSelection();
   else if (key === 'escape') canvas.select([]);
   else if (arrows[key] && event.target === canvas.svg && canvas.selected.size) {
@@ -358,10 +365,13 @@ async function main() {
     decorate,
     add: (event, wire) => {
       const { x, y } = canvas.point(event);
-      quickAdd(event, catalog, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0), (type) => addNode(type, x, y, wire));
+      const group = canvas.groupAt(event);
+      quickAdd(event, catalog, (node) => !(wire?.from && !node.inputs) && !(wire?.to && node.outputs === 0), (type) => addNode(type, x, y, wire, wire ? null : group));
     },
   });
+  groups = new Groups(model, canvas);
   form = new Form($('#formulario'), model, catalog, canvas, {
+    groups,
     removeTab: (tab) => model.remove([tab.id]),
     reveal,
     credentials: (node, shown) => authorized(() => request('GET', `credentials/${encodeURIComponent(node.type)}/${encodeURIComponent(node.id)}?valores=${shown.join()}`)),
@@ -375,7 +385,7 @@ async function main() {
     add: addInCenter,
     drop: (type, event) => {
       const { x, y } = canvas.point(event);
-      addNode(type, x, y, canvas.wireAt(event, catalog.create(type, '', null, 0, 0)));
+      addNode(type, x, y, canvas.wireAt(event, catalog.create(type, '', null, 0, 0)), canvas.groupAt(event));
     },
   });
 

@@ -25,8 +25,49 @@ function withoutTargets(wires, gone) {
   return wires.map((port) => port.filter((id) => !gone.has(id)));
 }
 
+const isGroup = (node) => node?.type === 'group';
+
+/**
+ * Qué hay en cada grupo: `parent`, de id a id de su grupo, e `inside`, de grupo
+ * a los ids de dentro. Un fichero puede traer referencias rotas: manda el `g` de
+ * cada nodo y, si no vale, el `nodes` del grupo. Lo que no exista, sea de otra
+ * pestaña o forme un ciclo no cuenta.
+ */
+function findGroups(nodes, index) {
+  const parent = new Map();
+  const inside = new Map(nodes.filter(isGroup).map((group) => [group.id, []]));
+  const join = (node, group) => {
+    if (!node || !inside.has(group) || index.get(group).z !== node.z || parent.has(node.id) || typeof node.x !== 'number') return;
+    for (let up = group; up !== undefined; up = parent.get(up)) if (up === node.id) return;
+    parent.set(node.id, group);
+  };
+  if (!inside.size) return { parent, inside };
+  for (const node of nodes) if (node.g) join(node, node.g);
+  for (const group of nodes.filter(isGroup)) {
+    for (const id of Array.isArray(group.nodes) ? group.nodes : []) join(index.get(id), group.id);
+  }
+  // En el orden del grupo y, detrás, los que no nombra.
+  for (const group of inside.keys()) {
+    const named = index.get(group).nodes;
+    for (const id of new Set(Array.isArray(named) ? named : [])) if (parent.get(id) === group) inside.get(group).push(id);
+  }
+  for (const [id, group] of parent) if (!inside.get(group).includes(id)) inside.get(group).push(id);
+  return { parent, inside };
+}
+
+/** El mismo nodo en otro grupo, o en ninguno. */
+function regroup(node, group) {
+  const { g, ...rest } = node;
+  return group === undefined ? rest : { ...rest, g: group };
+}
+
 export class Model {
   constructor() {
+    /** Lo que ocupa un grupo, `{x, y, w, h}`. Lo pone el lienzo, que es quien mide. */
+    this.fit = null;
+    this.groupCache = null;
+    /** Mientras varios cambios cuentan como uno. */
+    this.joining = null;
     this.nodes = [];
     this.deployed = [];
     this.rev = '';
@@ -95,6 +136,178 @@ export class Model {
     return this.nodes.filter((node) => node.z === tab && typeof node.x === 'number');
   }
 
+  // ---------------------------------------------------------------- Grupos
+
+  #groups() {
+    if (this.groupCache?.nodes !== this.nodes) this.groupCache = { nodes: this.nodes, ...findGroups(this.nodes, this.index) };
+    return this.groupCache;
+  }
+
+  /** El id del grupo en el que está un nodo o un grupo, si está en alguno. */
+  parentOf(id) {
+    return this.#groups().parent.get(id);
+  }
+
+  /** Los ids que hay justo dentro de un grupo. */
+  inside(group) {
+    return this.#groups().inside.get(group) ?? [];
+  }
+
+  /** Cuántos grupos tiene por encima. */
+  depth(id) {
+    let depth = 0;
+    for (let up = this.parentOf(id); up !== undefined; up = this.parentOf(up)) depth++;
+    return depth;
+  }
+
+  /** Los ids dados y, de los que son grupos, también todo lo que contienen. */
+  expand(ids) {
+    const all = new Set();
+    const visit = (id) => {
+      if (all.has(id)) return;
+      all.add(id);
+      this.inside(id).forEach(visit);
+    };
+    for (const id of ids) visit(id);
+    return all;
+  }
+
+  /** De los ids dados, los que no están dentro de otro de ellos. */
+  outermost(ids) {
+    const all = new Set(ids);
+    return [...all].filter((id) => {
+      for (let up = this.parentOf(id); up !== undefined; up = this.parentOf(up)) if (all.has(up)) return false;
+      return true;
+    });
+  }
+
+  /** Lo que se puede agrupar de una selección (`nodes`) o por qué no se puede (`problem`). */
+  sameLevel(ids) {
+    const nodes = this.outermost(ids).map((id) => this.index.get(id)).filter((node) => typeof node?.x === 'number');
+    if (!nodes.length) return { problem: 'no hay nodos elegidos' };
+    if (nodes.some((node) => node.z !== nodes[0].z)) return { problem: 'no son de la misma pestaña' };
+    if (nodes.some((node) => this.parentOf(node.id) !== this.parentOf(nodes[0].id))) {
+      return { problem: 'unos están en un grupo y otros no, o en grupos distintos' };
+    }
+    return { nodes };
+  }
+
+  #level(ids) {
+    const { nodes, problem } = this.sameLevel(ids);
+    if (problem) throw new Error(problem);
+    return nodes;
+  }
+
+  /**
+   * Pone nodos en otro grupo (`undefined`, ninguno) y deja al día el `nodes` de
+   * los que cambian. `added` es un grupo nuevo y `gone`, los que se quitan. Los
+   * que se quedan vacíos desaparecen.
+   */
+  #regroup(ids, target, { added = null, gone = [] } = {}) {
+    const { inside } = this.#groups();
+    const members = new Map([...inside].map(([group, list]) => [group, [...list]]));
+    const parent = new Map(this.#groups().parent);
+    if (added) members.set(added.id, []);
+    const take = (id) => {
+      const list = members.get(parent.get(id));
+      if (list) list.splice(list.indexOf(id), 1);
+      parent.delete(id);
+    };
+    const put = (id, group) => {
+      take(id);
+      if (group === undefined) return;
+      parent.set(id, group);
+      members.get(group).push(id);
+    };
+    if (added) put(added.id, this.parentOf(ids[0]));
+    for (const id of ids) put(id, target);
+    const removed = new Set(gone);
+    for (const id of gone) take(id);
+    const empty = () => [...inside].find(([group, before]) => before.length && !removed.has(group) && !members.get(group).length);
+    for (let next = empty(); next; next = empty()) {
+      take(next[0]);
+      removed.add(next[0]);
+    }
+    const all = added ? [...this.nodes, added] : this.nodes;
+    this.commit(all.filter((node) => !removed.has(node.id)).map((node) => {
+      let next = node;
+      if (parent.get(node.id) !== this.parentOf(node.id)) next = regroup(next, parent.get(node.id));
+      if (isGroup(node) && (node === added || !same(members.get(node.id), inside.get(node.id)))) next = { ...next, nodes: members.get(node.id) };
+      return next;
+    }));
+  }
+
+  /** Mete lo elegido en un grupo nuevo y devuelve su id. */
+  group(ids) {
+    const nodes = this.#level(ids);
+    const group = { id: newId(), type: 'group', z: nodes[0].z, name: '', style: { label: true }, nodes: [], x: 0, y: 0, w: 0, h: 0 };
+    this.#regroup(nodes.map((node) => node.id), group.id, { added: group });
+    return group.id;
+  }
+
+  /** Deshace los grupos dados: lo de dentro queda donde estaba el grupo. Devuelve lo que había en ellos. */
+  ungroup(ids) {
+    const groups = [...ids].filter((id) => isGroup(this.index.get(id)));
+    const freed = [];
+    this.together(() => {
+      for (const id of groups) {
+        const inside = [...this.inside(id)];
+        freed.push(...inside);
+        this.#regroup(inside, this.parentOf(id), { gone: [id] });
+      }
+    });
+    return freed.filter((id) => this.index.has(id));
+  }
+
+  /** Añade nodos a un grupo que ya existe. */
+  addToGroup(group, ids) {
+    const moving = this.expand(ids);
+    if (moving.has(group)) throw new Error('un grupo no puede estar dentro de sí mismo');
+    const nodes = this.#level(ids);
+    if (nodes[0].z !== this.index.get(group)?.z) throw new Error('el grupo es de otra pestaña');
+    this.#regroup(nodes.map((node) => node.id), group);
+  }
+
+  /** Saca nodos de su grupo: quedan en el de fuera, si lo hay. */
+  removeFromGroup(ids) {
+    const nodes = this.#level(ids);
+    const group = this.parentOf(nodes[0].id);
+    if (group === undefined) throw new Error('no están en ningún grupo');
+    this.#regroup(nodes.map((node) => node.id), this.parentOf(group));
+  }
+
+  /** Varios cambios que se deshacen de una vez. */
+  together(run) {
+    const outer = this.joining;
+    this.joining ??= { started: false };
+    try { return run(); } finally { this.joining = outer; }
+  }
+
+  /**
+   * Pone al día `x`, `y`, `w` y `h` de los grupos en los que ha cambiado algo. Los
+   * de `moved` se han desplazado enteros y ya están bien; los demás no se tocan,
+   * para que abrir un fichero de Node-RED y volver a desplegarlo no los cambie.
+   */
+  #fitGroups(before, moved) {
+    if (!this.fit) return;
+    const { inside } = this.#groups();
+    const old = new Map(before.map((node) => [node.id, node]));
+    const dirty = new Set();
+    for (const [group, ids] of inside) {
+      if (moved.has(group) && old.has(group)) continue;
+      if (!old.has(group) || !same(old.get(group).nodes, this.index.get(group).nodes) || !same(old.get(group).name, this.index.get(group).name)
+        || !same(old.get(group).style, this.index.get(group).style) || ids.some((id) => old.get(id) !== this.index.get(id))) dirty.add(group);
+    }
+    for (const group of [...dirty]) for (let up = this.parentOf(group); up !== undefined; up = this.parentOf(up)) dirty.add(up);
+    if (!dirty.size) return;
+    this.nodes = this.nodes.map((node) => {
+      if (!dirty.has(node.id)) return node;
+      const box = this.fit(node);
+      return !box || Object.entries(box).every(([key, value]) => node[key] === value) ? node : { ...node, ...box };
+    });
+    this.index = new Map(this.nodes.map((node) => [node.id, node]));
+  }
+
   /** Cuántos nodos y pestañas se han creado, cambiado o borrado desde el despliegue. */
   changes() {
     if (this.nodes === this.deployed) return 0;
@@ -111,17 +324,22 @@ export class Model {
    * Aplica un cambio. Con `key`, los cambios seguidos con la misma clave
    * (escribir en un campo) se deshacen juntos.
    */
-  commit(nodes, key = null) {
+  commit(nodes, key = null, moved = new Set()) {
     if (this.readOnly || nodes === this.nodes) return;
     const now = Date.now();
-    const merge = key !== null && this.lastEdit?.key === key && now - this.lastEdit.at < MERGE_TIME;
+    const merge = this.joining?.started || (key !== null && this.lastEdit?.key === key && now - this.lastEdit.at < MERGE_TIME);
     if (!merge) {
       this.undoStack.push(this.nodes);
       if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     }
+    if (this.joining) this.joining.started = true;
     this.lastEdit = { key, at: now };
     this.redoStack = [];
-    this.#set(nodes);
+    const before = this.nodes;
+    this.nodes = nodes;
+    this.index = new Map(nodes.map((node) => [node.id, node]));
+    this.#fitGroups(before, moved);
+    this.#set(this.nodes);
   }
 
   undo() {
@@ -139,14 +357,14 @@ export class Model {
   }
 
   /** Cambia varios nodos a la vez: `change(nodo)` devuelve el nuevo, o el mismo. */
-  #map(change, key) {
+  #map(change, key, moved) {
     let changed = false;
     const nodes = this.nodes.map((node) => {
       const next = change(node);
       changed ||= next !== node;
       return next;
     });
-    if (changed) this.commit(nodes, key);
+    if (changed) this.commit(nodes, key, moved);
   }
 
   /** Cambia campos de un nodo. */
@@ -199,17 +417,25 @@ export class Model {
     this.commit([...this.nodes.map((node) => (node.id === id ? { ...node, ...patch } : node)), ...nodes]);
   }
 
+  /** Mueve nodos y, con un grupo, todo lo que contiene. */
   move(ids, dx, dy, key = null) {
     if (!dx && !dy) return;
-    this.#map((node) => (ids.has(node.id) ? { ...node, x: node.x + dx, y: node.y + dy } : node), key);
+    const all = this.expand(ids);
+    this.#map((node) => (all.has(node.id) && typeof node.x === 'number' ? { ...node, x: node.x + dx, y: node.y + dy } : node), key, all);
   }
 
-  /** Borra nodos, cables que iban a ellos y referencias en enlaces, grupos y ámbitos. */
+  /**
+   * Borra nodos, cables que iban a ellos y referencias en enlaces, grupos y
+   * ámbitos. Un grupo se borra con lo que contiene, y desaparece si se queda vacío.
+   */
   remove(ids, wires = []) {
-    const gone = new Set(ids);
+    const gone = this.expand(ids);
     for (const node of this.nodes) if (node.type === 'tab' && gone.has(node.id)) {
       for (const inside of this.nodes) if (inside.z === node.id) gone.add(inside.id);
     }
+    const { inside } = this.#groups();
+    const emptied = () => [...inside].find(([group, list]) => !gone.has(group) && list.length && list.every((id) => gone.has(id)));
+    for (let next = emptied(); next; next = emptied()) gone.add(next[0]);
     const nodes = [];
     for (const node of this.nodes) {
       if (gone.has(node.id)) continue;
@@ -269,7 +495,11 @@ export class Model {
 
   /** Los nodos elegidos como JSON que también se puede importar en Node-RED. */
   export(ids) {
-    return JSON.stringify(this.nodes.filter((node) => ids.has(node.id)).map(({ credentials, ...node }) => node), null, 4);
+    const all = this.expand(ids);
+    return JSON.stringify(this.nodes.filter((node) => all.has(node.id)).map(({ credentials, ...node }) => {
+      const parent = this.parentOf(node.id);
+      return node.g && !all.has(parent) ? regroup(node) : node;
+    }), null, 4);
   }
 
   /**
@@ -305,6 +535,7 @@ export class Model {
         node.y += offset;
       }
       if (node.g && !created.has(node.g)) delete node.g;
+      if (isGroup(node) && Array.isArray(node.nodes)) node.nodes = node.nodes.filter((id) => created.has(id));
       return node;
     });
     // Un enlace con algo que ya estaba también se apunta en ese extremo.
@@ -314,6 +545,6 @@ export class Model {
       return links.length ? { ...node, links: [...node.links ?? [], ...links] } : node;
     });
     this.commit([...nodes, ...added]);
-    return added.filter((node) => drawn(node) && node.z === tab).map((node) => node.id);
+    return this.outermost(added.filter((node) => drawn(node) && node.z === tab).map((node) => node.id));
   }
 }
