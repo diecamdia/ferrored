@@ -29,6 +29,6 @@
       {"name": "keyValue", "typeName": "keyType", "label": "Cabecera", "kind": "typed", "open": true, "types": [{"type": "other", "label": "otra"}, {"type": "Accept", "label": "Accept", "value": ""}, {"type": "Authorization", "label": "Authorization", "value": ""}, {"type": "Content-Type", "label": "Content-Type", "value": ""}, {"type": "User-Agent", "label": "User-Agent", "value": ""}]},
       {"name": "valueValue", "typeName": "valueType", "label": "Valor", "kind": "typed", "open": true, "types": [{"type": "other", "label": "texto"}, "msg", {"type": "application/json", "label": "application/json", "value": ""}, {"type": "text/plain", "label": "text/plain", "value": ""}]}
     ]},
-    {"name": "senderr", "label": "Si falla, avisar solo a los catch", "kind": "bool", "more": true, "help": "Sin esto, el error sale también como un mensaje, con el texto en msg.payload."}
+    {"name": "senderr", "label": "Si no hay respuesta, avisar solo a los catch", "kind": "bool", "more": true, "help": "Cuenta cuando la petición falla (sin conexión, tiempo agotado). Sin esto, el error sale también como un mensaje, con el texto en msg.payload. Una respuesta 4xx o 5xx sale siempre: mira msg.statusCode."}
   ]
 }

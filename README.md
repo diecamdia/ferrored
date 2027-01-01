@@ -118,7 +118,7 @@ hace lo mismo en `examples/carga.rs`).
 | `tcp request` | por tiempo, carácter, nº de bytes, sin respuesta y conexión permanente; host/puerto desde `msg`; tope de lo acumulado por conexión (`--tcp-limite`): ver [más abajo](#tcp-y-mqtt); TLS con la feature `tls` | |
 | `http in`  | con la feature `http`: GET, POST, PUT, DELETE y PATCH; rutas con `:parámetro`, `:parámetro?` y `*`; cuerpo JSON, formulario, texto o bytes; `msg.req` con cabeceras, consulta, parámetros y cookies: ver [más abajo](#los-nodos-http) | subida de ficheros (multipart), rutas con expresiones regulares, documento Swagger |
 | `http response` | con la feature `http`: código de estado del nodo o de `msg.statusCode`, cabeceras del nodo y de `msg.headers`, `msg.cookies`; objetos como JSON y bytes tal cual | |
-| `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, solo errores con 2xx; https con la feature `https`; `tls-config` con las features `https` y `tls` | proxy, autenticación básica/digest/bearer |
+| `http request` | con la feature `http`: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS y «según msg.method», URL del nodo (con plantillas `{{…}}`) o de `msg.url`, respuesta como texto, bytes u objeto JSON, payload a consulta o cuerpo, cabeceras del nodo y de `msg.headers`, redirecciones, `msg.requestTimeout`, `msg.cookies`, `senderr` (si la petición falla, avisar solo a los `catch`); https con la feature `https`; `tls-config` con las features `https` y `tls` | proxy, autenticación básica/digest/bearer |
 | `websocket in` | con la feature `websocket`: servidor (`websocket-listener`) o cliente (`websocket-client`); texto como cadena y binario como bytes, o el mensaje entero (`wholemsg`); `msg._session`; estado con las conexiones: ver [más abajo](#los-nodos-websocket) | |
 | `websocket out` | con la feature `websocket`: a todas las conexiones o solo a la de `msg._session`; bytes como binario y lo demás como texto, o el mensaje entero como JSON | |
 | `websocket-listener` | con la feature `websocket`: ruta en el servidor de los `http in` (o en el de la API de administración), `wholemsg` | `wss://` (el servidor HTTP no tiene TLS), `webSocketNodeVerifyClient` |
@@ -1167,6 +1167,15 @@ certificado y clave del cliente, `servername`, `verifyservercert` y
 esquema es `https://…` y `msg.rejectUnauthorized` no cuenta: manda el
 `verifyservercert` del `tls-config`. Sin esas features, un `http request` con
 `tls-config` falla al desplegar.
+
+Una respuesta con un estado que no es 2xx (400, 401, 500…) no es un error: sale
+por la salida como las demás, con su `msg.statusCode`, y no pasa por los
+`catch`. Solo hay error si la petición falla (sin conexión, tiempo agotado…).
+Entonces los `catch` reciben el mensaje tal como llegó al nodo, con
+`msg.error`, y por la salida sale otro con el error en `msg.payload` y el
+código (`ECONNREFUSED`, `ETIMEDOUT`…) en `msg.statusCode`. Con `senderr`
+ese segundo mensaje no sale. En el editor de Node-RED esa opción se llama «Only
+send non-2xx responses to Catch node», pero hace esto mismo, no lo que dice.
 
 Diferencias con Node-RED:
 
