@@ -349,6 +349,7 @@ async fn listener_on_the_admin_api_port() {
         flows_file,
         editor: None,
         designer: false,
+        function_modules: false,
         registry,
         stores: ContextStores::default(),
         mount: Some(mount),

@@ -34,11 +34,11 @@ afterEach(async () => {
 });
 
 /** Arranca ferrored con unos flujos y abre el diseñador. */
-async function open(flows = [], { users = null, viewport = { width: 1280, height: 800 } } = {}) {
+async function open(flows = [], { users = null, options = [], viewport = { width: 1280, height: 800 } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ferrored-'));
   const file = join(dir, 'flows.json');
   writeFileSync(file, JSON.stringify(flows));
-  const args = ['--disenador', '--admin', '127.0.0.1:0'];
+  const args = ['--disenador', '--admin', '127.0.0.1:0', ...options];
   if (users) {
     writeFileSync(join(dir, 'usuarios.json'), JSON.stringify({ type: 'credentials', users }));
     args.push('--admin-usuarios', join(dir, 'usuarios.json'));
@@ -165,6 +165,18 @@ test('abrir y volver a desplegar no cambia lo que no se toca', async () => {
   const changed = after.filter((node, i) => JSON.stringify(node) !== JSON.stringify(flows[i]));
   assert.equal(after.length, flows.length);
   assert.deepEqual(changed.map((node) => node.name), ['cambiado']);
+});
+
+test('un function no pierde los módulos que pide al editarlo', async () => {
+  const flows = JSON.parse(readFileSync(join(ROOT, 'examples/cola_disco.json'), 'utf8'));
+  const { page, saved } = await open(flows, { options: ['--function-fs', '.'] });
+  await nodeOf(page, 'atender la más antigua').click();
+  await field(page, 'Con cada mensaje').fill('msg.payload = typeof fs.readFileSync;\nreturn msg;');
+  await deploy(page);
+  const node = saved().find((other) => other.name === 'atender la más antigua');
+  assert.match(node.func, /typeof fs/);
+  assert.deepEqual(node.libs, [{ var: 'fs', module: 'fs' }]);
+  await page.locator('#depuracion', { hasText: 'function' }).waitFor({ timeout: 10000 });
 });
 
 test('las reglas de un switch dan una salida cada una y llevan su cable', async () => {

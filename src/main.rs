@@ -6,7 +6,7 @@ use ferrored::context::{ContextStores, FileStorage, MemoryStorage};
 use ferrored::admin::{self, Admin, AdminAuth, AdminOptions};
 #[cfg(feature = "http")]
 use ferrored::nodes::http::{self, HttpMount, HttpSettings};
-use ferrored::nodes::function::{self, FunctionSettings};
+use ferrored::nodes::function::{self, FsRoot, FunctionSettings};
 use ferrored::nodes::tcp::{self, TcpSettings};
 use ferrored::{Flow, Registry, Runtime};
 use tracing::info;
@@ -57,6 +57,10 @@ const USAGE: &str = "uso: ferrored [--contexto <fichero.json>] [--http <direcci�
                         memoria que puede ocupar el motor de JavaScript de cada
                         nodo function; al pasarse, el mensaje da un error que
                         llega a los nodos catch; 0, sin límite; por defecto, 256
+  --function-fs <carpeta>
+                        deja que los nodos function usen el módulo «fs», pero
+                        solo dentro de esa carpeta, que ya tiene que existir. Sin
+                        esta opción, los que lo piden no se despliegan
   --panel-usuarios <fichero>
                         abre los paneles (nodos «ui-*») a la red, con usuario y
                         contraseña: un fichero como el de --admin-usuarios, donde
@@ -167,6 +171,10 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<Args> {
             }
             "--memoria-function" => {
                 function.memory_limit = parse_memory(&args.next().context("falta el número tras --memoria-function")?)?;
+            }
+            "--function-fs" => {
+                let folder = args.next().context("falta la carpeta tras --function-fs")?;
+                function.fs = Some(FsRoot::open(folder).context("no vale la carpeta de --function-fs")?);
             }
             "--tcp-limite" => {
                 tcp.max_pending = parse_tcp_limit(&args.next().context("falta el tope tras --tcp-limite")?)?;
@@ -289,6 +297,7 @@ async fn run_admin(args: &Args, listen: SocketAddr, stores: ContextStores) -> Re
         flows_file,
         editor: args.editor.as_ref().map(std::path::PathBuf::from),
         designer: args.designer,
+        function_modules: args.function.fs.is_some(),
         registry,
         stores,
         mount,
@@ -447,6 +456,18 @@ mod tests {
             assert!(format!("{err:#}").contains("--tcp-limite"), "{bad}: {err:#}");
         }
         assert!(parse(&["f.json", "--tcp-limite"]).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn function_fs_es_una_carpeta() {
+        assert!(parse(&["f.json"]).unwrap().function.fs.is_none());
+        assert!(parse(&["--function-fs", "src", "f.json"]).unwrap().function.fs.is_some());
+        for bad in ["no-existe", "Cargo.toml", ""] {
+            let err = parse(&["--function-fs", bad, "f.json"]).err().unwrap();
+            assert!(format!("{err:#}").contains("--function-fs"), "{bad}: {err:#}");
+        }
+        assert!(parse(&["f.json", "--function-fs"]).is_err());
     }
 
     #[test]

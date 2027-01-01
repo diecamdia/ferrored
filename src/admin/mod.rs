@@ -80,6 +80,9 @@ pub struct AdminOptions {
     pub editor: Option<PathBuf>,
     /// Servir el diseñador propio en `/disenador/` (feature `disenador`).
     pub designer: bool,
+    /// Si los `function` pueden pedir algún módulo: el editor de Node-RED solo
+    /// enseña y conserva los que piden si es así.
+    pub function_modules: bool,
     /// Los tipos de nodo disponibles.
     pub registry: Registry,
     /// El contexto, que se conserva de un despliegue a otro.
@@ -104,6 +107,7 @@ struct Inner {
     flows_file: PathBuf,
     editor: Option<Install>,
     designer: bool,
+    function_modules: bool,
     registry: Registry,
     stores: Arc<ContextStores>,
     mount: Option<HttpMount>,
@@ -175,6 +179,7 @@ impl Admin {
                 flows_file: options.flows_file,
                 editor,
                 designer: options.designer,
+                function_modules: options.function_modules,
                 registry: options.registry,
                 stores: Arc::new(options.stores),
                 mount: options.mount,
@@ -811,7 +816,7 @@ impl Inner {
             "libraries": [],
             "flowFilePretty": true,
             "externalModules": {"palette": {"allowInstall": false, "allowUpload": false}},
-            "functionExternalModules": false,
+            "functionExternalModules": self.function_modules,
             "functionTimeout": 0,
             "tlsConfigDisableLocalFiles": false,
             "diagnostics": {"enabled": false, "ui": false},

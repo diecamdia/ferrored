@@ -114,6 +114,7 @@ async fn start_with(name: &str, flows: Value, editor: Option<&Path>, auth: Optio
         flows_file: flows_file.clone(),
         editor: editor.map(Path::to_path_buf),
         designer: false,
+        function_modules: true,
         registry,
         stores: ContextStores::default(),
         mount: Some(mount),
@@ -222,6 +223,7 @@ async fn an_unreadable_file_is_still_an_error() {
         flows_file: flows_file.clone(),
         editor: None,
         designer: false,
+        function_modules: false,
         registry: ferrored::Registry::with_builtins(),
         stores: ContextStores::default(),
         mount: None,
@@ -785,6 +787,8 @@ async fn serves_the_editor_from_a_node_red_install() {
 
     let settings = server.get_json("/settings").await;
     assert_eq!(settings["version"], "9.9.9");
+    // Sin esto el editor quita a los `function` los módulos que piden.
+    assert_eq!(settings["functionExternalModules"], true);
     assert_eq!(
         settings["editorTheme"]["languages"],
         json!(["en-US", "es-ES"])
@@ -862,6 +866,7 @@ fn a_folder_without_node_red_is_an_error() {
         flows_file: dir.join("flows.json"),
         editor: Some(dir.clone()),
         designer: false,
+        function_modules: false,
         registry: ferrored::Registry::with_builtins(),
         stores: ContextStores::default(),
         mount: None,

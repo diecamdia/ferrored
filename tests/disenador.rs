@@ -471,6 +471,7 @@ async fn start(designer: bool, auth: Option<AdminAuth>) -> Server {
         flows_file,
         editor: None,
         designer,
+        function_modules: false,
         registry: Registry::with_builtins(),
         stores: ContextStores::default(),
         mount: None,
